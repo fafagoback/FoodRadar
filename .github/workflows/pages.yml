@@ -3,9 +3,6 @@ run-name: 'FoodRadar 02｜網站部署｜#${{ github.run_number }}'
 on:
   workflow_call:
   workflow_dispatch:
-  push:
-    branches: [main]
-    paths: ['.github/workflows/pages.yml']
 permissions:
   contents: read
   actions: read
@@ -17,7 +14,6 @@ concurrency:
 jobs:
   release:
     name: 單一資料庫及完整網站驗收成功後才上線
-    if: ${{ github.event_name != 'push' || contains(github.event.head_commit.message, 'FR_VERIFY_CANONICAL_POLICY_ONCE') }}
     runs-on: ubuntu-latest
     timeout-minutes: 150
     environment:
@@ -43,10 +39,8 @@ jobs:
           python -m unittest discover -s tests -p 'test_storage_lifecycle.py' -v
       - name: 從 HF 恢復已驗證資料庫（完全不發 UE 請求）
         run: python src/hf_retention.py restore
-      - name: 驗證每批永久選擇較小的核心水平儲存格式
-        run: |
-          python -m unittest discover -s tests -p 'test_storage_policy.py' -v
-          python scripts/smoke_canonical_storage_policy.py
+      - name: 驗證未來每批核心資料壓縮選擇策略
+        run: python -m unittest discover -s tests -p 'test_storage_policy.py' -v
       - name: 驗證後續批次能接續舊 HF State，不會發生契約失配而重爬
         run: |
           python - <<'PY'
