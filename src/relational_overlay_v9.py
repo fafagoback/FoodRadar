@@ -80,8 +80,13 @@ def search_terms(text):
 def bucket(term):
     return int.from_bytes(hashlib.sha256(term.encode("utf-8")).digest()[:2],"big")%BUCKETS
 
-def build(collection, target, *, source_bytes=None):
-    """FR single-shard checkpoint; byte-exact source copies, no decoded quote rewrite."""
+def build(collection, target, *, source_bytes=None, materialize_inventory=False):
+    """Build from the canonical compact source, with optional SQL projection.
+
+    In serving mode products are indexed once in the Zstd frontend inventory.
+    The relational product tables can be materialized on demand, not saved a
+    second time in each day's published SQLite. Store/price SQL tables remain.
+    """
     if len(collection.parts)!=1:
         raise ValueError("Only a single verified FR checkpoint shard is supported")
     dest=Path(target)
@@ -242,7 +247,9 @@ def build(collection, target, *, source_bytes=None):
                     "counts":dict(counts),
                     "batch":collection.meta["latest_batch"],
                     "original_bytes":original_size,
-                    "source_codec":"compact-original-v3"
+                    "source_codec":"compact-original-v3",
+                    "inventory_materialized":bool(materialize_inventory),
+                    "inventory_source":"canonical-compact-product-rows"
                 }.items():
                     db.execute("INSERT INTO relational_meta VALUES(?,?)",
                                (k,json.dumps(v,ensure_ascii=False,sort_keys=True)))
@@ -256,6 +263,13 @@ def build(collection, target, *, source_bytes=None):
                     or src_counts["products"]!=counts["links"]
                     or src_counts["observations"]!=counts["observations"]):
                     raise ValueError("Source data counts differ")
+                # Physical SQL links are only a *rebuildable projection* of
+                # shop_state + the single compressed website inventory. Keep
+                # fully materialized SQL available by explicit request, but do
+                # not double-store all product identities on every publication.
+                if not materialize_inventory:
+                    db.execute("DROP TABLE relational_store_products")
+                    db.execute("DROP TABLE relational_products")
                 db.execute("ANALYZE")
                 db.commit()
                 # Change the output only; HF source checkpoint stays byte-exact.

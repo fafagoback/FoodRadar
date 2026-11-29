@@ -6,6 +6,7 @@ and remote byte size verification. Production activation is a separate gate.
 """
 from __future__ import annotations
 import argparse,hashlib,json,os,sqlite3,tempfile
+import msgpack,zstandard as zstd
 from pathlib import Path
 
 REPO="hub-google/FoodRadar"
@@ -30,11 +31,35 @@ def validate(path):
         if list(db.execute("PRAGMA foreign_key_check")):
             raise ValueError("Invalid relational links")
         counts=data.get("counts",{})
-        for table,label in [
-            ("relational_stores","stores"),("relational_products","definitions"),
-            ("relational_store_products","links"),("relational_prices","prices")]:
+        for table,label in [("relational_stores","stores"),
+                            ("relational_prices","prices")]:
             if db.execute("SELECT COUNT(*) FROM "+table).fetchone()[0]!=counts.get(label):
                 raise ValueError("SQLite inventory mismatch: "+table)
+        physical=data.get("inventory_materialized",True)
+        if physical:
+            for table,label in [("relational_products","definitions"),
+                                ("relational_store_products","links")]:
+                if db.execute("SELECT COUNT(*) FROM "+table).fetchone()[0]!=counts.get(label):
+                    raise ValueError("SQLite SQL materialization mismatch: "+table)
+        else:
+            for table in ("relational_products","relational_store_products"):
+                if db.execute("SELECT COUNT(*) FROM sqlite_master WHERE name=?",(table,)).fetchone()[0]:
+                    raise ValueError("Duplicated physical product table: "+table)
+            rows=db.execute("SELECT payload FROM relational_frontend_index WHERE key='shops'").fetchall()
+            if len(rows)!=1:
+                raise ValueError("No canonical compressed product inventory")
+            shops=msgpack.unpackb(zstd.ZstdDecompressor().decompress(rows[0][0]),raw=False)
+            if len(shops)!=counts.get("stores") or sum(len(s[11]) for s in shops)!=counts.get("links"):
+                raise ValueError("Compressed SQL product inventory count mismatch")
+            prices={row[0] for row in db.execute("SELECT id FROM relational_prices")}
+            store_ids={row[0] for row in db.execute("SELECT id FROM relational_stores")}
+            if {int(s[0]) for s in shops}!=store_ids:
+                raise ValueError("Compressed product store IDs differ from SQL stores")
+            for s in shops:
+                if len({int(p[0]) for p in s[11]})!=len(s[11]):
+                    raise ValueError("Duplicated product ordinal in compressed inventory")
+                if any(int(p[3]) not in prices for p in s[11]):
+                    raise ValueError("Missing SQL price referenced by product")
         if db.execute("SELECT COUNT(*) FROM price_history").fetchone()[0]!=counts["stores"]:
             raise ValueError("Original compressed history was lost")
         if db.execute("SELECT COUNT(*) FROM shop_state").fetchone()[0]!=counts["stores"]:

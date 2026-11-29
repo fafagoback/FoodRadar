@@ -61,24 +61,36 @@ class TestOverlay(unittest.TestCase):
             self.assertEqual(sum(len(s[11]) for s in rows),5)
             self.assertEqual(len(rows),2)
             self.assertEqual([x[1] for x in rows],["A","B"])
-            self.assertEqual(db.execute("SELECT count(*) FROM relational_store_products").fetchone()[0],5)
-            # A has 1/2/3, B has 2/3. Both reference the SAME
-            # product definitions while retaining local SKU ordinals.
-            rows=list(db.execute("""SELECT s.uuid,l.ordinal,p.name_token,l.price_id
-              FROM relational_store_products l
-              JOIN relational_stores s ON s.id=l.store_id
-              JOIN relational_products p ON p.id=l.product_id
-              ORDER BY s.uuid,l.ordinal"""))
-            self.assertEqual(len(rows),5)
-            self.assertEqual([r[1] for r in rows],[0,1,2,0,1])
-            self.assertEqual([r[2] for r in rows],[0,1,2,1,2])
+            # The serving file must NOT duplicate its canonical product rows
+            # in a second 279k-row SQL table. The compact links are intact.
+            sql_tables={r[0] for r in db.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'")}
+            self.assertNotIn("relational_store_products",sql_tables)
+            self.assertNotIn("relational_products",sql_tables)
+            meta=json.loads(db.execute(
+                "SELECT value FROM relational_meta WHERE key='inventory_materialized'").fetchone()[0])
+            self.assertFalse(meta)
+            self.assertEqual([r[0] for r in rows],[1,2])
             self.assertFalse(db.execute("""SELECT COUNT(*) FROM sqlite_master
                 WHERE type='table' AND name='relational_geo'""").fetchone()[0])
-            columns={r[1] for r in db.execute("PRAGMA table_info(relational_store_products)")}
-            self.assertEqual(columns,{"store_id","ordinal","product_id","price_id"})
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM relational_prices").fetchone()[0],3)
             self.assertEqual(db.execute("SELECT payload FROM shop_state").fetchone()[0],b"original-unchanged")
             self.assertEqual(db.execute("SELECT payload FROM price_history").fetchone()[0],b"history-unchanged")
             self.assertEqual(db.execute("PRAGMA integrity_check").fetchone()[0],"ok")
+    def test_optional_sql_materialization_keeps_all_foreign_keys(self):
+        sql=self.dest.with_name("sql-materialized.db")
+        report=build(self.state,sql,materialize_inventory=True)
+        self.assertEqual(report["definitions"],3)
+        self.assertEqual(report["links"],5)
+        with sqlite3.connect(sql) as db:
+            refs=list(db.execute("""SELECT l.store_id,l.ordinal,p.name_token,l.price_id
+               FROM relational_store_products AS l
+               JOIN relational_products AS p ON p.id=l.product_id
+               ORDER BY l.store_id,l.ordinal"""))
+            self.assertEqual(len(refs),5)
+            self.assertEqual([x[2] for x in refs],[0,1,2,1,2])
+            self.assertEqual(list(db.execute("PRAGMA foreign_key_check")),[])
+
     def test_orphan_or_missing_tokens_fails_closed(self):
         self.items[1][1][0]["description"]="不同規格"
         with self.assertRaisesRegex(ValueError,"Missing checkpoint product token"):

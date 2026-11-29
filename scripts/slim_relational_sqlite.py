@@ -54,15 +54,25 @@ def slim(path):
             raise ValueError("Slim SQLite integrity mismatch")
         if list(db.execute("PRAGMA foreign_key_check")):
             raise ValueError("Relational links changed in slimming")
-        product_count=db.execute("SELECT COUNT(*) FROM relational_store_products").fetchone()[0]
         counts=json.loads(db.execute("SELECT value FROM relational_meta WHERE key='counts'").fetchone()[0])
+        physical=json.loads(db.execute(
+            "SELECT value FROM relational_meta WHERE key='inventory_materialized'").fetchone()[0])
+        if physical:
+            product_count=db.execute("SELECT COUNT(*) FROM relational_store_products").fetchone()[0]
+            duplicate=db.execute("""SELECT COUNT(*) FROM (
+                SELECT store_id,ordinal,COUNT(*) n FROM relational_store_products
+                GROUP BY store_id,ordinal HAVING n>1)""").fetchone()[0]
+            if duplicate:
+                raise ValueError("Duplicate store ordinal after compaction")
+        else:
+            shops=msgpack.unpackb(zstd.ZstdDecompressor().decompress(db.execute(
+                "SELECT payload FROM relational_frontend_index WHERE key='shops'").fetchone()[0]),
+                raw=False)
+            product_count=sum(len(s[11]) for s in shops)
+            if any(len({int(p[0]) for p in s[11]})!=len(s[11]) for s in shops):
+                raise ValueError("Duplicate compressed product ordinal")
         if product_count!=counts["links"]:
-            raise ValueError("SQL product links changed")
-        duplicate=db.execute("""SELECT COUNT(*) FROM (
-            SELECT store_id,ordinal,COUNT(*) n FROM relational_store_products
-            GROUP BY store_id,ordinal HAVING n>1)""").fetchone()[0]
-        if duplicate:
-            raise ValueError("Duplicate store ordinal after compaction")
+            raise ValueError("SQL product references changed")
         try:
             pages=dict(db.execute("SELECT name,SUM(pgsize) FROM dbstat GROUP BY name"))
         except sqlite3.DatabaseError:
