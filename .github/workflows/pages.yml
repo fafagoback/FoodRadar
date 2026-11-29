@@ -3,9 +3,6 @@ run-name: 'FoodRadar 02｜網站部署｜#${{ github.run_number }}'
 on:
   workflow_call:
   workflow_dispatch:
-  push:
-    branches: [main]
-    paths: ['.github/workflows/pages.yml']
 permissions:
   contents: read
   actions: read
@@ -17,7 +14,6 @@ concurrency:
 jobs:
   release:
     name: 單一資料庫及完整網站驗收成功後才上線
-    if: ${{ github.event_name != 'push' }}
     runs-on: ubuntu-latest
     timeout-minutes: 150
     environment:
@@ -176,33 +172,3 @@ jobs:
             fr-hf-sqlite-browser.png
           if-no-files-found: ignore
           retention-days: 5
-
-  public_live_506_audit:
-    name: 正式網站現場 Chrome 驗證 #506（不重爬、不重發）
-    if: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, 'FR_LIVE_506_AUDIT_ONCE') }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 16
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-      - name: 佈署無關，僅安裝 Chrome 測試工具
-        run: |
-          npm install --no-save --ignore-scripts playwright@1.65.1
-          npx playwright install --with-deps chromium
-      - name: 從公開 Pages 直接測 #506 HF 正式資料、商品搜尋與歷史
-        env:
-          FR_EXPECT_BATCH: '20261129201029'
-          FR_EXPECT_BYTES: '20944896'
-        run: node tests/test_fr_live_batch_506.cjs
-      - name: 上傳網站實測截圖
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: fr-live-506-browser-evidence
-          path: |
-            fr-live-506.png
-            fr-live-506-failure.png
-          retention-days: 5
-          if-no-files-found: ignore
