@@ -162,16 +162,14 @@ def build(batch,source_run,source_count,folder,*,pool=None,apply=True):
         state.meta.update(raw_source=f"{folder_name}/",
                           raw_snapshot_count=str(completed_prefix))
         state.flush()
-        # Recompress and share repeated product definitions before deciding to
-        # split a nearly-full DB. Otherwise a transient >20 MB checkpoint
-        # unnecessarily duplicates the entire global dictionary in two shards.
-        if any(p.path.stat().st_size>=MAX_BYTES for p in state.parts):
-            from compact_repack import optimize_part
-            for p in state.parts:
-                if p.path.stat().st_size>=MAX_BYTES:
-                    optimize_part(p)
+        # Optimize the shared canonical dictionary/state BEFORE any sharding,
+        # then persist the selected compact representation on every future batch.
+        # A 60-day price observation or any store/product identity is never lost.
+        from storage_policy import optimize_collection
+        storage_proof=optimize_collection(state)
         if any(p.path.stat().st_size>=MAX_BYTES for p in state.parts):
             state=state.rebuild_partitions(CACHE)
+            storage_proof.extend(optimize_collection(state))
         index={"repo_id":config["hf_repo_id"],"folder":folder_name,
                "batch_id":batch,"manifest_count":prefix_count,
                "verified_batches":completed_prefix,
@@ -183,10 +181,9 @@ def build(batch,source_run,source_count,folder,*,pool=None,apply=True):
         out.mkdir(parents=True,exist_ok=True)
         path=out/"raw-manifest-index.json"
         path.write_text(json.dumps(index,ensure_ascii=False),encoding="utf-8")
-        # Always normalize the canonical checkpoint BEFORE HF persistence.
-        # This is the long-term storage policy for every new crawl batch,
-        # not a one-time website DB recompression. Repeated product definitions
-        # become shared cross-shop templates; price history remains bit-exact.
+        # The new write path already proved byte-exact smaller physical
+        # checkpoint files and saved a marker. save_direct verifies them
+        # once more without doing duplicate costly candidate benchmarking.
         save_direct(state,path,optimize=True)
         print("FOODRADAR_CANONICAL_STORAGE_POLICY="+json.dumps({
             "format":"compact-v4-normalized","batch":batch,
@@ -194,7 +191,8 @@ def build(batch,source_run,source_count,folder,*,pool=None,apply=True):
             "shared_product_definitions":sum(len(p.templates.pool) for p in state.parts),
             "state_bytes":sum(p.path.stat().st_size for p in state.parts),
             "parts":[p.path.stat().st_size for p in state.parts],
-            "history_retention_days":60
+            "history_retention_days":60,
+            "physical_choices":storage_proof
         },ensure_ascii=False),flush=True)
         # Persist independently of the website builder: failure after this
         # point must not reprocess the verified batch.
