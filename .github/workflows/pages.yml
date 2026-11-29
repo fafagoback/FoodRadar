@@ -3,6 +3,9 @@ run-name: 'FoodRadar 02｜網站部署｜#${{ github.run_number }}'
 on:
   workflow_call:
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/pages.yml']
 permissions:
   contents: read
   actions: read
@@ -14,6 +17,7 @@ concurrency:
 jobs:
   release:
     name: 單一資料庫及完整網站驗收成功後才上線
+    if: ${{ github.event_name != 'push' || contains(github.event.head_commit.message, 'FR_COMPACT_SERVING_ONCE') }}
     runs-on: ubuntu-latest
     timeout-minutes: 150
     environment:
@@ -60,6 +64,16 @@ jobs:
         run: |
           python scripts/slim_relational_sqlite.py --database data/relational-release.db
           python scripts/publish_relational_overlay_v9.py --file data/relational-release.db
+          python - <<'PY'
+          import json,sqlite3
+          with sqlite3.connect('data/relational-release.db') as db:
+              tables={x[0] for x in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+              meta=json.loads(db.execute("SELECT value FROM relational_meta WHERE key='counts'").fetchone()[0])
+              assert {'relational_products','relational_store_products'}.isdisjoint(tables), 'Duplicated SQL product records'
+              assert {'dictionary','shop_state','price_history','relational_stores','relational_prices','relational_frontend_index'}.issubset(tables)
+              assert meta['links']>0 and meta['stores']>0
+              print('FR_CANONICAL_SQL_ONLY='+json.dumps({'dropped_duplicate_tables':True,'counts':meta}))
+          PY
       - name: 先發布不可變 SQL 候選檔到 HF（不變更現有網站）
         run: python scripts/publish_relational_overlay_v9.py --file data/relational-release.db --publish
       - name: Node 與唯讀 SQLite WASM

@@ -15,9 +15,11 @@ def main():
     p.add_argument("--checkpoint",default="data/state-checkpoint")
     p.add_argument("--output",required=True)
     p.add_argument("--report")
+    p.add_argument("--materialize-inventory",action="store_true",
+                   help="Explicitly generate a full native SQL inventory for ad hoc queries; not used in published DB")
     a=p.parse_args()
     state,_=load_checkpoint(Path(a.checkpoint))
-    try: data=build(state,a.output)
+    try: data=build(state,a.output,materialize_inventory=a.materialize_inventory)
     finally:state.close()
     h=hashlib.sha256()
     with Path(a.output).open("rb") as fp:
