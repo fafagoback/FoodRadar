@@ -1,21 +1,21 @@
 name: FoodRadar 02｜網站部署
 run-name: 'FoodRadar 02｜網站部署｜#${{ github.run_number }}'
 on:
-  workflow_run:
-    workflows: ['FoodRadar 01｜資料爬取與更新']
-    types: [completed]
-    branches: [main]
   workflow_dispatch:
+    inputs:
+      source_run_id:
+        description: '01 正式爬蟲 Run ID（留空只部署網站）'
+        type: string
+        required: false
   push:
     branches: [main]
     paths:
       - 'web/**'
       - 'scripts/configure_sqlite_site.py'
       - 'scripts/build_sqlite_site_version.py'
-      - '.github/workflows/pages.yml'
 permissions:
   contents: read
-  actions: read
+  actions: write
   pages: write
   id-token: write
 concurrency:
@@ -24,7 +24,6 @@ concurrency:
 jobs:
   release:
     name: 網站編譯與正式部署
-    if: ${{ github.event_name != 'workflow_run' || (github.event.workflow_run.conclusion == 'success' && !contains(github.event.workflow_run.display_title, '離線測試') && github.event.workflow_run.event != 'pull_request' && github.event.workflow_run.head_repository.full_name == github.repository) }}
     runs-on: ubuntu-latest
     timeout-minutes: 40
     environment:
@@ -33,13 +32,31 @@ jobs:
     steps:
       - name: 取得網站程式
         uses: actions/checkout@v4
+      - name: 等待獨立 01 成功結束
+        if: ${{ inputs.source_run_id != '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_RUN: ${{ inputs.source_run_id }}
+        run: |
+          set -euo pipefail
+          [[ "$SOURCE_RUN" =~ ^[0-9]+$ ]]
+          for i in {1..60}; do
+            data=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN")
+            jq -e '.path == ".github/workflows/crawl.yml" and .head_branch == "main" and (.display_title | contains("離線測試") | not)' <<< "$data" >/dev/null
+            if [[ $(jq -r .status <<< "$data") == completed ]]; then
+              jq -e '.conclusion == "success"' <<< "$data" >/dev/null
+              exit 0
+            fi
+            sleep 2
+          done
+          exit 1
       - name: 取得 01 正式批次
-        if: ${{ github.event_name == 'workflow_run' }}
+        if: ${{ inputs.source_run_id != '' }}
         uses: actions/download-artifact@v4
         with:
           name: fr-published-batch
           path: ${{ runner.temp }}/fr-source
-          run-id: ${{ github.event.workflow_run.id }}
+          run-id: ${{ inputs.source_run_id }}
           github-token: ${{ github.token }}
       - name: Python 3.11（只使用標準函式庫）
         uses: actions/setup-python@v5
@@ -68,10 +85,10 @@ jobs:
         run: python scripts/configure_sqlite_site.py --pointer DB/current.json
       - name: 讀取正式 DB 指標並設定網站版本
         env:
-          SOURCE_EVENT: ${{ github.event_name }}
+          SOURCE_RUN: ${{ inputs.source_run_id }}
         run: |
           set -euo pipefail
-          if [[ "$SOURCE_EVENT" == workflow_run ]]; then
+          if [[ -n "$SOURCE_RUN" ]]; then
             export EXPECTED_BATCH=$(cat "$RUNNER_TEMP/fr-source/fr-published-batch.txt")
             [[ "$EXPECTED_BATCH" =~ ^[0-9]{14}$ ]]
           fi
@@ -137,3 +154,9 @@ jobs:
         with:
           artifact_name: fr-hf-sqlite-${{ github.run_attempt }}
 
+
+      - name: 啟動獨立 03 儲存空間清理
+        if: ${{ inputs.source_run_id != '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run fr-retention.yml --repo "$GITHUB_REPOSITORY" --ref main -f source_run_id="$GITHUB_RUN_ID"

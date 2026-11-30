@@ -1,14 +1,14 @@
 name: FoodRadar 03｜儲存空間清理
 run-name: 'FoodRadar 03｜儲存空間清理｜#${{ github.run_number }}${{ inputs.dry_run && ''（僅盤點）'' || '''' }}'
 on:
-  workflow_run:
-    workflows: ['FoodRadar 02｜網站部署']
-    types: [completed]
-    branches: [main]
   schedule:
     - cron: '0 19 * * *'
   workflow_dispatch:
     inputs:
+      source_run_id:
+        description: '02 正式部署 Run ID（留空為獨立清理）'
+        type: string
+        required: false
       dry_run:
         description: '只盤點，不刪除資料包'
         type: boolean
@@ -23,7 +23,7 @@ concurrency:
 jobs:
   cleanup:
     name: 盤點並清理已無用途的歷史資料包
-    if: ${{ github.ref == 'refs/heads/main' && (github.event_name != 'workflow_run' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_repository.full_name == github.repository)) }}
+    if: ${{ github.ref == 'refs/heads/main' }}
     concurrency:
       group: foodradar-database-publisher
       cancel-in-progress: false
@@ -33,21 +33,26 @@ jobs:
       - name: 取得程式碼
         uses: actions/checkout@v4
       - name: 確認上游 02 確實部署
-        if: ${{ github.event_name == 'workflow_run' }}
+        if: ${{ inputs.source_run_id != '' }}
         id: upstream
         env:
           GH_TOKEN: ${{ github.token }}
-          SOURCE_RUN: ${{ github.event.workflow_run.id }}
+          SOURCE_RUN: ${{ inputs.source_run_id }}
         run: |
+          set -euo pipefail
+          [[ "$SOURCE_RUN" =~ ^[0-9]+$ ]]
+          data=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN")
+          jq -e '.path == ".github/workflows/pages.yml" and .head_branch == "main" and .status == "completed" and .conclusion == "success"' <<< "$data" >/dev/null
           deployed=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN/jobs" --jq '[.jobs[].steps[]? | select(.name == "正式部署" and .conclusion == "success")] | length')
+          [[ "$deployed" == 1 ]]
           echo "deployed=$deployed" >> "$GITHUB_OUTPUT"
       - name: 清理前統一檢查（每日排程只作備援）
-        if: ${{ github.event_name != 'workflow_run' || steps.upstream.outputs.deployed != '0' }}
+        if: ${{ inputs.source_run_id == '' || steps.upstream.outputs.deployed == '1' }}
         id: safety
         env:
           GH_TOKEN: ${{ github.token }}
           FR_CLEANUP_DRY_RUN: ${{ inputs.dry_run || false }}
-          REQUIRED_CLEANUP: ${{ github.event_name == 'workflow_run' }}
+          REQUIRED_CLEANUP: ${{ inputs.source_run_id != '' }}
         run: |
           python3 - <<'PY'
           import os,sys
@@ -142,7 +147,7 @@ jobs:
         if: ${{ steps.raw_cleanup.outputs.completed == 'true' }}
         run: echo '03 已完成全部清理與 HF 歷史驗證' >> "$GITHUB_STEP_SUMMARY"
       - name: 完整流程清理不得跳過
-        if: ${{ github.event_name == 'workflow_run' && steps.upstream.outputs.deployed != '0' && steps.raw_cleanup.outputs.completed != 'true' }}
+        if: ${{ inputs.source_run_id != '' && steps.upstream.outputs.deployed != '0' && steps.raw_cleanup.outputs.completed != 'true' }}
         run: |
           echo "::error::03 清理未完成，禁止完整爬蟲流程標綠"
           exit 1

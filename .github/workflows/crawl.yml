@@ -605,3 +605,8 @@ jobs:
           else
             echo '## FR 01 成功：15 台爬蟲 → 第16台 HF Raw → 15 台 DB → 第17台 → SQLite' >> "$GITHUB_STEP_SUMMARY"
           fi
+
+      - name: 啟動獨立 02 網站部署
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run pages.yml --repo "$GITHUB_REPOSITORY" --ref main -f source_run_id="$GITHUB_RUN_ID"
