@@ -55,7 +55,7 @@ class SaveCrawlSettingsTests(unittest.TestCase):
         root=Path(__file__).resolve().parents[1]
         source=(root/"src"/"stream_ingest.py").read_text()
         self.assertLess(source.index('"save_crawl_settings.py"'),
-                        source.index('    merge_shards(config, parts, count=15'))
+                        source.index('merge_shards(config, parts, count=15'))
         workflow=(root/".github"/"workflows"/"crawl.yml").read_text()
         self.assertNotIn("run: python scripts/save_crawl_settings.py",workflow)
 
