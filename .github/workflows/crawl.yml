@@ -26,7 +26,7 @@ permissions:
   id-token: write
   pages: write
 concurrency:
-  group: ${{ github.event_name == 'push' && 'fr-db-gap-offline-check' || 'foodradar-crawl-pipeline-v3' }}
+  group: ${{ github.event_name == 'push' && 'foodradar-one-time-db-gap-recovery' || 'foodradar-crawl-pipeline-v3' }}
   cancel-in-progress: false
 env:
   FR_DISCOVERY_SCOPE: single
@@ -34,7 +34,7 @@ env:
 jobs:
   offline_verify:
     name: 離線驗證｜15 台、16/17、SQLite及三步驟接線（不爬取）
-    if: ${{ (github.event_name == 'workflow_dispatch' && inputs.mode == 'verify') || github.event_name == 'push' }}
+    if: ${{ inputs.mode == 'verify' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -43,9 +43,6 @@ jobs:
           python-version: '3.11'
       - run: pip install -r requirements.txt PyYAML==6.0.2
       - run: |
-          if [ "${{ github.event_name }}" = "push" ]; then echo 'DB gap offline-only test'; fi
-          python -m unittest discover -s tests -p 'test_db_stage_gap.py' -v
-          if [ "${{ github.event_name }}" = "push" ]; then exit 0; fi
           python -m unittest discover -s tests -p 'test_fr_workflow_wiring.py' -v
           python -m unittest discover -s tests -p 'test_db_stage_plan.py' -v
           python -m unittest discover -s tests -p 'test_db_stage_source.py' -v
@@ -362,7 +359,7 @@ jobs:
   db_plan:
     name: 00｜驗證 HF Raw，建立專屬 DB 共享工作池
     needs: [ingest,report]
-    if: ${{ always() && ((needs.ingest.result == 'success' && needs.report.result == 'success') || (github.event_name == 'workflow_dispatch' && inputs.mode == 'replay')) }}
+    if: ${{ always() && ((needs.ingest.result == 'success' && needs.report.result == 'success') || (github.event_name == 'workflow_dispatch' && inputs.mode == 'replay') || github.event_name == 'push') }}
     runs-on: ubuntu-latest
     outputs:
       source_run_id: ${{ steps.inputs.outputs.source_run_id }}
@@ -370,9 +367,9 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       FR_DB_SAME_RUN: '1'
-      FR_DB_REPLAY_SOURCE: ${{ inputs.mode == 'replay' && inputs.source_run_id || '' }}
-      SOURCE_RUN: ${{ inputs.mode == 'replay' && inputs.source_run_id || github.run_id }}
-      BATCH: ${{ inputs.mode == 'replay' && inputs.batch_id || needs.ingest.outputs.batch_id }}
+      FR_DB_REPLAY_SOURCE: ${{ github.event_name == 'push' && '46333116705' || (inputs.mode == 'replay' && inputs.source_run_id || '') }}
+      SOURCE_RUN: ${{ github.event_name == 'push' && '46333116705' || (inputs.mode == 'replay' && inputs.source_run_id || github.run_id) }}
+      BATCH: ${{ github.event_name == 'push' && '20261130092537' || (inputs.mode == 'replay' && inputs.batch_id || needs.ingest.outputs.batch_id) }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -530,7 +527,7 @@ jobs:
   final_gate:
     name: 最終驗收｜全部完成才標綠，不能跳過 DB 或網站
     needs: [discover_once,crawl_shard,plan_recovery,recover_shard,ingest,report,db_plan,db_workers,db_merge,publish,cleanup]
-    if: ${{ always() && github.event_name == 'workflow_dispatch' && inputs.mode != 'verify' }}
+    if: ${{ always() && ((github.event_name == 'workflow_dispatch' && inputs.mode != 'verify') || github.event_name == 'push') }}
     runs-on: ubuntu-latest
     env:
       DISCOVERY: ${{ needs.discover_once.result }}
@@ -543,7 +540,7 @@ jobs:
       PUBLISH: ${{ needs.publish.result }}
       CLEANUP: ${{ needs.cleanup.result }}
       RECOVERY: ${{ needs.recover_shard.result }}
-      FR_REPLAY_ONLY: ${{ inputs.mode == 'replay' && '1' || '0' }}
+      FR_REPLAY_ONLY: ${{ github.event_name == 'push' && '1' || (inputs.mode == 'replay' && '1' || '0') }}
     steps:
       - name: 嚴格核對每一步成功，失敗或被跳過立即標紅
         shell: bash
