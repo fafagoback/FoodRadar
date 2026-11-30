@@ -298,3 +298,33 @@ body.dark .header-feedback[data-status="error"]{color:#ff796b}
 #btn-refresh[data-new-release="true"]{border-color:var(--swiss-red)!important;color:var(--swiss-red)!important}
 .swiss-deals-table th:last-child{text-align:right}
 @media(max-width:600px){.header-feedback{max-width:76px;font-size:11px}.swiss-deals-table .deal-prices{font-size:15px}}
+
+/* Keep discount sorting on the same line as category chips (two rows desktop). */
+.swiss-category-sort-row{display:flex;align-items:center;gap:12px;min-width:0;width:100%}
+.swiss-category-chips{flex:1 1 auto;min-width:0;scrollbar-width:none}
+.swiss-category-chips::-webkit-scrollbar{display:none}
+.swiss-sort-slot{flex:0 0 auto;min-width:0}
+#discount-sort-slot .swiss-sortbar{
+  display:flex;align-items:center;flex-wrap:nowrap;gap:8px;
+  border:0;padding:0;margin:0!important;min-height:42px;justify-content:flex-end
+}
+#discount-sort-slot .swiss-sort-label{font-weight:700;color:var(--swiss-ink);white-space:nowrap}
+#discount-sort-slot [data-sort-control]{display:flex;gap:6px;flex-wrap:nowrap}
+#discount-sort-slot [data-sort-control] select{width:148px;max-width:none;min-height:38px}
+#discount-sort-slot [data-sort-control] button{min-height:38px}
+#discount-sort-slot .swiss-copy-table{margin-left:0;min-height:38px}
+@media(max-width:650px){
+  .swiss-category-sort-row{gap:6px}
+  .swiss-category-chips{flex:1 1 70px;gap:5px}
+  #discount-sort-slot .swiss-sortbar{gap:4px}
+  #discount-sort-slot .swiss-sort-label{display:none}
+  #discount-sort-slot [data-sort-control]{gap:4px}
+  #discount-sort-slot [data-sort-control] select{width:104px;min-height:38px;font-size:11px!important;padding:5px!important}
+  #discount-sort-slot [data-sort-control] button{font-size:11px!important;min-height:38px;padding:0 6px!important}
+  #discount-sort-slot .swiss-copy-table{font-size:11px!important;min-height:38px;padding:0 6px!important}
+}
+@media(max-width:375px){
+  #discount-sort-slot [data-sort-control] select{width:94px}
+  #discount-sort-slot [data-sort-control] button{padding:0 4px!important}
+  #discount-sort-slot .swiss-copy-table{padding:0 4px!important}
+}
