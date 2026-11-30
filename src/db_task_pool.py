@@ -9,6 +9,7 @@ import json
 import os
 import random
 import time
+import uuid
 
 from oidc_rpc import OIDCRpcClient
 
@@ -51,7 +52,7 @@ class DBTaskPool:
         # Reconcile artifact-backed outputs of one stopped historical FRT run.
         # Claim, requeue and seed never accept a historical run override.
         old_run = os.environ.get("FR_DB_RESUME_RUN", "")
-        if old_run and operation in ("finalize_batch", "status", "results"):
+        if old_run and operation in ("finalize_batch", "status", "results", "requeue", "claim", "fail"):
             if not old_run.isdecimal():
                 raise ValueError("Resume source run must be numeric")
             args["resume_target_run_id"] = old_run
@@ -108,7 +109,8 @@ class DBTaskPool:
     def claim(self, worker, preferred_artifact=""):
         """Claim one unowned store. Claim remains owned until completion or run recovery."""
         return self.command("claim", worker=int(worker),
-                            preferred_artifact=preferred_artifact)
+                            preferred_artifact=preferred_artifact,
+                            request_id=str(uuid.uuid4()))
 
     def local_done(self, worker, store_uuid, token):
         return self.command("local_done", worker=int(worker),
