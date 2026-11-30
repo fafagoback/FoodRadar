@@ -148,8 +148,24 @@ class BatchCrawlTests(unittest.TestCase):
         self.assertLess(first.index("python src/batch_crawl.py worker"), first.index("uses: actions/upload-artifact@v4"))
         self.assertNotIn("prepare_run:",text)
         self.assertNotIn("plan_wave_02:",text)
-        self.assertIn("30 10,22 * * *",text)
+        self.assertNotIn("  schedule:",text)
+        self.assertIn("  workflow_dispatch:",text)
         self.assertIn("python src/batch_crawl.py finalize",first)
+
+    def test_idle_worker_exits_while_another_store_is_leased(self):
+        import tempfile
+        from batch_crawl import capture_worker
+        state = initial_state("r", "epoch", "sha", ["a"])
+        class Queue:
+            def read(self): return state
+            def exchange(self, owner, worker, slots, stores, sections):
+                return [], False
+            def has_pending_work(self): return False
+        with tempfile.TemporaryDirectory() as tmp, patch("batch_crawl.shared_identity",return_value=({"run_id":"r","source_sha":"sha"},"epoch",["a"])), patch("batch_crawl.verify_queue"), patch("batch_crawl.load_shared_discovery",return_value=({"a":{"store_uuid":"a"}},1,"epoch",None)), patch("batch_crawl.public_ip",return_value="local"), patch("batch_crawl.TransportPool"), patch("batch_crawl.global_limiter") as limiter, patch.dict("os.environ",{"FOODRADAR_INITIAL_THREADS":"4"}):
+            limiter.snapshot.return_value={"successes":0,"rate_limit_events":0,"cooldown_remaining_seconds":0,"interval_seconds":.18}
+            summary=capture_worker({},0,Path(tmp)/"discovery.json",queue=Queue(),root=Path(tmp))
+            self.assertEqual(summary["completed"],0)
+            self.assertLess(summary["timing"]["worker_seconds"],3)
 
     def test_store_only_worker_reports_before_claiming_next_store(self):
         import json
