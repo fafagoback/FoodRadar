@@ -39,6 +39,43 @@ class ReusablePoolTransportTests(unittest.TestCase):
         self.assertEqual(calls[0].kwargs["data"], calls[1].kwargs["data"])
         self.assertEqual(q.metrics()["rpc_calls"], 2)
 
+    def test_403_refreshes_oidc_and_retries_without_throttling(self):
+        q = SupabaseQueue(None, "123")
+        q.token = "stale-token"
+        q.token_until = time.monotonic() + 1000
+        forbidden = Mock(status_code=403, headers={})
+        success = Mock(status_code=200, headers={})
+        success.json.return_value = {"finished": 0, "claimed": [], "drained": True}
+        q.http.post = Mock(side_effect=[forbidden, success])
+        with patch("oidc_rpc.fetch_oidc_token", return_value="fresh-token") as fresh, \
+             patch("sb_task_pool.time.sleep"), \\
+             patch("sb_task_pool.random.random", return_value=0):
+            result = q._rpc("exchange", worker=1, owner="x", slots=0,
+                            finished=[], request_id="fixed")
+        self.assertTrue(result["drained"])
+        self.assertEqual(fresh.call_count, 1)
+        self.assertEqual(q.http.post.call_count, 2)
+        calls = q.http.post.call_args_list
+        self.assertEqual(calls[0].kwargs["headers"]["X-FR-Workflow-Token"], "stale-token")
+        self.assertEqual(calls[1].kwargs["headers"]["X-FR-Workflow-Token"], "fresh-token")
+        self.assertEqual(calls[0].kwargs["data"], calls[1].kwargs["data"])
+        self.assertEqual(q.metrics()["http_429"], 0)
+
+    def test_persistent_403_is_not_misclassified_as_rate_limit(self):
+        q = SupabaseQueue(None, "123")
+        q.token = "stale-token"
+        q.token_until = time.monotonic() + 1000
+        q.http.post = Mock(return_value=Mock(status_code=403, headers={}))
+        with patch("oidc_rpc.fetch_oidc_token", return_value="fresh-token") as fresh, \
+             patch("sb_task_pool.time.sleep"), \\
+             patch("sb_task_pool.random.random", return_value=0):
+            with self.assertRaisesRegex(RuntimeError, "HTTP 403 after 5 fresh OIDC attempts"):
+                q._rpc("exchange", worker=1, owner="x", slots=0,
+                       finished=[], request_id="fixed")
+        self.assertEqual(q.http.post.call_count, 5)
+        self.assertEqual(fresh.call_count, 4)
+        self.assertEqual(q.metrics()["http_429"], 0)
+
 
 if __name__ == "__main__":
     unittest.main()
