@@ -1,6 +1,9 @@
 name: FoodRadar 01｜資料爬取與更新
 run-name: 'FoodRadar 01｜資料爬取與更新｜#${{ github.run_number }}${{ inputs.mode == ''verify'' && ''（離線測試）'' || '''' }}'
 on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/crawl.yml']
   workflow_dispatch:
     inputs:
       mode:
@@ -57,7 +60,7 @@ jobs:
 
   discover_once:
     name: 統一探索設定範圍，建立 15 台共用任務池
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'crawl' }}
+    if: ${{ ((github.event_name == 'workflow_dispatch' && inputs.mode == 'crawl') || (github.event_name == 'push' && contains(github.event.head_commit.message, 'FR_510_ONE_TIME_PRODUCTION_VERIFY'))) }}
     runs-on: ubuntu-latest
     timeout-minutes: 350
     permissions:
@@ -138,7 +141,7 @@ jobs:
     name: "爬蟲工作機 ${{ matrix.worker }}"
     needs: discover_once
     continue-on-error: true
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'crawl' }}
+    if: ${{ ((github.event_name == 'workflow_dispatch' && inputs.mode == 'crawl') || (github.event_name == 'push' && contains(github.event.head_commit.message, 'FR_510_ONE_TIME_PRODUCTION_VERIFY'))) }}
     runs-on: ubuntu-latest
     timeout-minutes: 350
     strategy:
@@ -380,12 +383,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
-        if: ${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'crawl' }}
+        if: ${{ ((github.event_name == 'workflow_dispatch' && inputs.mode == 'crawl') || (github.event_name == 'push' && contains(github.event.head_commit.message, 'FR_510_ONE_TIME_PRODUCTION_VERIFY'))) }}
         with:
           name: fr-db-source
           path: data
       - name: 核對第 16 台提交的來源憑證
-        if: ${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'crawl' }}
+        if: ${{ ((github.event_name == 'workflow_dispatch' && inputs.mode == 'crawl') || (github.event_name == 'push' && contains(github.event.head_commit.message, 'FR_510_ONE_TIME_PRODUCTION_VERIFY'))) }}
         env:
           SOURCE_SHA: ${{ github.sha }}
         run: python scripts/db_stage_source.py --path data/fr-db-source.json --source-run "$SOURCE_RUN" --source-sha "$SOURCE_SHA" --output "$GITHUB_OUTPUT"
@@ -533,7 +536,7 @@ jobs:
   final_gate:
     name: 最終驗收｜全部完成才標綠，不能跳過 DB 或網站
     needs: [discover_once,crawl_shard,plan_recovery,recover_shard,ingest,report,db_plan,db_workers,db_merge,publish,cleanup]
-    if: ${{ always() && github.event_name == 'workflow_dispatch' && inputs.mode != 'verify' }}
+    if: ${{ always() && ((github.event_name == 'workflow_dispatch' && inputs.mode != 'verify') || (github.event_name == 'push' && contains(github.event.head_commit.message, 'FR_510_ONE_TIME_PRODUCTION_VERIFY'))) }}
     runs-on: ubuntu-latest
     env:
       DISCOVERY: ${{ needs.discover_once.result }}
