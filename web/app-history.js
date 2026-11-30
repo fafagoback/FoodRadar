@@ -4,10 +4,10 @@
 
 let priceHistorySequence = 0;
 
-async function showPriceHistoryModal(storeUuid, productId, productName, storeName, orderUrl) {
+async function showPriceHistoryModal(storeUuid, productId, productName, storeName, orderUrl, storeAddress = '') {
   const sequence = ++priceHistorySequence;
   const modal = document.getElementById('price-history-modal');
-  document.getElementById('modal-store-name').textContent = storeName;
+  document.getElementById('modal-store-name').innerHTML = storeMapLink({store_name: storeName, street_address: storeAddress});
   document.getElementById('modal-product-name').textContent = productName;
 
   const orderBtn = document.getElementById('modal-order-btn');
