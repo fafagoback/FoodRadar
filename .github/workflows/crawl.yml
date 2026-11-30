@@ -6,10 +6,10 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: 'crawl=全流程；replay=使用已驗證 HF Raw 重跑 DB/網站/清理；verify=離線驗證'
+        description: 'crawl=全流程；replay=已驗證 Raw 重跑；rebuild_db=既有 State 重建正式 DB；verify=離線驗證'
         type: choice
         required: true
-        options: [crawl, replay, verify]
+        options: [crawl, replay, rebuild_db, verify]
         default: crawl
       source_run_id:
         description: 'replay 來源爬蟲 Run ID（不再呼叫 UE）'
@@ -464,7 +464,7 @@ jobs:
     name: 17｜驗收、更新 State、製作及發布最終 SQLite
     needs: [db_plan,db_workers]
     # Never claim success if the whole 15-worker stage was skipped or failed.
-    if: ${{ always() && needs.db_plan.result == 'success' && needs.db_workers.result == 'success' }}
+    if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' && (inputs.mode == 'rebuild_db' || (needs.db_plan.result == 'success' && needs.db_workers.result == 'success')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 150
     outputs:
@@ -489,18 +489,36 @@ jobs:
           python-version: '3.11'
       - run: pip install -r requirements.txt
       - uses: actions/download-artifact@v4
+        if: ${{ inputs.mode != 'rebuild_db' }}
         with:
           name: fr-db-plan
           path: data
       - uses: actions/download-artifact@v4
+        if: ${{ inputs.mode != 'rebuild_db' }}
         with:
           pattern: db-worker-${{ github.run_id }}-*
           path: data/db-artifacts
           merge-multiple: false
-      - name: 恢復一次 State，驗收工作機成果並更新增量 State
+      - name: 恢復既有 State（一次）
+        run: python src/hf_retention.py restore
+      - name: 驗收工作機成果並更新增量 State
+        if: ${{ inputs.mode != 'rebuild_db' }}
+        run: python scripts/db_stage_merge.py --source-run-id "$SOURCE_RUN" --batch-id "$BATCH"
+      - name: 離線重建模式確認既有 State 批次與契約
+        if: ${{ inputs.mode == 'rebuild_db' }}
         run: |
-          python src/hf_retention.py restore
-          python scripts/db_stage_merge.py --source-run-id "$SOURCE_RUN" --batch-id "$BATCH"
+          python - <<'PY'
+          import os,json,sys,re
+          from pathlib import Path
+          sys.path.insert(0,'src')
+          from state_checkpoint import compatible_direct_contract
+          meta=json.loads(Path('data/state-checkpoint/manifest.json').read_text())
+          batch=meta.get('batch_id','')
+          if not re.fullmatch(r'[0-9]{14}',batch) or not compatible_direct_contract(meta):
+              raise ValueError('Existing State is incompatible; use verified Raw replay instead')
+          with open(os.environ['GITHUB_ENV'],'a') as f:
+              f.write('BATCH='+batch+'\n')
+          PY
       - name: 使用本機 State 製作並壓縮最終 SQLite
         run: |
           python scripts/build_relational_overlay_v9.py --checkpoint data/state-checkpoint --output data/relational-release.db --report data/relational-build.json
@@ -563,12 +581,15 @@ jobs:
       CLEANUP: ${{ needs.cleanup.result }}
       RECOVERY: ${{ needs.recover_shard.result }}
       FR_REPLAY_ONLY: ${{ inputs.mode == 'replay' && '1' || '0' }}
+      FR_REBUILD_ONLY: ${{ inputs.mode == 'rebuild_db' && '1' || '0' }}
     steps:
       - name: 嚴格核對每一步成功，失敗或被跳過立即標紅
         shell: bash
         run: |
           set -euo pipefail
-          if [[ "$FR_REPLAY_ONLY" == 1 ]]; then
+          if [[ "$FR_REBUILD_ONLY" == 1 ]]; then
+            required=(DB_MERGE PUBLISH CLEANUP)
+          elif [[ "$FR_REPLAY_ONLY" == 1 ]]; then
             required=(DB_PLAN DB_WORKERS DB_MERGE PUBLISH CLEANUP)
           else
             required=(DISCOVERY PLAN_RECOVERY INGEST REPORT DB_PLAN DB_WORKERS DB_MERGE PUBLISH CLEANUP)
@@ -579,11 +600,13 @@ jobs:
               exit 1
             fi
           done
-          if [[ "$FR_REPLAY_ONLY" != 1 && "$RECOVERY" != success && "$RECOVERY" != skipped ]]; then
+          if [[ "$FR_REPLAY_ONLY" != 1 && "$FR_REBUILD_ONLY" != 1 && "$RECOVERY" != success && "$RECOVERY" != skipped ]]; then
             echo "::error::故障接手異常：$RECOVERY"
             exit 1
           fi
-          if [[ "$FR_REPLAY_ONLY" == 1 ]]; then
+          if [[ "$FR_REBUILD_ONLY" == 1 ]]; then
+            echo '## FR 01 既有 State → 最終 SQLite → 網站 → 清理（零 UE 請求）' >> "$GITHUB_STEP_SUMMARY"
+          elif [[ "$FR_REPLAY_ONLY" == 1 ]]; then
             echo '## FR 01 HF Raw 接續完成：舊爬蟲來源 → 15 台 DB → 第17台 → SQLite → 網站 → 清理（未重爬 UE）' >> "$GITHUB_STEP_SUMMARY"
           else
             echo '## FR 01 完整成功：15 台爬蟲 → 第16台 HF Raw → 15 台 DB → 第17台 → SQLite → 網站 → 清理' >> "$GITHUB_STEP_SUMMARY"

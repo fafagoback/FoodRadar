@@ -54,7 +54,8 @@ const {chromium}=require("playwright");
         const dir=sort.endsWith("_asc")?1:-1;
         const collator=new Intl.Collator("zh-TW-u-co-stroke",{numeric:true,sensitivity:"base"});
         const value=row=>sort.startsWith("price_")?Number(row.effective_price||row.eff_price)||null:
-          sort.startsWith("discount_")?Math.max(Number(row.discount_pct)||0,Number(row.verified_discount_pct)||0):
+          sort.startsWith("discount_")?Math.max(Number(row.discount_pct)||0,
+            row.is_current_price_observation&&(/^買[0-9]+送[0-9]+$/.test(row.promo_type||"")||row.promo_type==="直接折價")?Number(row.verified_discount_pct)||0:0):
           sort.startsWith("store_name_")?String(row.store_name||""):String(row.product_name||"");
         const rows=[...r.rows,...next.rows];
         for(let i=1;i<rows.length;i++){

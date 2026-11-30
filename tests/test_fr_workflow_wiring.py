@@ -53,6 +53,8 @@ class PipelineWiringTests(unittest.TestCase):
         self.assertIn("FR_DB_REPLAY_SOURCE",jobs["db_plan"]["env"])
         self.assertIn("FR_REPLAY_ONLY",jobs["final_gate"]["env"])
         self.assertIn("replay",self.crawl["on"]["workflow_dispatch"]["inputs"]["mode"]["options"])
+        self.assertIn("rebuild_db",self.crawl["on"]["workflow_dispatch"]["inputs"]["mode"]["options"])
+        self.assertIn("inputs.mode == 'rebuild_db'",jobs["db_merge"]["if"])
         self.assertEqual(jobs["db_merge"]["needs"],["db_plan","db_workers"])
         self.assertIn("always()",jobs["db_merge"]["if"])
         self.assertIn("needs.db_workers.result == 'success'",jobs["db_merge"]["if"])
