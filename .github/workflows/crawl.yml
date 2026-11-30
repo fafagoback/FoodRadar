@@ -50,6 +50,7 @@ jobs:
           python -m unittest discover -s tests -p 'test_db_stage_integration.py' -v
           python -m unittest discover -s tests -p 'test_relational_overlay_v9.py' -v
           python -m unittest discover -s tests -p 'test_fixed_threads.py' -v
+          python -m unittest discover -s tests -p 'test_db_checkpoint_reshard_migration.py' -v
           python -m unittest discover -s tests -p 'test_parallel_worker_slots.py' -v
           python -m unittest discover -s tests -p 'test_batch_crawl.py' -v
           python -m unittest discover -s tests -p 'test_catalog_complete.py' -v
@@ -68,7 +69,9 @@ jobs:
           from huggingface_hub import hf_hub_download
           sys.path.insert(0,'src')
           sys.path.insert(0,'scripts')
-          from state_checkpoint import direct_contract_digest,compatible_direct_contract,manifest_digest
+          from state_checkpoint import direct_contract_digest,compatible_direct_contract,manifest_digest,restore_direct
+          from hf_retention import restore
+          from huggingface_hub import HfApi
           from db_stage_merge import raw_records
           cfg=json.loads(Path('config.json').read_text())
           path=hf_hub_download(cfg['hf_repo_id'],'State/current/manifest.json',repo_type='dataset',token=__import__('os').environ['HF_TOKEN'])
@@ -77,6 +80,14 @@ jobs:
           n=meta['manifest_count']
           report={'stored_batch':meta.get('batch_id'),'stored_contract_digest':meta.get('contract_digest'),'current_contract_digest':direct_contract_digest(),'contract_compatible':compatible_direct_contract(meta),'stored_prefix':n,'actual_raw_count':len(records),'prefix_matches':meta.get('manifest_digest')==manifest_digest(records[:n]),'stored_format':meta.get('format'),'latest_raw':records[-1][1].get('batch_id') if records else None,'stored_retention':meta.get('retention_days')}
           print('FOODRADAR_CHECKPOINT_DIAGNOSIS='+json.dumps(report),flush=True)
+          assert report['prefix_matches'] and report['contract_compatible'],report
+          restore(HfApi(token=__import__('os').environ['HF_TOKEN']))
+          result=restore_direct(records,cfg)
+          assert result is not None,'verified HF checkpoint must be reusable'
+          state,previous,prefix=result
+          assert previous==meta['batch_id'] and prefix==n
+          print('FOODRADAR_CHECKPOINT_REUSE_REGRESSION='+json.dumps({'batch':previous,'prefix':prefix,'stores':state.stats()['stores']}),flush=True)
+          state.close()
           PY
 
   discover_once:

@@ -417,10 +417,24 @@ REVIEWED_REPLAY_FIX_DIGESTS = {
         "e6e2e3c8d27b8a58cb5e11280d4037ab90d142950ad4d96a184de13502a72200",
 }
 
+# Exact FR native-subsection capture-only successor. Compared with the
+# verified 2026-11-29 checkpoint, only src/catalog_complete.py changed
+# (blob 5856527f -> 5570041f); its new child UUID discovery operates on
+# fresh captures and does not mutate compact history encoding.
+REVIEWED_NATIVE_SUBSECTION_MIGRATIONS = {
+    "437f19df3410f2382d21694a546a4a2cbf87adb27d21094332aee020cb85f7aa":
+        "ac9e84a16e1eac1db68430cd36746f0420b07422374d85469c5954a57d50a183",
+}
+
 def compatible_direct_contract(meta,root=ROOT):
     fmt=meta.get("format")
     current=direct_contract_digest(root) if fmt=="foodradar-checkpoint-v4" else None
     if fmt=="foodradar-checkpoint-v4" and meta.get("contract_digest")==current:
+        return True
+    if (fmt=="foodradar-checkpoint-v4"
+        and meta.get("repo_id")=="hub-google/FoodRadar"
+        and REVIEWED_NATIVE_SUBSECTION_MIGRATIONS.get(current)==meta.get("contract_digest")):
+        print("FOODRADAR_CHECKPOINT_NATIVE_SUBSECTION_CAPTURE_MIGRATION=PASS",flush=True)
         return True
     # Exact, production-verified physical normalization upgrade (2026-11-28).
     # The source checkpoint uses the same dictionary/shop/history schema and
