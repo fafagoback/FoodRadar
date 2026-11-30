@@ -2,6 +2,11 @@ name: FoodRadar 03｜儲存空間清理
 run-name: 'FoodRadar 03｜儲存空間清理｜#${{ github.run_number }}${{ inputs.dry_run && ''（僅盤點）'' || '''' }}'
 on:
   workflow_call:
+    inputs:
+      required_cleanup:
+        description: '完整爬蟲流程必須驗證清理完成'
+        type: boolean
+        default: true
   schedule:
     - cron: '0 19 * * *'
   workflow_dispatch:
@@ -34,6 +39,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           FR_CLEANUP_DRY_RUN: ${{ inputs.dry_run || false }}
+          REQUIRED_CLEANUP: ${{ inputs.required_cleanup || false }}
         run: |
           python3 - <<'PY'
           import os,sys
@@ -66,6 +72,8 @@ jobs:
               reason="其他 01／02 尚在執行" if busy else "近12小時已有成功的03清理"
               with open(os.environ["GITHUB_STEP_SUMMARY"],"a") as f:
                   f.write("本次略過重複／不安全清理："+reason+"。\n")
+              if os.environ["REQUIRED_CLEANUP"]=="true":
+                  raise RuntimeError("完整流程的03未清理，禁止標記成功")
           PY
       - name: 安裝 HF 清理所需套件
         if: ${{ steps.safety.outputs.allowed == 'true' }}
@@ -125,3 +133,8 @@ jobs:
       - name: 確認本次清理確實完成
         if: ${{ steps.raw_cleanup.outputs.completed == 'true' }}
         run: echo '03 已完成全部清理與 HF 歷史驗證' >> "$GITHUB_STEP_SUMMARY"
+      - name: 完整流程清理不得跳過
+        if: ${{ inputs.required_cleanup == true && steps.raw_cleanup.outputs.completed != 'true' }}
+        run: |
+          echo "::error::03 清理未完成，禁止完整爬蟲流程標綠"
+          exit 1

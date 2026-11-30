@@ -540,6 +540,8 @@ jobs:
       contents: read
       actions: write
     uses: ./.github/workflows/fr-retention.yml
+    with:
+      required_cleanup: true
     secrets: inherit
 
   final_gate:

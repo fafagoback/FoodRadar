@@ -99,6 +99,7 @@ class PipelineWiringTests(unittest.TestCase):
         self.assertIn("hf_retention.py cleanup --dry-run",cleanup)
         self.assertIn("done=cleanup(HfApi",cleanup)
         self.assertIn("近12小時已有成功的03清理",cleanup)
+        self.assertEqual(jobs["cleanup"]["with"]["required_cleanup"],"true")
         self.assertIn("--defer-final-validation",command)
         self.assertIn("cleanup_sqlite_previews.py",cleanup)
 

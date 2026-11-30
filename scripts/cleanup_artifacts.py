@@ -95,7 +95,7 @@ def active_deploy():
     # A queued/waiting run also blocks deletion of source/Pages artifacts.
     for workflow in ("pages.yml",):
         for status in ("queued", "in_progress", "waiting", "pending", "requested"):
-            data = api(f"/actions/workflows/{workflow}/runs?branch=main&status={status}&per_page=1")
+            data = api(f"/actions/workflows/{workflow}/runs?branch=main&status={status}&per_page=100")
             if data is None or any(str(x["id"])!=os.environ.get("GITHUB_RUN_ID")
                                    for x in data.get("workflow_runs", [])):
                 return True
@@ -103,7 +103,7 @@ def active_deploy():
 
 def active_crawl():
     for status in ("queued", "in_progress", "waiting", "pending", "requested"):
-        data = api(f"/actions/workflows/crawl.yml/runs?branch=main&status={status}&per_page=1")
+        data = api(f"/actions/workflows/crawl.yml/runs?branch=main&status={status}&per_page=100")
         if data is None or any(str(x["id"])!=os.environ.get("GITHUB_RUN_ID")
                                for x in data.get("workflow_runs", [])):
             return True
