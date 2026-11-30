@@ -151,7 +151,7 @@ function showDatabaseUnavailable(error, gridId) {
   console.error('FoodRadar dataset query failed:', error);
   if (!gridId) window.__FR_LAST_LOAD_ERROR__ = String(error?.message || error);
   const message = /查詢範圍過大/.test(String(error?.message || ''))
-    ? '查詢範圍太廣，請增加關鍵字或縮小地區；網站不會為此下載大量資料。'
+    ? '搜尋範圍太廣，請增加關鍵字或縮小地區。'
     : '資料暫時無法載入，請稍後重新查詢。';
   for (const id of gridId ? [gridId] : ['discounts-grid', 'new-stores-grid', 'new-products-grid', 'promos-grid', 'global-products-grid']) {
     const el = document.getElementById(id);
@@ -165,7 +165,7 @@ function showDatabaseUnavailable(error, gridId) {
     }
   }
   if (!gridId) {
-    updateStatsUI({ latest_batch_formatted: '資料庫載入失敗', intelligence_unavailable: true });
+    updateStatsUI({ latest_batch_formatted: '資料載入失敗', intelligence_unavailable: true });
     const totalEl = document.getElementById('stat-total-stores');
     if (totalEl) totalEl.textContent = '資料暫時無法取得';
   }
@@ -243,16 +243,16 @@ function updateStatsUI(stats) {
       const promos = Number(stats.active_platform_promotions || 0);
       const week = Number(stats.seven_day_reference_products || 0);
       const days = (stats.seven_day_verified_dates || []).length;
-      coverage.textContent = `目前已收錄可搜尋商品 ${current.toLocaleString()} 件，其中最近採集批次確認可外送 ${Number(stats.current_verified_products || 0).toLocaleString()} 件；${week.toLocaleString()} 件具有七日價格比較基準；最近七天有 ${days} 個菜單價格採集日；${promos.toLocaleString()} 件屬平台促銷。`;
+      coverage.textContent = `已收錄 ${current.toLocaleString()} 件商品，${Number(stats.current_verified_products || 0).toLocaleString()} 件最近可外送；${week.toLocaleString()} 件可比較七日價格，${promos.toLocaleString()} 件有平台優惠。`;
       if (stats.seven_day_history_incomplete) {
-        coverage.textContent += ' 注意：七日菜單價格紀錄不足，降價為菜單報價比較，並非外送下單保證。';
+        coverage.textContent += ' 部分商品的價格紀錄尚不足七天，實際售價請以下單頁面為準。';
       }
     }
   }
   document.getElementById('stat-new-stores').textContent = (stats.new_stores_count ?? stats.total_stores ?? 0).toLocaleString();
   document.getElementById('stat-new-products').textContent = (stats.new_products_count ?? 0).toLocaleString();
   document.getElementById('stat-promotions').textContent = (stats.promotions_count ?? 0).toLocaleString();
-  document.getElementById('stat-max-savings').textContent = stats.max_savings_twd > 0 ? `現省最高 $${stats.max_savings_twd}` : '尚無同批次統計';
+  document.getElementById('stat-max-savings').textContent = stats.max_savings_twd > 0 ? `現省最高 $${stats.max_savings_twd}` : '暫無資料';
   if (stats.intelligence_unavailable) {
     for (const id of ['stat-big-discounts', 'stat-new-stores', 'stat-new-products', 'stat-promotions']) {
       document.getElementById(id).textContent = '待同步';
@@ -414,7 +414,7 @@ function renderDiscounts() {
   const statMaxSavingsEl = document.getElementById('stat-max-savings');
   if (statMaxSavingsEl && items.length > 0) {
     const maxSavings = Number(APP_STATE.stats?.max_savings_twd || 0);
-    statMaxSavingsEl.textContent = maxSavings > 0 ? `現省最高 $${Math.round(maxSavings)}` : '尚無同批次統計';
+    statMaxSavingsEl.textContent = maxSavings > 0 ? `現省最高 $${Math.round(maxSavings)}` : '暫無資料';
   }
 
   renderPagedSection({
