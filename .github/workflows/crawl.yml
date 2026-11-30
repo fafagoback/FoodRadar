@@ -465,7 +465,7 @@ jobs:
           echo "name=$(printf 'db-worker-%s-%02d' "$GITHUB_RUN_ID" "$INDEX")" >> "$GITHUB_OUTPUT"
           echo "folder=$(printf 'data/db-worker-%02d' "$INDEX")" >> "$GITHUB_OUTPUT"
           python scripts/db_stage_worker.py worker --index "$INDEX" --source-run-id "$SOURCE_RUN" --batch-id "$BATCH"
-     - name: 各台結果先完整上傳 GitHub Artifact
+      - name: 各台結果先完整上傳 GitHub Artifact
         uses: actions/upload-artifact@v4
         with:
           name: ${{ steps.worker.outputs.name }}
