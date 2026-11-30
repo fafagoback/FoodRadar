@@ -44,6 +44,7 @@ jobs:
           python -m unittest discover -s tests -p 'test_db_stage_plan.py' -v
           python -m unittest discover -s tests -p 'test_db_stage_source.py' -v
           python -m unittest discover -s tests -p 'test_db_stage_integration.py' -v
+          python -m unittest discover -s tests -p 'test_db_stage_gap.py' -v
           python -m unittest discover -s tests -p 'test_relational_overlay_v9.py' -v
           python -m unittest discover -s tests -p 'test_fixed_threads.py' -v
           python -m unittest discover -s tests -p 'test_parallel_worker_slots.py' -v

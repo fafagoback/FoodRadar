@@ -77,6 +77,45 @@ def raw_records(config):
     return records
 
 
+def replay_missing_raw_prefix(config, records, position, prefix, state):
+    """Advance only verified missing HF Raw batches, never recrawl or skip prices.
+
+    A prior Run may have uploaded a verified Raw batch but failed before its
+    DB publisher. Replay exactly the missing batches and persist each durable
+    prefix, then leave this Run's already-decoded worker outputs for stage 17.
+    """
+    from pipeline import restore_history
+    folder = config["hf_folder"].strip("/")
+    previous = state.meta.get("latest_batch", "")
+    while any(raw_manifest_should_replay(meta, path, folder)
+              for path, meta, _ in records[prefix:position]):
+        old_prefix = prefix
+        state.close()
+        keys = ("FOODRADAR_PERSIST_REPLAY_PROGRESS", "FOODRADAR_REPLAY_ONE_BATCH")
+        old_env = {key: os.environ.get(key) for key in keys}
+        try:
+            os.environ["FOODRADAR_PERSIST_REPLAY_PROGRESS"] = "1"
+            os.environ["FOODRADAR_REPLAY_ONE_BATCH"] = "1"
+            replayed_state = restore_history(config)
+            replayed_state.close()
+        finally:
+            for key, value in old_env.items():
+                if value is None:
+                    os.environ.pop(key, None)
+                else:
+                    os.environ[key] = value
+        restored = restore_direct(records, config)
+        if not restored or not old_prefix < restored[2] <= position:
+            raise RuntimeError("Historical DB replay did not advance its verified prefix")
+        state, previous, prefix = restored
+        print("FOODRADAR_MISSING_RAW_BACKFILLED=" + json.dumps({
+            "batch": previous, "old_prefix": old_prefix, "new_prefix": prefix,
+            "target_position": position}), flush=True)
+    # Non-replayable incomplete manifests require no DB mutation; the new
+    # checkpoint's source digest will nevertheless include them in order.
+    return state, previous, prefix
+
+
 def build(batch,source_run,source_count,folder,*,pool=None,apply=True):
     pool=pool or DBTaskPool()
     status=pool.status()
@@ -134,9 +173,18 @@ def build(batch,source_run,source_count,folder,*,pool=None,apply=True):
             state.close()
             spool.close()
             raise RuntimeError("A newer durable batch is already published")
-        if position!=prefix:
+        if position < prefix:
             state.close()
-            raise RuntimeError("Missing historical DB batch; apply in HF manifest order")
+            spool.close()
+            raise RuntimeError("New DB batch predates durable checkpoint")
+        if position > prefix:
+            state,previous,prefix = replay_missing_raw_prefix(
+                config, records, position, prefix, state)
+        if any(raw_manifest_should_replay(meta,path,folder_name)
+               for path,meta,_ in records[prefix:position]):
+            state.close()
+            spool.close()
+            raise RuntimeError("Historical raw manifests remain unprocessed")
     else:
         if available[0]!=position:
             raise RuntimeError(
