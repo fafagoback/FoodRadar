@@ -474,11 +474,93 @@ jobs:
           if-no-files-found: error
       - name: 上傳成功後批次確認每家店完成（無心跳）
         run: python scripts/db_stage_worker.py finalize --index "$INDEX"
+  db_recovery_plan:
+    name: DB 故障接手｜確認 15 台全部結束才重派
+    needs: [db_plan,db_workers]
+    if: ${{ !cancelled() && needs.db_plan.result == 'success' && needs.db_workers.result != 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install -r requirements.txt
+      - name: 已確定所有工作機停止，逐批釋放未完成店家
+        run: |
+          python - <<'PY'
+          import json,sys
+          sys.path.insert(0,'src')
+          from db_task_pool import DBTaskPool
+          pool=DBTaskPool()
+          before=pool.status()
+          moved=0
+          for page in range(10000):
+              result=pool.requeue()
+              count=int(result['requeued'])
+              left=int(result['remaining'])
+              moved+=count
+              if left==0:
+                  break
+              if count==0:
+                  raise RuntimeError("DB recovery cannot advance")
+          else:
+              raise RuntimeError("Too many DB recovery pages")
+          print('DB_AFTER_WORKERS_STOPPED_REQUEUED='+json.dumps({
+              'before':before,'requeued':moved,'remaining':left
+          },ensure_ascii=False),flush=True)
+          PY
+
+  db_recovery_workers:
+    name: DB 接手工作機 ${{ matrix.index }}
+    needs: [db_plan,db_recovery_plan]
+    # workflow_dispatch skips resolve_source; do not inherit its skip into worker matrix.
+    if: ${{ !cancelled() && needs.db_recovery_plan.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      max-parallel: 15
+      matrix:
+        index: [1,2,3,4,5,6,7,8,9,10,11,12,13,14,15]
+    env:
+      GH_TOKEN: ${{ github.token }}
+      INDEX: ${{ matrix.index }}
+      SOURCE_RUN: ${{ needs.db_plan.outputs.source_run_id }}
+      BATCH: ${{ needs.db_plan.outputs.batch_id }}
+      FR_DB_WAVE: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install -r requirements.txt
+      - uses: actions/download-artifact@v4
+        with:
+          name: fr-db-plan
+          path: data
+      - name: 接手未完成店家，誰先完成誰立即補領
+        id: worker
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "name=$(printf 'db-worker-%s-%02d-w01' "$GITHUB_RUN_ID" "$INDEX")" >> "$GITHUB_OUTPUT"
+          echo "folder=$(printf 'data/db-worker-%02d' "$INDEX")" >> "$GITHUB_OUTPUT"
+          python scripts/db_stage_worker.py worker --index "$INDEX" --source-run-id "$SOURCE_RUN" --batch-id "$BATCH"
+      - name: 接手結果先完整上傳 GitHub Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.worker.outputs.name }}
+          path: ${{ steps.worker.outputs.folder }}
+          retention-days: 3
+          if-no-files-found: error
+      - name: 上傳成功後批次確認每家店完成（無心跳）
+        run: python scripts/db_stage_worker.py finalize --index "$INDEX"
   db_merge:
     name: 17｜驗收、更新 State、製作及發布最終 SQLite
-    needs: [db_plan,db_workers]
+    needs: [db_plan,db_workers,db_recovery_plan,db_recovery_workers]
     # Never claim success if the whole 15-worker stage was skipped or failed.
-    if: ${{ !cancelled() && ((github.event_name == 'workflow_dispatch' && inputs.mode == 'rebuild_db') || (needs.db_plan.result == 'success' && needs.db_workers.result == 'success')) }}
+    if: ${{ !cancelled() && ((github.event_name == 'workflow_dispatch' && inputs.mode == 'rebuild_db') || (needs.db_plan.result == 'success' && (needs.db_workers.result == 'success' || needs.db_recovery_workers.result == 'success'))) }}
     runs-on: ubuntu-latest
     timeout-minutes: 150
     outputs:
@@ -562,7 +644,7 @@ jobs:
 
   final_gate:
     name: 01｜確認正式 DB 已發布
-    needs: [discover_once,crawl_shard,plan_recovery,recover_shard,ingest,report,db_plan,db_workers,db_merge]
+    needs: [discover_once,crawl_shard,plan_recovery,recover_shard,ingest,report,db_plan,db_workers,db_recovery_plan,db_recovery_workers,db_merge]
     if: ${{ always() && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.mode != 'verify')) }}
     runs-on: ubuntu-latest
     env:
@@ -572,6 +654,7 @@ jobs:
       REPORT: ${{ needs.report.result }}
       DB_PLAN: ${{ needs.db_plan.result }}
       DB_WORKERS: ${{ needs.db_workers.result }}
+      DB_RECOVERY_WORKERS: ${{ needs.db_recovery_workers.result }}
       DB_MERGE: ${{ needs.db_merge.result }}
       RECOVERY: ${{ needs.recover_shard.result }}
       FR_REPLAY_ONLY: ${{ inputs.mode == 'replay' && '1' || '0' }}
@@ -584,9 +667,13 @@ jobs:
           if [[ "$FR_REBUILD_ONLY" == 1 ]]; then
             required=(DB_MERGE)
           elif [[ "$FR_REPLAY_ONLY" == 1 ]]; then
-            required=(DB_PLAN DB_WORKERS DB_MERGE)
+            required=(DB_PLAN DB_MERGE)
           else
-            required=(DISCOVERY PLAN_RECOVERY INGEST REPORT DB_PLAN DB_WORKERS DB_MERGE)
+            required=(DISCOVERY PLAN_RECOVERY INGEST REPORT DB_PLAN DB_MERGE)
+          fi
+          if [[ "$FR_REBUILD_ONLY" != 1 && "$DB_WORKERS" != success && "$DB_RECOVERY_WORKERS" != success ]]; then
+            echo "::error::原本 15 台 DB 工作機和故障接手都沒有成功"
+            exit 1
           fi
           for name in "${required[@]}"; do
             if [[ "${!name}" != success ]]; then
