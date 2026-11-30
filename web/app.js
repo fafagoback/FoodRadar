@@ -342,7 +342,7 @@ function swissShortDate(raw) {
   if (!raw) return '';
   const date = new Date(raw);
   if (!Number.isFinite(date.getTime())) return '';
-  return (date.getUTCMonth() + 1) + '/' + date.getUTCDate();
+  return new Intl.DateTimeFormat('en-US', {timeZone: 'Asia/Taipei', month: 'numeric', day: 'numeric'}).format(date);
 }
 function swissReferenceDate(item) {
   const direct = item.seven_day_reference_at || item.seven_day_reference_date ||
