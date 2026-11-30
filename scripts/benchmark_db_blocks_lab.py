@@ -114,6 +114,9 @@ def main():
             variants=[("header_similarity",m,s,22) for m in ("raw","objects") for s in (64,256,1024)]
         else:
             variants=[("payload_size",m,s,22) for m in ("raw","objects") for s in (64,256,1024)]
+        # Two fresh candidates per 10-minute iteration instead of six
+        # expensive full-DB repacks. The offset rotates over successive rounds.
+        variants=variants[(phase//8)%3::3]
     report["phase"]=phase
     report["strategies"]=list(dict.fromkeys(v[0] for v in variants))
     def ordered(name):
