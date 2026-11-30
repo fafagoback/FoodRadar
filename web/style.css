@@ -231,11 +231,11 @@ nav[aria-label="Tabs"] .nav-tab svg{display:none}
 #discounts-grid>.swiss-deal>.swiss-deal-head{min-width:0}
 #discounts-grid>.swiss-deal>.swiss-deal-head h3{font-size:16px!important;font-weight:800!important;line-height:1.4;overflow-wrap:anywhere;margin:0}
 #discounts-grid>.swiss-deal>.swiss-deal-head p{font-size:12px;color:var(--swiss-muted);margin-top:4px}
-#discounts-grid>.swiss-deal>.swiss-deal-price{min-width:0;display:flex;align-items:baseline;gap:7px;white-space:nowrap;font-variant-numeric:tabular-nums}
-#discounts-grid>.swiss-deal>.swiss-deal-price .swiss-old-price{color:var(--swiss-muted);font-size:16px}
-#discounts-grid>.swiss-deal>.swiss-deal-price strong{font-weight:800;font-size:23px;color:var(--swiss-ink)}
-#discounts-grid>.swiss-deal>.swiss-deal-price small{font-size:11px;font-weight:400;color:var(--swiss-muted)}
-#discounts-grid>.swiss-deal>.swiss-deal-price .swiss-arrow{font-size:18px;color:var(--swiss-muted)}
+#discounts-grid>.swiss-deal>.swiss-deal-price{min-width:0;display:flex;align-items:baseline;gap:7px;white-space:nowrap;font-variant-numeric:tabular-nums;font-size:16px;line-height:1.5}
+#discounts-grid>.swiss-deal>.swiss-deal-price .swiss-old-price{color:var(--swiss-muted);font-size:inherit}
+#discounts-grid>.swiss-deal>.swiss-deal-price strong{font-weight:700;font-size:inherit;color:var(--swiss-red)}
+#discounts-grid>.swiss-deal>.swiss-deal-price small{font-size:inherit;font-weight:400;color:var(--swiss-muted)}
+#discounts-grid>.swiss-deal>.swiss-deal-price .swiss-arrow{font-size:inherit;color:var(--swiss-muted)}
 #discounts-grid>.swiss-deal>.swiss-deal-discount{font-size:17px;font-weight:800;color:var(--swiss-red);white-space:nowrap}
 #discounts-grid>.swiss-deal>.swiss-deal-save{font-size:13px;font-weight:600;white-space:nowrap}
 #discounts-grid>.swiss-deal>.swiss-deal-actions{display:flex;flex-direction:column;align-items:flex-end;gap:3px}
@@ -245,7 +245,7 @@ nav[aria-label="Tabs"] .nav-tab svg{display:none}
  color:var(--swiss-ink)!important;text-align:right;min-height:29px;font-size:12px;font-weight:600;cursor:pointer;white-space:nowrap;padding:4px!important
 }
 #discounts-grid>.swiss-deal>.swiss-deal-actions a{color:var(--swiss-muted)!important}
-.dark #discounts-grid>.swiss-deal>.swiss-deal-price strong,
+.dark #discounts-grid>.swiss-deal>.swiss-deal-price strong{color:var(--swiss-red)!important}
 .dark #discounts-grid>.swiss-deal>.swiss-deal-actions button{color:#f4f4f0!important}
 .dark #discounts-grid>.swiss-deal>.swiss-deal-actions a{color:#a9aaa5!important}
 @media(min-width:1101px){
@@ -263,8 +263,8 @@ nav[aria-label="Tabs"] .nav-tab svg{display:none}
  #discounts-grid>.swiss-deal{grid-template-columns:minmax(0,1fr) auto!important;gap:8px!important;padding:15px 0!important}
  #discounts-grid>.swiss-deal>.swiss-deal-head{grid-column:1;grid-row:1}
  #discounts-grid>.swiss-deal>.swiss-deal-discount{grid-column:2;grid-row:1;align-self:start;font-size:18px}
- #discounts-grid>.swiss-deal>.swiss-deal-price{grid-column:1/-1;grid-row:2;gap:5px;flex-wrap:wrap;white-space:normal}
- #discounts-grid>.swiss-deal>.swiss-deal-price strong{font-size:23px}
+ #discounts-grid>.swiss-deal>.swiss-deal-price{grid-column:1/-1;grid-row:2;gap:5px;flex-wrap:wrap;white-space:normal;font-size:15px}
+ #discounts-grid>.swiss-deal>.swiss-deal-price strong{font-size:inherit}
  #discounts-grid>.swiss-deal>.swiss-deal-save{grid-column:1;grid-row:3;color:var(--swiss-muted)}
  #discounts-grid>.swiss-deal>.swiss-deal-actions{grid-column:2;grid-row:3;flex-direction:row;align-items:center;gap:4px}
  #discounts-grid>.swiss-deal>.swiss-deal-actions button,
