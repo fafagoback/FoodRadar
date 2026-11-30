@@ -1,6 +1,9 @@
 name: FoodRadar 01｜資料爬取與更新
 run-name: 'FoodRadar 01｜資料爬取與更新｜#${{ github.run_number }}${{ inputs.mode == ''verify'' && ''（離線測試）'' || '''' }}'
 on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/crawl.yml']
   workflow_dispatch:
     inputs:
       mode:
@@ -23,7 +26,7 @@ permissions:
   id-token: write
   pages: write
 concurrency:
-  group: foodradar-crawl-pipeline-v3
+  group: ${{ github.event_name == 'push' && 'fr-checkpoint-probe' || 'foodradar-crawl-pipeline-v3' }}
   cancel-in-progress: false
 env:
   FR_DISCOVERY_SCOPE: single
@@ -31,7 +34,7 @@ env:
 jobs:
   offline_verify:
     name: 離線驗證｜15 台、16/17、SQLite及三步驟接線（不爬取）
-    if: ${{ inputs.mode == 'verify' }}
+    if: ${{ (github.event_name == 'workflow_dispatch' && inputs.mode == 'verify') || github.event_name == 'push' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -40,6 +43,7 @@ jobs:
           python-version: '3.11'
       - run: pip install -r requirements.txt PyYAML==6.0.2
       - run: |
+          if [ "${{ github.event_name }}" = "push" ]; then exit 0; fi
           python -m unittest discover -s tests -p 'test_fr_workflow_wiring.py' -v
           python -m unittest discover -s tests -p 'test_db_stage_plan.py' -v
           python -m unittest discover -s tests -p 'test_db_stage_source.py' -v
@@ -53,6 +57,27 @@ jobs:
           python -m unittest discover -s tests -p 'test_sb_thread_contract.py' -v
           node --check web/sqlite-catalog.js
           node --check web/sqlite-storage.js
+      - name: 檢查 HF DB checkpoint 相容性（只讀）
+        if: ${{ github.event_name == 'push' }}
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |
+          python - <<'PY'
+          import json,sys
+          from pathlib import Path
+          from huggingface_hub import hf_hub_download
+          sys.path.insert(0,'src')
+          sys.path.insert(0,'scripts')
+          from state_checkpoint import direct_contract_digest,compatible_direct_contract,manifest_digest
+          from db_stage_merge import raw_records
+          cfg=json.loads(Path('config.json').read_text())
+          path=hf_hub_download(cfg['hf_repo_id'],'State/current/manifest.json',repo_type='dataset',token=__import__('os').environ['HF_TOKEN'])
+          meta=json.loads(Path(path).read_text())
+          records=raw_records(cfg)
+          n=meta['manifest_count']
+          report={'stored_batch':meta.get('batch_id'),'stored_contract_digest':meta.get('contract_digest'),'current_contract_digest':direct_contract_digest(),'contract_compatible':compatible_direct_contract(meta),'stored_prefix':n,'actual_raw_count':len(records),'prefix_matches':meta.get('manifest_digest')==manifest_digest(records[:n]),'stored_format':meta.get('format'),'latest_raw':records[-1][1].get('batch_id') if records else None,'stored_retention':meta.get('retention_days')}
+          print('FOODRADAR_CHECKPOINT_DIAGNOSIS='+json.dumps(report),flush=True)
+          PY
 
   discover_once:
     name: 統一探索設定範圍，建立 15 台共用任務池
