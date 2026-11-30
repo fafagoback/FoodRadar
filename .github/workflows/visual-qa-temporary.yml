@@ -24,6 +24,7 @@ jobs:
           const {chromium}=require('playwright');
           const fs=require('fs');
           const url='https://fafagoback.github.io/FoodRadar/?visualcheck='+Date.now();
+          async function main(){
           const browser=await chromium.launch({headless:true,args:['--no-sandbox']});
           let all=[];
           for(const size of [{name:'desktop',width:1440,height:900},{name:'mobile',width:390,height:844}]){
@@ -58,6 +59,8 @@ jobs:
           fs.writeFileSync('visual-check/metrics.json',JSON.stringify(all,null,2));
           console.log('VISUAL_QA '+JSON.stringify(all));
           if(all.some(x=>x.error||!x.sortBesideCategories||!x.sortAboveTable||x.pageWidth>x.viewport+2||x.tableHeaders?.length!==6))process.exitCode=1;
+          }
+          main().catch(e => {console.error(e);process.exitCode=1;});
           
           JS
           node visual-check/run.cjs
