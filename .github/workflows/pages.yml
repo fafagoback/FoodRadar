@@ -21,8 +21,12 @@ jobs:
       - name: 下載正式 DB 唯讀副本並測試完整無損編碼
         run: python scripts/benchmark_db_size_lab.py
       - name: 跨店無損商品資料區塊壓縮與讀取速度實驗
+        env:
+          FR_DB_LAB_PHASE: ${{ github.run_number }}
         run: python scripts/benchmark_db_blocks_lab.py
       - name: 商品、字典、歷史、搜尋索引一體化無損壓縮
+        env:
+          FR_DB_LAB_PHASE: ${{ github.run_number }}
         run: python scripts/benchmark_db_hybrid_lab.py
       - uses: actions/upload-artifact@v4
         if: always()
