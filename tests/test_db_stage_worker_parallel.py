@@ -17,6 +17,17 @@ import db_stage_worker as worker
 
 
 class ParallelDBWorkerTests(unittest.TestCase):
+    def test_db_stage_uses_claim_finish_only_without_heartbeat(self):
+        import inspect
+        from db_task_pool import DBTaskPool
+        self.assertNotIn("heartbeat", inspect.getsource(worker.work).lower())
+        self.assertFalse(hasattr(DBTaskPool, "heartbeat"))
+        workflow=(ROOT/".github/workflows/crawl.yml").read_text(encoding="utf-8")
+        db_section=workflow.split("  db_workers:",1)[1].split("  db_merge:",1)[0]
+        self.assertNotIn("heartbeat", db_section.lower())
+        self.assertIn("python scripts/db_stage_worker.py finalize", db_section)
+        self.assertEqual(db_section.count("uses: actions/upload-artifact@v4"), 1)
+
     def test_refills_while_slow_store_runs_and_preserves_live_source(self):
         batch="20261129201029"
         sources=["fr-worker-a","fr-worker-b","fr-worker-c"]
