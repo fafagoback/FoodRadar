@@ -73,6 +73,7 @@ class OIDCRpcClient:
         payload = {"op": op, "args": args}
         body = None if self.send_json else json.dumps(payload, separators=(",", ":")).encode()
         with self.lock:
+            last_status = None
             for attempt in range(5):
                 retry_after = 0.0
                 try:
@@ -101,10 +102,24 @@ class OIDCRpcClient:
                     finally:
                         self.http_seconds += time.monotonic() - started
 
+                    last_status = response.status_code
                     if response.status_code == 200:
                         return response.json()
-                    if response.status_code == 401 and attempt == 0:
+                    if response.status_code in (401, 403):
+                        # 403 is a workflow identity rejection, NOT a rate limit.
+                        # A new OIDC assertion may repair an intermittent claim
+                        # mismatch. Never bypass authorization or reuse the token.
                         self.token = None
+                        self.token_until = 0.0
+                        if attempt == 4:
+                            break
+                        delay = min(20, 2 ** attempt) + rand_fn()
+                        self.retry_seconds += delay
+                        print("FOODRADAR_OIDC_AUTH_RETRY=" + json.dumps({
+                            "label": self.label, "op": op,
+                            "status": response.status_code, "attempt": attempt + 1,
+                        }), flush=True)
+                        sleep_fn(delay)
                         continue
                     if response.status_code == 429:
                         self.rate_limits += 1
@@ -114,7 +129,8 @@ class OIDCRpcClient:
                         retry_after = max(0.0, float(response.headers.get("Retry-After", "0")))
                     except ValueError:
                         retry_after = 0.0
-                except requests.RequestException:
+                except (requests.RequestException, OSError):
+                    # Transport and GitHub OIDC endpoint outages are retryable.
                     pass
 
                 if attempt == 4:
@@ -123,4 +139,8 @@ class OIDCRpcClient:
                 self.retry_seconds += delay
                 sleep_fn(delay)
 
+            if last_status in (401, 403):
+                raise RuntimeError(
+                    f"{self.label} {op}: HTTP {last_status} after 5 fresh OIDC attempts"
+                )
             raise RuntimeError(f"{self.label} {op} exhausted retries")
