@@ -72,6 +72,7 @@ let APP_STATE = {
 
     globalSearch: '',
     globalCity: '全部',
+    globalDays: 0,
     globalPrice: 'all',
     globalPromo: 'all',
     globalSort: 'price_asc'
@@ -712,6 +713,7 @@ async function fetchGlobalProducts(page = 1) {
       page,
       keyword: rawSearch,
       city: cityFilter,
+      newDays: APP_STATE.filters.globalDays,
       priceRange: APP_STATE.filters.globalPrice,
       newPromo: APP_STATE.filters.globalPromo,
       sort: sortMode,
@@ -740,7 +742,7 @@ function renderGlobalLoadingState(rawSearch) {
   const container = document.getElementById('global-products-grid');
   if (!container) return;
   container.style.opacity = '0.5';
-  container.innerHTML = '<tr><td colspan="7" class="py-12 text-center">正在搜尋完整商品庫…</td></tr>';
+  container.innerHTML = '<tr><td colspan="8" class="py-12 text-center">正在搜尋完整商品庫…</td></tr>';
   const pagination = document.getElementById('global-pagination');
   if (pagination) pagination.innerHTML = '';
 }
@@ -764,10 +766,11 @@ function renderGlobalProducts() {
       '<td class="deal-product">'+escapeHtml(p.product_name)+'</td>'+
       '<td class="deal-prices '+(info.isPromo?'list-promo-price':'')+'">'+window.UBER_DATA_CONTRACT.unitMoney(info.displayPrice)+(info.totalQty>1?' /件':'')+'</td>'+
       '<td>'+escapeHtml(p.city||'—')+'</td>'+
+      '<td>'+escapeHtml(formatListingDate(p.first_seen))+'</td>'+
       '<td>'+(promo?'<span class="list-promo-price">'+escapeHtml(promo)+'</span>':'—')+reference+(p.cart_promo_label?'<div class="list-secondary">另有滿額活動（不計入單品折扣）</div>':'')+'</td>'+
       '<td>'+escapeHtml(status)+'</td>'+
       '<td class="deal-actions"><button type="button" data-action="history" data-args="'+args+'" class="underline">走勢</button> <a href="'+escapeHtml(safeOrderUrl(order||'#'))+'" target="_blank" rel="noopener noreferrer" data-action="order" data-args="'+orderArgs+'">'+(p.delivery_available===true?'前往點餐':'查看菜單')+'</a></td></tr>';
-  }).join('') : '<tr><td colspan="7" class="py-12 text-center">查無相符商品，請調整篩選條件。</td></tr>';
+  }).join('') : '<tr><td colspan="8" class="py-12 text-center">查無相符商品，請調整篩選條件。</td></tr>';
   renderPaginationComponent({
     containerId:'global-pagination', currentPage:items.length?(APP_STATE.globalPage||1):1,
     totalPages:items.length?(APP_STATE.globalTotalPages||1):0,
@@ -938,9 +941,9 @@ function initEventListeners() {
       }
     });
   }
-  for (const [id,key] of [['global-price-select','globalPrice'],['global-promo-select','globalPromo']]) {
+  for (const [id,key] of [['global-days-select','globalDays'],['global-price-select','globalPrice'],['global-promo-select','globalPromo']]) {
     document.getElementById(id)?.addEventListener('change', e => {
-      APP_STATE.filters[key] = e.target.value;
+      APP_STATE.filters[key] = key === 'globalDays' ? Number(e.target.value) : e.target.value;
       fetchGlobalProducts(1);
     });
   }

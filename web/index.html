@@ -480,6 +480,7 @@
             <i data-lucide="chevron-down" class="w-4 h-4 absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none"></i>
           </div>
 
+          <div class="relative"><select id="global-days-select" aria-label="商品上架期間" class="w-full min-w-0 px-2 py-2 text-sm border border-slate-200 dark:border-slate-700"><option value="0">上架不限</option><option value="7">近 7 天</option><option value="3">近 3 天</option><option value="1">近 24 小時</option></select></div>
           <div class="relative"><select id="global-price-select" aria-label="實質單價區間" class="w-full min-w-0 px-2 py-2 text-sm border border-slate-200 dark:border-slate-700"><option value="all">價格不限</option><option value="0-100">未滿 $100</option><option value="100-200">$100–199</option><option value="200-500">$200–499</option><option value="500-">$500 以上</option></select></div>
           <div class="relative"><select id="global-promo-select" aria-label="優惠狀態" class="w-full min-w-0 px-2 py-2 text-sm border border-slate-200 dark:border-slate-700"><option value="all">優惠不限</option><option value="yes">有優惠</option><option value="no">無優惠</option></select></div>
           <!-- 排序選單 -->
@@ -500,7 +501,7 @@
       </div>
 
       <!-- 全品清單 -->
-      <div class="swiss-table-wrap swiss-list-wrap"><table class="swiss-deals-table swiss-list-table" aria-label="全部商品"><colgroup><col style="width:19%"><col style="width:25%"><col style="width:12%"><col style="width:9%"><col style="width:18%"><col style="width:9%"><col style="width:8%"></colgroup><thead><tr><th scope="col">店家</th><th scope="col">商品</th><th scope="col">實質單價</th><th scope="col">地區</th><th scope="col">優惠／說明</th><th scope="col">商品狀態</th><th scope="col">操作</th></tr></thead><tbody id="global-products-grid"></tbody></table></div>
+      <div class="swiss-table-wrap swiss-list-wrap"><table class="swiss-deals-table swiss-list-table" aria-label="全部商品"><colgroup><col style="width:17%"><col style="width:22%"><col style="width:10%"><col style="width:8%"><col style="width:12%"><col style="width:14%"><col style="width:9%"><col style="width:8%"></colgroup><thead><tr><th scope="col">店家</th><th scope="col">商品</th><th scope="col">實質單價</th><th scope="col">地區</th><th scope="col">商品上架日期</th><th scope="col">優惠／說明</th><th scope="col">商品狀態</th><th scope="col">操作</th></tr></thead><tbody id="global-products-grid"></tbody></table></div>
 
       <!-- 分頁導航 -->
       <div id="global-pagination" class="flex items-center justify-center space-x-2 py-4">

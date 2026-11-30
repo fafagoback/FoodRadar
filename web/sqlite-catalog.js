@@ -192,7 +192,8 @@ function oldStoreNewProduct(s,p,cutoff,latestTime,productFirstSeen){
 }
 async function readProductFirstSeen(d,cutoff){
   const result=new Map();
-  const oldShops=d.shops.filter(s=>oldStore(s,cutoff)&&s[11].some(p=>p[4]&1));
+  // Recent product dates are needed for both all-products and old-store searches.
+  const oldShops=d.shops.filter(s=>s[8]&&s[11].some(p=>p[4]&1));
   if(d.compactMeta){
     const byChunk=new Map();
     for(const s of oldShops){
@@ -538,6 +539,8 @@ function matchProduct(d,s,p,opts){
     if(opts.promoType==="折"&&(!p[9]||p[11]!=="直接折價"))return false;
     if(["半價","加1元","多入"].includes(opts.promoType))return false;
   }else if(opts.kind==="global"){
+    const days=Number(opts.newDays)||0;
+    if(days>0){const first=d.productFirstSeen.get(p);if(!Number.isFinite(first)||first<=d.latestTime-Math.min(7,days)*86400000||first>d.latestTime)return false;}
     if((opts.sort==="promo_only"||opts.newPromo==="yes")&&!p[10])return false;
     if(opts.newPromo==="no"&&p[10])return false;
   }
