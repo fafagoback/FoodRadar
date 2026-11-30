@@ -125,7 +125,8 @@ async function load(){
     if(!times.length)throw Error("No verified source batch times");
     const latest=times.reduce((x,y)=>x>y?x:y);
     const baseline=times.reduce((x,y)=>x<y?x:y);
-    const cutoff=observedTime(latest)-7*86400000;
+    const latestTime=observedTime(latest);
+    const cutoff=latestTime-7*86400000;
     const observations=d.__batch_keys||[];
     const meta=Object.fromEntries(d.__metadata||[]);
     const count={products:0,current:0,ref:0,promos:0,newProducts:0,deals:0,stores:0,maxSavings:0};
@@ -138,7 +139,7 @@ async function load(){
         if(p[4]&8)count.current++;
         if(p[4]&2)count.deals++;
         if(p[10])count.promos++;
-        if(p[8]&&oldStore(s,cutoff))count.newProducts++;
+        if(oldStoreNewProduct(s,p,cutoff,latestTime))count.newProducts++;
         if(p[5]>0)count.ref++;
         count.maxSavings=Math.max(count.maxSavings,money(p[6]));
       }
@@ -156,7 +157,7 @@ async function load(){
       seven_day_history_incomplete:false,active_platform_promotions:count.promos
     };
     const next={db,d,shops,ids,byId,byUuid,prices,latest,baseline,cutoff,
-      observations,meta:publicMeta,compactMeta,
+      observations,latestTime,meta:publicMeta,compactMeta,
       chunkCache:new Map(),histChunkCache:new Map(),
       summary:{
         stores:shops.filter(s=>newStore(s,cutoff,latest)).length,
@@ -179,6 +180,12 @@ function observedTime(value){
 function oldStore(s,cutoff){
   const start=observedTime(s[9]);
   return Boolean(s[8]&&Number.isFinite(start)&&start<=cutoff);
+}
+// Derive eligibility from the source dates, not the persisted NEW bit.
+function oldStoreNewProduct(s,p,cutoff,latestTime){
+  if(!oldStore(s,cutoff)||!(p[4]&1))return false;
+  const listed=observedTime(p[7]);
+  return Number.isFinite(listed)&&listed>cutoff&&listed<=latestTime;
 }
 function newStore(s,cutoff,latest){
   const start=observedTime(s[9]);
@@ -467,7 +474,7 @@ function matchProduct(d,s,p,opts){
     if(!(p[4]&2)||money(p[5])<money(opts.minDiscount||30)||
       money(p[6])<money(opts.minSavings||0))return false;
   }else if(opts.kind==="newProducts"){
-    if(!p[8]||!oldStore(s,d.cutoff))return false;
+    if(!oldStoreNewProduct(s,p,d.cutoff,d.latestTime))return false;
   }else if(opts.kind==="promos"){
     if(!p[10])return false;
     if(opts.promoType==="平台優惠"&&!p[9])return false;
