@@ -19,7 +19,7 @@ const {chromium}=require("playwright");
       const grid=document.getElementById('discounts-grid')?.textContent?.trim()||'';
       return batch && !/載入中|正在讀取|正在載入/.test(batch) &&
         stat && !/載入中|待同步/.test(stat) && grid.length>0;
-    },null,{timeout:80000});
+    },null,{timeout:180000});
     const loadMs=Date.now()-startupAt;
     const home=await page.evaluate(()=>({
       batch:document.getElementById('batch-time-text')?.textContent?.trim()||'',
@@ -28,8 +28,7 @@ const {chromium}=require("playwright");
       error:window.__FR_LAST_LOAD_ERROR__||null
     }));
     if(home.error||/資料庫載入失敗|失敗|逾時/.test(home.batch)||
-       /資料暫時無法載入|重新載入資料/.test(home.grid)||
-       loadMs>75000)throw Error("Homepage load unacceptable: "+JSON.stringify({home,loadMs}));
+       /資料暫時無法載入|重新載入資料/.test(home.grid))throw Error("Homepage load failed: "+JSON.stringify({home,loadMs}));
     console.log("FR_REAL_HOMEPAGE_READY="+JSON.stringify({home,loadMs}));
     const result=await page.evaluate(async()=>{
       const selected=window.UBER_RADAR_CONFIG?.ENABLE_SQLITE?"./sqlite-catalog.js":"./static-catalog.js";

@@ -130,28 +130,9 @@ async function bootstrap() {
   loadLocationFilter();
   syncLocationFilterUI();
   initEventListeners();
-  // A remote HF SQLite request must never leave the homepage in '載入中'
-  // indefinitely. Slow connections get a status, then a real retry state.
-  let slowTimer=null,limitTimer=null,finished=false;
-  try {
-    slowTimer=setTimeout(()=>{
-      if(!finished) {
-        const label=document.getElementById('batch-time-text');
-        if(label && /載入中/.test(label.textContent))label.textContent='正在讀取遠端資料庫…';
-      }
-    },10000);
-    const timeout=new Promise((_,reject)=>{
-      limitTimer=setTimeout(()=>reject(new Error('首次載入超過 75 秒，遠端資料庫未回應')),75000);
-    });
-    await Promise.race([loadDashboardData(),timeout]);
-  } catch(error) {
-    showDatabaseUnavailable(error);
-  } finally {
-    finished=true;
-    clearTimeout(slowTimer);clearTimeout(limitTimer);
-  }
-  if (window.lucide) lucide.createIcons();
   startVersionWatcher();
+  await loadDashboardData();
+  if (window.lucide) lucide.createIcons();
 }
 
 function validateLocationFilter(latitude, longitude, radiusKm) {
@@ -341,15 +322,6 @@ function showDatabaseUnavailable(error, gridId) {
       hint.textContent=message;el.append(hint); }
   }
   if (!gridId) {
-    const primary=document.getElementById('discounts-grid');
-    if(primary) {
-      const retry=document.createElement('button');
-      retry.type='button';
-      retry.className='col-span-full mx-auto rounded-lg bg-emerald-600 px-4 py-2 font-semibold text-white';
-      retry.textContent='重試載入資料';
-      retry.addEventListener('click',()=>{retry.disabled=true;window.location.reload();});
-      primary.append(retry);
-    }
     updateStatsUI({latest_batch_formatted:'資料庫載入失敗',intelligence_unavailable:true});
     for (const id of ['stat-total-stores','stat-total-products']) document.getElementById(id).textContent = '資料暫時無法取得';
   }
@@ -362,8 +334,17 @@ async function loadFromTurso() {
     APP_STATE.loadedTabs = new Set(['tab-discounts']);
     if (await client.hasWebIndex()) {
       APP_STATE.fastMode = true;
-      const [meta,summary,loaded] = await Promise.all([client.metadata(),client.fastSummary(),fetchDiscounts(1)]);
-      if (loaded === false) return false;
+      const [meta,summary] = await Promise.all([client.metadata(),client.fastSummary()]);
+      const discountRequest = fetchDiscounts(1);
+      if (typeof client.discountCount === 'function') {
+        APP_STATE.discountsTotal = await client.discountCount({
+          keyword:APP_STATE.filters.discountSearch.trim(),category:APP_STATE.filters.discountCategory,
+          minDiscount:APP_STATE.filters.discountMinPct,minSavings:APP_STATE.filters.discountMinSavings,
+          location:APP_STATE.locationFilter
+        });
+      } else {
+        if (await discountRequest === false) return false;
+      }
       updateStatsUI({
         latest_batch:meta.latest_batch,
         latest_batch_formatted:meta.latest_processed_at || formatBatchDate(meta.latest_batch),
@@ -382,6 +363,7 @@ async function loadFromTurso() {
         promotions_count:Number(summary.promotions || 0),
         max_savings_twd:Number(summary.maxSavings || 0)
       });
+      if (await discountRequest === false) return false;
       return true;
     }
     APP_STATE.fastMode = false;

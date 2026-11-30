@@ -3,8 +3,7 @@
  *  SQL stores/price terms are shared; current items and history stay per shop.
  */
 import {sqlite} from "./sqlite-storage.js";
-import {decompress} from "https://cdn.jsdelivr.net/npm/fzstd@0.1.1/+esm";
-import {decode} from "https://cdn.jsdelivr.net/npm/@msgpack/msgpack@3.1.3/+esm";
+import {decompress,decode} from "./vendor/catalog-codecs.mjs";
 let loading=null, state=null;
 const norm=x=>String(x??"").normalize("NFKC").toLocaleLowerCase().replace(/\s+/g,"");
 const money=x=>Number(x)||0;
@@ -277,6 +276,14 @@ function compareProducts(d,a,b,sort,kind){
   else if(o==="promo_first")n=Number(q[10])-Number(p[10]);
   else if(o==="name_asc")n=String(d.d.product_name?.[p[1]]||"").localeCompare(String(d.d.product_name?.[q[1]]||""),"zh-TW");
   return n||money(t[6])-money(s[6])||Number(s[0])-Number(t[0])||p[0]-q[0];
+}
+export async function discountCount(opts={}){
+  const d=await load();
+  let total=0;
+  const filter={...opts,kind:"discounts"};
+  for(const s of d.shops)for(const p of s[11])
+    if(matchProduct(d,s,p,filter))total++;
+  return total;
 }
 export async function searchProductsPage(opts={}){
   const d=await load(),page=Math.max(1,Math.floor(Number(opts.page)||1));
