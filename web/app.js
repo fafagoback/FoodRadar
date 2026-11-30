@@ -130,10 +130,27 @@ async function bootstrap() {
   loadLocationFilter();
   syncLocationFilterUI();
   initEventListeners();
-  await loadDashboardData();
-  if (window.lucide) {
-    lucide.createIcons();
+  // A remote HF SQLite request must never leave the homepage in '載入中'
+  // indefinitely. Slow connections get a status, then a real retry state.
+  let slowTimer=null,limitTimer=null,finished=false;
+  try {
+    slowTimer=setTimeout(()=>{
+      if(!finished) {
+        const label=document.getElementById('batch-time-text');
+        if(label && /載入中/.test(label.textContent))label.textContent='正在讀取遠端資料庫…';
+      }
+    },10000);
+    const timeout=new Promise((_,reject)=>{
+      limitTimer=setTimeout(()=>reject(new Error('首次載入超過 75 秒，遠端資料庫未回應')),75000);
+    });
+    await Promise.race([loadDashboardData(),timeout]);
+  } catch(error) {
+    showDatabaseUnavailable(error);
+  } finally {
+    finished=true;
+    clearTimeout(slowTimer);clearTimeout(limitTimer);
   }
+  if (window.lucide) lucide.createIcons();
   startVersionWatcher();
 }
 
@@ -313,6 +330,7 @@ async function getPackedTursoClient() {
 
 function showDatabaseUnavailable(error, gridId) {
   console.error('FoodRadar dataset query failed:', error);
+  if (!gridId) window.__FR_LAST_LOAD_ERROR__=String(error?.message||error);
   const message = /查詢範圍過大/.test(String(error?.message || ''))
     ? '查詢範圍太廣，請增加關鍵字或縮小地區；網站不會為此下載大量資料。'
     : '資料暫時無法載入，請稍後重新查詢。';
@@ -323,6 +341,15 @@ function showDatabaseUnavailable(error, gridId) {
       hint.textContent=message;el.append(hint); }
   }
   if (!gridId) {
+    const primary=document.getElementById('discounts-grid');
+    if(primary) {
+      const retry=document.createElement('button');
+      retry.type='button';
+      retry.className='col-span-full mx-auto rounded-lg bg-emerald-600 px-4 py-2 font-semibold text-white';
+      retry.textContent='重試載入資料';
+      retry.addEventListener('click',()=>{retry.disabled=true;window.location.reload();});
+      primary.append(retry);
+    }
     updateStatsUI({latest_batch_formatted:'資料庫載入失敗',intelligence_unavailable:true});
     for (const id of ['stat-total-stores','stat-total-products']) document.getElementById(id).textContent = '資料暫時無法取得';
   }
@@ -330,6 +357,7 @@ function showDatabaseUnavailable(error, gridId) {
 }
 async function loadFromTurso() {
   try {
+    window.__FR_LAST_LOAD_ERROR__=null;
     const client = await getPackedTursoClient();
     APP_STATE.loadedTabs = new Set(['tab-discounts']);
     if (await client.hasWebIndex()) {
