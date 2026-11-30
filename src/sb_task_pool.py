@@ -2,83 +2,75 @@
 from __future__ import annotations
 
 import datetime
-import json
-import os
 import random
 import threading
 import time
 import uuid
-import urllib.request
-import urllib.parse
-import urllib.error
-import requests
 from crawl_queue import initial_state, validate_state, validate_batch_group
+from oidc_rpc import OIDCRpcClient
 
 ENDPOINT = "https://unapiwajmgqqtdkixaab.supabase.co/functions/v1/fr-task-pool"
 AUDIENCE = "foodradar:task-pool"
+
 
 class SupabaseQueue:
     def __init__(self, repo, run_id, attempt=1):
         self.run_id = str(run_id)
         self.attempt = int(attempt)
-        self.lock = threading.RLock()
-        self.token = None
-        self.token_until = 0
-        self.calls = 0
-        self.rate_limits = 0
-        self.retry_seconds = 0.0
-        self.http = requests.Session()  # single coordinator, reusable HTTP connections
-        self.http_seconds = 0.0
+        self._rpc_client = OIDCRpcClient(
+            ENDPOINT,
+            AUDIENCE,
+            label="SB pool",
+            timeout=20,
+            send_json=False,
+        )
+        self.lock = self._rpc_client.lock
+        self.http = self._rpc_client.http
+
+    @property
+    def token(self):
+        return self._rpc_client.token
+
+    @token.setter
+    def token(self, value):
+        self._rpc_client.token = value
+
+    @property
+    def token_until(self):
+        return self._rpc_client.token_until
+
+    @token_until.setter
+    def token_until(self, value):
+        self._rpc_client.token_until = value
+
+    @property
+    def calls(self):
+        return self._rpc_client.calls
+
+    @property
+    def rate_limits(self):
+        return self._rpc_client.rate_limits
+
+    @property
+    def retry_seconds(self):
+        return self._rpc_client.retry_seconds
+
+    @property
+    def http_seconds(self):
+        return self._rpc_client.http_seconds
 
     def _oidc(self):
-        if self.token is None or time.monotonic() >= self.token_until:
-            url = os.environ["ACTIONS_ID_TOKEN_REQUEST_URL"]
-            url += ("&" if "?" in url else "?") + urllib.parse.urlencode({"audience": AUDIENCE})
-            req = urllib.request.Request(url,headers={
-                "Authorization":"Bearer "+os.environ["ACTIONS_ID_TOKEN_REQUEST_TOKEN"]})
-            with urllib.request.urlopen(req,timeout=15) as res:
-                self.token = json.load(res)["value"]
-            self.token_until = time.monotonic()+180
-        return self.token
+        return self._rpc_client.get_token()
 
     def _rpc(self, op, **args):
         # Exactly one coordinator request at a time per process; retries retain
         # the same request_id and completion fencing tokens.
-        body = json.dumps({"op":op,"args":args},separators=(",",":")).encode()
-        with self.lock:
-            for attempt in range(5):
-                retry_after = 0
-                try:
-                    token = self._oidc()
-                    self.calls += 1
-                    started = time.monotonic()
-                    try:
-                        response = self.http.post(ENDPOINT, data=body, headers={
-                            "Content-Type":"application/json","X-FR-Workflow-Token":token},
-                            timeout=20)
-                    finally:
-                        self.http_seconds += time.monotonic() - started
-                    if response.status_code == 200:
-                        return response.json()
-                    if response.status_code == 401 and attempt == 0:
-                        self.token = None
-                        continue
-                    if response.status_code == 429:
-                        self.rate_limits += 1
-                        try:
-                            retry_after = float(response.headers.get("Retry-After","0"))
-                        except ValueError:
-                            retry_after = 0
-                    elif response.status_code not in (502,503,504,500,408):
-                        raise RuntimeError(f"SB pool {op} HTTP {response.status_code}") from None
-                except requests.RequestException:
-                    pass
-                if attempt == 4:
-                    break
-                delay = max(retry_after,min(20,2**attempt)+random.random())
-                self.retry_seconds += delay
-                time.sleep(delay)
-            raise RuntimeError("SB pool "+op+" exhausted retries")
+        return self._rpc_client.post(
+            op,
+            args,
+            sleep_fn=time.sleep,
+            rand_fn=random.random,
+        )
 
     @staticmethod
     def _records(stores,sections):

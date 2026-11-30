@@ -77,7 +77,7 @@ jobs:
           PY
       - name: 安裝 HF 清理所需套件
         if: ${{ steps.safety.outputs.allowed == 'true' }}
-        run: python3 -m pip install -r requirements.txt 'huggingface_hub>=0.30,<2'
+        run: python3 -m pip install -r requirements-retention.txt
       - name: 驗證 60 天 Raw 與歷史提交清理
         if: ${{ steps.safety.outputs.allowed == 'true' }}
         run: |

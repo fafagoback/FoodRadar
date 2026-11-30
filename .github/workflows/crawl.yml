@@ -2,7 +2,8 @@ name: FoodRadar 01｜資料爬取與更新
 run-name: 'FoodRadar 01｜資料爬取與更新｜#${{ github.run_number }}${{ inputs.mode == ''verify'' && ''（離線測試）'' || '''' }}'
 on:
   schedule:
-    - cron: '*/10 * * * *'
+    # Asia/Taipei 06:30 and 18:30 daily; GitHub schedules use UTC.
+    - cron: '30 10,22 * * *'
   workflow_dispatch:
     inputs:
       mode:
@@ -25,7 +26,7 @@ permissions:
   id-token: write
   pages: write
 concurrency:
-  group: ${{ github.event_name == 'schedule' && 'fr-db-lab-scheduled' || 'foodradar-crawl-pipeline-v3' }}
+  group: foodradar-crawl-pipeline-v3
   cancel-in-progress: false
 env:
   FR_DISCOVERY_SCOPE: single
@@ -33,7 +34,7 @@ env:
 jobs:
   offline_verify:
     name: 離線驗證｜15 台、16/17、SQLite及三步驟接線（不爬取）
-    if: ${{ inputs.mode == 'verify' }}
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'verify' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -55,12 +56,20 @@ jobs:
           python -m unittest discover -s tests -p 'test_catalog_complete.py' -v
           python -m unittest discover -s tests -p 'test_stream_raw_io.py' -v
           python -m unittest discover -s tests -p 'test_sb_thread_contract.py' -v
-          node --check web/sqlite-catalog.js
-          node --check web/sqlite-storage.js
+          python -m unittest discover -s tests -p 'test_sb_task_pool_transport.py' -v
+          python -m unittest discover -s tests -p 'test_db_task_pool.py' -v
+          node --check web/config.js
+          node --check web/data-contract.js
+          node --check web/app-pricing.js
+          node --check web/app-ui.js
+          node --check web/app-history.js
+          node --check web/app.js
+          node tests/web_interactions.cjs
+          node tests/web_contract.cjs
 
   discover_once:
     name: 統一探索設定範圍，建立 15 台共用任務池
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'crawl' }}
+    if: ${{ github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.mode == 'crawl') }}
     runs-on: ubuntu-latest
     timeout-minutes: 350
     permissions:
@@ -139,7 +148,7 @@ jobs:
     name: "爬蟲工作機 ${{ matrix.worker }}"
     needs: discover_once
     continue-on-error: true
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'crawl' }}
+    if: ${{ github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.mode == 'crawl') }}
     runs-on: ubuntu-latest
     timeout-minutes: 350
     strategy:
@@ -373,12 +382,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
-        if: ${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'crawl' }}
+        if: ${{ github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.mode == 'crawl') }}
         with:
           name: fr-db-source
           path: data
       - name: 核對第 16 台提交的來源憑證
-        if: ${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'crawl' }}
+        if: ${{ github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.mode == 'crawl') }}
         env:
           SOURCE_SHA: ${{ github.sha }}
         run: python scripts/db_stage_source.py --path data/fr-db-source.json --source-run "$SOURCE_RUN" --source-sha "$SOURCE_SHA" --output "$GITHUB_OUTPUT"
@@ -466,7 +475,7 @@ jobs:
     name: 17｜驗收、更新 State、製作及發布最終 SQLite
     needs: [db_plan,db_workers]
     # Never claim success if the whole 15-worker stage was skipped or failed.
-    if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' && (inputs.mode == 'rebuild_db' || (needs.db_plan.result == 'success' && needs.db_workers.result == 'success')) }}
+    if: ${{ !cancelled() && ((github.event_name == 'workflow_dispatch' && inputs.mode == 'rebuild_db') || (needs.db_plan.result == 'success' && needs.db_workers.result == 'success')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 150
     outputs:
@@ -523,7 +532,6 @@ jobs:
           PY
       - name: 使用本機 State 製作並壓縮最終 SQLite
         run: |
-          python -m unittest discover -s tests -p 'test_compact_web_v2.py' -v
           python scripts/build_relational_overlay_v9.py --checkpoint data/state-checkpoint --output data/relational-release.db --report data/relational-build.json
           python scripts/slim_relational_sqlite.py --database data/relational-release.db --defer-final-validation
       - name: 驗證最終 SQLite 並發布 HF 正式資料庫
@@ -570,7 +578,7 @@ jobs:
   final_gate:
     name: 最終驗收｜全部完成才標綠，不能跳過 DB 或網站
     needs: [discover_once,crawl_shard,plan_recovery,recover_shard,ingest,report,db_plan,db_workers,db_merge,publish,cleanup]
-    if: ${{ always() && github.event_name == 'workflow_dispatch' && inputs.mode != 'verify' }}
+    if: ${{ always() && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.mode != 'verify')) }}
     runs-on: ubuntu-latest
     env:
       DISCOVERY: ${{ needs.discover_once.result }}
@@ -614,57 +622,3 @@ jobs:
           else
             echo '## FR 01 完整成功：15 台爬蟲 → 第16台 HF Raw → 15 台 DB → 第17台 → SQLite → 網站 → 清理' >> "$GITHUB_STEP_SUMMARY"
           fi
-
-  db-lab:
-    if: ${{ github.event_name == 'schedule' }}
-    name: 每10分鐘執行隔離 DB 無損壓縮實驗
-    runs-on: ubuntu-latest
-    timeout-minutes: 60
-    permissions:
-      contents: read
-    steps:
-      - name: 取得隔離實驗分支（不能部署正式站）
-        uses: actions/checkout@v4
-        with:
-          ref: fr-db-size-lab
-          persist-credentials: false
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
-      - name: 安裝實驗所需依賴
-        run: pip install 'zstandard>=0.23,<1' 'msgpack>=1,<2' 'huggingface_hub>=0.30,<2'
-      - name: 每輪輪換實驗參數並實測原始 DB 的完整資料
-        env:
-          FR_DB_LAB_PHASE: ${{ github.run_number }}
-        shell: bash
-        run: |
-          status=0
-          python scripts/benchmark_db_blocks_lab.py || status=1
-          python scripts/benchmark_db_hybrid_lab.py || status=1
-          exit "$status"
-      - name: 比對目前有效基準與容量目標
-        if: always()
-        run: |
-          python - <<'PY'
-          import json,os
-          path='fr-db-block-report.json'
-          if os.path.exists(path):
-              v=json.load(open(path))
-              best=v.get('best',{})
-              base=v.get('baseline_bytes')
-              print(f"## FR DB 每10分鐘無損容量實驗")
-              print(f"基準：{base:,} bytes；候選最小：{best.get('bytes',0):,} bytes；目標：10,000,000 bytes")
-              print("僅隔離測試，無修改正式 DB 或網站")
-              with open(os.environ['GITHUB_STEP_SUMMARY'],'a') as f:
-                  f.write(f"## FR DB 每10分鐘無損容量實驗\n\n原始 {base:,} bytes；候選最小 {best.get('bytes',0):,} bytes；目標 10,000,000 bytes。候選未經網頁驗收不得部署。\n")
-          PY
-      - name: 儲存每輪完整量測報告
-        uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: fr-db-lab-ten-minute
-          path: |
-            fr-db-block-report.json
-            fr-db-hybrid-report.json
-          if-no-files-found: ignore
-          retention-days: 7

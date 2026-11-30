@@ -14,7 +14,6 @@ from verified_prices import quote_from_native_item
 from verified_weekly import update_verified_weekly
 from build_web_db import build_web_db
 from verify_packed_local import verify
-from publish_turso_delta import plan_table
 
 
 def document(sid,pids):

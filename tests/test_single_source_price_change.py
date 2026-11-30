@@ -26,17 +26,16 @@ class SingleSourcePriceChangeTests(unittest.TestCase):
         exporter = (ROOT / "src/export_static_snapshots.py").read_text(encoding="utf-8")
         self.assertNotIn("ROUND((h.prev_eff_price - curr.eff_price)", exporter)
         self.assertNotIn("AND curr.eff_price < h.prev_eff_price", exporter)
-        for path in ("web/app.js", "web/packed-turso.js", "web/data-contract.js"):
+        for path in ("web/app.js", "web/app-pricing.js", "web/app-history.js", "web/sqlite-catalog.js", "web/data-contract.js"):
             with self.subTest(path=path):
                 source = (ROOT / path).read_text(encoding="utf-8")
                 self.assertNotIn("compareUnitPrices", source)
                 self.assertNotIn("refPrice > effective", source)
-        reader = (ROOT / "web/packed-turso.js").read_text(encoding="utf-8")
-        self.assertIn("product.price_direction", reader)
-        self.assertIn("Number(product.is_price_drop || 0)", reader)
-        self.assertNotIn("is_price_drop: direction === 'down'", reader)
-        self.assertIn("product.price_change_percent", reader)
-        page = (ROOT / "web/app.js").read_text(encoding="utf-8")
+        reader = (ROOT / "web/sqlite-catalog.js").read_text(encoding="utf-8")
+        self.assertIn("price_direction", reader)
+        self.assertIn("is_price_drop", reader)
+        self.assertIn("price_change_percent", reader)
+        page = (ROOT / "web/app-history.js").read_text(encoding="utf-8")
         # The verbose comparison sentence was removed from the modal; only
         # the backend's stored observations are plotted, without re-calculating
         # price-change metrics in the browser.

@@ -148,7 +148,7 @@ class BatchCrawlTests(unittest.TestCase):
         self.assertLess(first.index("python src/batch_crawl.py worker"), first.index("uses: actions/upload-artifact@v4"))
         self.assertNotIn("prepare_run:",text)
         self.assertNotIn("plan_wave_02:",text)
-        self.assertNotIn("  schedule:",text)
+        self.assertIn("  schedule:",text)
         self.assertIn("  workflow_dispatch:",text)
         self.assertIn("python src/batch_crawl.py finalize",first)
 

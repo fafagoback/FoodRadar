@@ -44,28 +44,10 @@
   <link rel="icon" type="image/png" sizes="32x32" href="favicon.png">
   <link rel="apple-touch-icon" sizes="180x180" href="apple-touch-icon.png">
   <link rel="shortcut icon" href="favicon.ico">
+  <link rel="stylesheet" href="style.css">
 
-  <!-- 動態時間戳記防快取載入器 (CSS & Config & Favicon) -->
   <script>
-    (function() {
-      window.__APP_LOAD_TIME__ = '__FOODRADAR_RELEASE__';
-
-      // 動態更新 Favicon 防止快取地球圖示
-      const iconLink = document.createElement('link');
-      iconLink.rel = 'icon';
-      iconLink.type = 'image/svg+xml';
-      iconLink.href = 'favicon.svg?_t=' + window.__APP_LOAD_TIME__;
-      document.head.appendChild(iconLink);
-
-      // 動態載入 Custom CSS (帶時間戳記)
-      const link = document.createElement('link');
-      link.rel = 'stylesheet';
-      link.href = 'style.css?_t=' + window.__APP_LOAD_TIME__;
-      document.head.appendChild(link);
-
-      // 同步載入 config.js (帶時間戳記)
-      document.write('<script src="config.js?_t=' + window.__APP_LOAD_TIME__ + '"><\/script>');
-    })();
+    window.__APP_LOAD_TIME__ = '__FOODRADAR_RELEASE__';
   </script>
 </head>
 
@@ -332,10 +314,12 @@
       <div class="bg-white dark:bg-slate-900 p-4 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm">
         <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
           <!-- 關鍵字搜尋 -->
-          <div class="relative sm:col-span-1">
-            <i data-lucide="search" class="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400"></i>
-            <input type="text" id="store-search-input" placeholder="搜尋店家名稱或地址..." class="w-full pl-10 pr-4 py-2 text-sm rounded-xl bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 focus:outline-none focus:ring-2 focus:ring-emerald-500 text-slate-800 dark:text-slate-100">
-            <select id="store-scope-select" aria-label="店家範圍" class="mt-2 px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 text-sm">
+          <div class="sm:col-span-1 space-y-2">
+            <div class="relative">
+              <i data-lucide="search" class="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400"></i>
+              <input type="text" id="store-search-input" placeholder="搜尋店家名稱或地址..." class="w-full pl-10 pr-4 py-2 text-sm rounded-xl bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 focus:outline-none focus:ring-2 focus:ring-emerald-500 text-slate-800 dark:text-slate-100">
+            </div>
+            <select id="store-scope-select" aria-label="店家範圍" class="px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 text-sm">
               <option value="new" selected>近七日新店家</option>
               <option value="all">全部已採集店家</option>
             </select>
@@ -660,14 +644,15 @@
   <!-- 浮動提示 Toast (Toast Notification Container) -->
   <div id="toast-container" class="fixed bottom-6 right-6 z-50 flex flex-col gap-2 max-w-sm w-full pointer-events-none px-4 sm:px-0"></div>
 
-  <!-- Read the unit-price contract from the same release as app.js (no stale browser cache). -->
-  <script>
-    document.write('<script src="data-contract.js?_t=' + (window.__APP_LOAD_TIME__ || Date.now()) + '"><\/script>');
-  </script>
-  <!-- 清理舊快取、手機 bfcache 喚醒更新與動態載入 App Core JS -->
+  <script src="config.js"></script>
+  <script src="data-contract.js"></script>
+  <script src="app-pricing.js"></script>
+  <script src="app-ui.js"></script>
+  <script src="app-history.js"></script>
+  <script src="app.js"></script>
+  <!-- 清理舊快取與手機 bfcache 喚醒更新 -->
   <script>
     (function() {
-      // 1. 清理可能殘留的 ServiceWorker 與 CacheStorage
       if ('serviceWorker' in navigator) {
         navigator.serviceWorker.getRegistrations().then(function(registrations) {
           for (var i = 0; i < registrations.length; i++) {
@@ -675,17 +660,11 @@
           }
         }).catch(function() {});
       }
-
-      // 2. 手機端 Back-Forward Cache (bfcache) 喚醒時自動重整至最新
       window.addEventListener('pageshow', function(event) {
         if (event.persisted) {
           window.location.reload();
         }
       });
-
-      // 3. 動態注入 app.js (帶唯一時間戳記)
-      var t = window.__APP_LOAD_TIME__ || Date.now();
-      document.write('<script src="app.js?_t=' + t + '"><\/script>');
     })();
   </script>
 </body>

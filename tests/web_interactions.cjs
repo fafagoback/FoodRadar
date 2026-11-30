@@ -9,10 +9,13 @@ function element(id) {
   }
   return elements.get(id);
 }
-const context={console,URL,setTimeout,clearTimeout,document:{readyState:'loading',addEventListener(){},getElementById:element,documentElement:element('root')},localStorage:{getItem:()=>null,setItem(){}},window:{matchMedia:()=>({matches:false}),UBER_RADAR_CONFIG:{ENABLE_TURSO:false},isSecureContext:true,open(){context.opened=true;}},navigator:{clipboard:{writeText:()=>new Promise(()=>{})}},lucide:{createIcons(){}},Chart:function(ctx,config){this.options=config.options;this.data=config.data;this.destroy=()=>{};this.update=()=>{context.updated=true;};}};
+const context={console,URL,setTimeout,clearTimeout,document:{readyState:'loading',addEventListener(){},getElementById:element,documentElement:element('root')},localStorage:{getItem:()=>null,setItem(){}},window:{matchMedia:()=>({matches:false}),UBER_RADAR_CONFIG:{ENABLE_SQLITE:false},isSecureContext:true,open(){context.opened=true;}},navigator:{clipboard:{writeText:()=>new Promise(()=>{})}},lucide:{createIcons(){}},Chart:function(ctx,config){this.options=config.options;this.data=config.data;this.destroy=()=>{};this.update=()=>{context.updated=true;};}};
 vm.createContext(context);
 // The production page loads its shared price/display contract before app.js.
 vm.runInContext(fs.readFileSync('web/data-contract.js','utf8'),context);
+vm.runInContext(fs.readFileSync('web/app-pricing.js','utf8'),context);
+vm.runInContext(fs.readFileSync('web/app-ui.js','utf8'),context);
+vm.runInContext(fs.readFileSync('web/app-history.js','utf8'),context);
 vm.runInContext(fs.readFileSync('web/app.js','utf8'),context);
 (async()=>{
   vm.runInContext('initTheme()',context);
@@ -31,9 +34,9 @@ vm.runInContext(fs.readFileSync('web/app.js','utf8'),context);
   vm.runInContext("APP_STATE.allProducts = [{store_id:'wrong',product_id:'p',price:999},{store_id:'s',product_id:'p',price:100,quantity:2,promo_type:'買1送1',effective_price:50,eff_price:50,price_evidence_status:'VERIFIED_MENU',is_open:1}]",context);
   await context.showPriceHistoryModal('s','p','商品','店家','');
   assert.equal(vm.runInContext('APP_STATE.chartInstance.data.datasets[0].data[0]',context),50);
-  context.window.UBER_RADAR_CONFIG.ENABLE_TURSO=true;
+  context.window.UBER_RADAR_CONFIG.ENABLE_SQLITE=true;
   let resolve;
-  context.getPackedTursoClient=async()=>({
+  context.getCatalogClient=async()=>({
     packedCurrentProduct:async()=>null,
     packedHistory:()=>new Promise(r=>resolve=r)
   });

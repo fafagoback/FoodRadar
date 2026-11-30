@@ -8,7 +8,6 @@ from compact_checkpoint import create
 from serving_state import apply_snapshot
 from verified_weekly import update_verified_weekly
 from verified_prices import quote_from_native_item
-from test_packed_updates import document
 from prototype_pack_db import build as pack
 from build_static_catalog import build as publish
 from audit_deal_pipeline import report
@@ -16,6 +15,13 @@ from audit_deal_pipeline import report
 SIDS=["ffffffff-ffff-4fff-8fff-ffffffffffff","bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
       "cccccccc-cccc-4ccc-8ccc-cccccccccccc"]
 PID="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+def document(sid,pids):
+    return {'@type':'Restaurant','@id':f'https://www.ubereats.com/tw/store/test/{sid}',
+        'store_uuid':sid,'name':'測試餐廳','isOpen':True,
+        'openingHoursSpecification':[{'dayOfWeek':['Monday','Tuesday','Wednesday','Thursday','Friday','Saturday','Sunday'],'opens':'00:00','closes':'00:00'}],
+        'address':{'streetAddress':'台北市測試路1號'},
+        'hasMenu':{'hasMenuSection':[{'name':'飯','hasMenuItem':[
+            {'identifier':pid,'name':'雞肉飯','offers':{'price':100}} for pid in pids]}]}}
 def doc(sid,price,*,bogo=False):
     value=document(sid,[PID])
     item=value["hasMenu"]["hasMenuSection"][0]["hasMenuItem"][0]

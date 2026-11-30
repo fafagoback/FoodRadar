@@ -1,1 +1,1 @@
-window.UBER_RADAR_CONFIG = { ENABLE_STATIC: true, ENABLE_TURSO: false, ENABLE_DUCKDB: false, SINGLE_POINT: true };
+window.UBER_RADAR_CONFIG = { ENABLE_STATIC: true, ENABLE_SQLITE: true, HF_SQLITE_POINTER: "DB/current.json", SINGLE_POINT: true };

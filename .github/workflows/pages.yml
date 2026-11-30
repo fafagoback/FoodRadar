@@ -60,15 +60,20 @@ jobs:
       - name: 使用已發布的 HF 正式 SQLite
         run: python scripts/configure_sqlite_site.py --pointer DB/current.json
       - name: 讀取正式 DB 指標並設定網站版本
+        env:
+          EXPECTED_BATCH: ${{ inputs.expected_batch || '' }}
         run: |
           set -euo pipefail
           batch=$(python - <<'PY'
-          import json
+          import json,os
           from urllib.request import Request,urlopen
           url="https://huggingface.co/datasets/hub-google/FoodRadar/resolve/main/DB/current.json"
           with urlopen(Request(url,headers={"Cache-Control":"no-cache"}),timeout=30) as response:
               meta=json.load(response)
           batch=meta.get("batch","")
+          expected=os.environ.get("EXPECTED_BATCH","").strip()
+          if expected and batch != expected:
+              raise SystemExit(f"DB/current.json batch {batch!r} != expected_batch {expected!r}")
           print(batch)
           PY
           )

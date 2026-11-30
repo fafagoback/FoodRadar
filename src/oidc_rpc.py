@@ -1,0 +1,126 @@
+"""Shared GitHub Actions OIDC token cache and retrying RPC transport."""
+from __future__ import annotations
+
+import json
+import os
+import random
+import threading
+import time
+import urllib.parse
+import urllib.request
+
+RETRY_STATUS_CODES = frozenset({408, 429, 500, 502, 503, 504})
+
+
+def fetch_oidc_token(audience: str, timeout: int = 15) -> str:
+    """Request a short-lived GitHub Actions OIDC JWT for the given audience."""
+    base = os.environ["ACTIONS_ID_TOKEN_REQUEST_URL"]
+    query = urllib.parse.urlencode({"audience": audience})
+    url = base + ("&" if "?" in base else "?") + query
+    request = urllib.request.Request(
+        url,
+        headers={"Authorization": "Bearer " + os.environ["ACTIONS_ID_TOKEN_REQUEST_TOKEN"]},
+    )
+    with urllib.request.urlopen(request, timeout=timeout) as response:
+        return json.load(response)["value"]
+
+
+class OIDCRpcClient:
+    """Thread-safe OIDC-authenticated HTTP JSON RPC client with exponential backoff."""
+
+    def __init__(
+        self,
+        endpoint: str,
+        audience: str,
+        *,
+        label: str,
+        session=None,
+        timeout: int = 20,
+        send_json: bool = True,
+    ):
+        import requests
+
+        self.endpoint = endpoint
+        self.audience = audience
+        self.label = label
+        self.http = session or requests.Session()
+        self.timeout = timeout
+        self.send_json = send_json
+        self.lock = threading.RLock()
+        self.token: str | None = None
+        self.token_until: float = 0.0
+        self.calls = 0
+        self.rate_limits = 0
+        self.retry_seconds = 0.0
+        self.http_seconds = 0.0
+
+    def get_token(self) -> str:
+        if self.token is None or time.monotonic() >= self.token_until:
+            self.token = fetch_oidc_token(self.audience)
+            self.token_until = time.monotonic() + 180
+        return self.token
+
+    def post(
+        self,
+        op: str,
+        args: dict,
+        *,
+        sleep_fn=time.sleep,
+        rand_fn=random.random,
+    ):
+        import requests
+
+        payload = {"op": op, "args": args}
+        body = None if self.send_json else json.dumps(payload, separators=(",", ":")).encode()
+        with self.lock:
+            for attempt in range(5):
+                retry_after = 0.0
+                try:
+                    token = self.get_token()
+                    self.calls += 1
+                    started = time.monotonic()
+                    headers = {
+                        "Content-Type": "application/json",
+                        "X-FR-Workflow-Token": token,
+                    }
+                    try:
+                        if self.send_json:
+                            response = self.http.post(
+                                self.endpoint,
+                                json=payload,
+                                headers=headers,
+                                timeout=self.timeout,
+                            )
+                        else:
+                            response = self.http.post(
+                                self.endpoint,
+                                data=body,
+                                headers=headers,
+                                timeout=self.timeout,
+                            )
+                    finally:
+                        self.http_seconds += time.monotonic() - started
+
+                    if response.status_code == 200:
+                        return response.json()
+                    if response.status_code == 401 and attempt == 0:
+                        self.token = None
+                        continue
+                    if response.status_code == 429:
+                        self.rate_limits += 1
+                    if response.status_code not in RETRY_STATUS_CODES:
+                        raise RuntimeError(f"{self.label} {op}: HTTP {response.status_code}") from None
+                    try:
+                        retry_after = max(0.0, float(response.headers.get("Retry-After", "0")))
+                    except ValueError:
+                        retry_after = 0.0
+                except requests.RequestException:
+                    pass
+
+                if attempt == 4:
+                    break
+                delay = max(retry_after, min(20, 2 ** attempt) + rand_fn())
+                self.retry_seconds += delay
+                sleep_fn(delay)
+
+            raise RuntimeError(f"{self.label} {op} exhausted retries")

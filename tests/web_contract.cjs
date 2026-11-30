@@ -2,7 +2,9 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
-const source = fs.readFileSync('web/app.js', 'utf8');
+const source = fs.readFileSync('web/app-pricing.js', 'utf8');
+const historySource = fs.readFileSync('web/app-history.js', 'utf8');
+const appSource = fs.readFileSync('web/app.js', 'utf8');
 function extract(name) {
   const start = source.indexOf('function ' + name + '(');
   assert.ok(start >= 0, name + ' exists');
@@ -58,22 +60,24 @@ assert.equal(context.UBER_DATA_CONTRACT.compareUnitPrices,undefined);
 const packed = fs.readFileSync('scripts/prototype_pack_db.py','utf8');
 assert.ok(packed.includes('product["price_evidence_status"] == "VERIFIED_MENU"'),
   'packed promotion index must be native evidence only');
-const reader = fs.readFileSync('web/packed-turso.js','utf8');
+const reader = fs.readFileSync('web/sqlite-catalog.js','utf8');
 assert.ok(!reader.includes('window.UBER_DATA_CONTRACT.unitPrice('));
 assert.ok(reader.includes('verified_discount_pct'));
 assert.ok(reader.includes('price_evidence_status'));
 assert.ok(!source.includes('calculateEffectivePromo('));
+assert.ok(!appSource.includes('calculateEffectivePromo('));
 assert.ok(!source.includes('window.UBER_DATA_CONTRACT.unitPrice('));
-assert.ok(source.includes('client.packedCurrentProduct(storeUuid, productId)'));
-assert.ok(source.includes('const prices = history.map(h => Number(h.eff_price))'));
+assert.ok(historySource.includes('client.packedCurrentProduct(storeUuid, productId)'));
+assert.ok(historySource.includes('const prices = history.map(h => Number(h.eff_price))'));
 const money = context.UBER_DATA_CONTRACT.money;
 for (const [n, expected] of [[10.3,'$10'],[75.99,'$76'],[88.87,'$89'],[114.63,'$115'],[1000.5,'$1,001']]) {
   assert.equal(money(n),expected);
 }
 // Price history draws point-to-point slopes; the table already contains the details.
-assert.ok(source.includes('stepped: false'), 'chart must not show a flat plateau with a last-second vertical fall');
-assert.ok(source.includes('fill: false'), 'do not drown the chart in a filled area');
-assert.ok(!source.includes('modal-price-change'), 'remove verbose price summary renderer');
+assert.ok(historySource.includes('stepped: false'), 'chart must not show a flat plateau with a last-second vertical fall');
+assert.ok(historySource.includes('fill: false'), 'do not drown the chart in a filled area');
+assert.ok(!historySource.includes('modal-price-change'), 'remove verbose price summary renderer');
 const pageHtml = fs.readFileSync('web/index.html', 'utf8');
 assert.ok(!pageHtml.includes('modal-price-change'), 'remove verbose price summary markup');
+assert.ok(!pageHtml.includes('document.write('), 'index.html must not use document.write');
 console.log('V2 numeric verified pricing / promotions web contract: PASS');

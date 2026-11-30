@@ -6,65 +6,53 @@ The Supabase Edge Function selects FR/FRT by the repository's signed identity.
 from __future__ import annotations
 
 import json
-import os
 import random
 import time
-import urllib.parse
-import urllib.request
 
-import requests
+from oidc_rpc import OIDCRpcClient
 
 ENDPOINT = "https://unapiwajmgqqtdkixaab.supabase.co/functions/v1/foodradar-db-pool"
 AUDIENCE = "foodradar:db-pool"
-RETRY_CODES = {408, 429, 500, 502, 503, 504}
 
 
 class DBTaskPool:
     def __init__(self, session=None):
-        self.http = session or requests.Session()
-        self._token_value = None
-        self._token_valid_until = 0.0
+        self._rpc_client = OIDCRpcClient(
+            ENDPOINT,
+            AUDIENCE,
+            label="DB task pool",
+            session=session,
+            timeout=25,
+            send_json=True,
+        )
+        self.http = self._rpc_client.http
+
+    @property
+    def _token_value(self):
+        return self._rpc_client.token
+
+    @_token_value.setter
+    def _token_value(self, value):
+        self._rpc_client.token = value
+
+    @property
+    def _token_valid_until(self):
+        return self._rpc_client.token_until
+
+    @_token_valid_until.setter
+    def _token_valid_until(self, value):
+        self._rpc_client.token_until = value
 
     def _token(self):
-        if self._token_value is None or time.monotonic() >= self._token_valid_until:
-            base = os.environ["ACTIONS_ID_TOKEN_REQUEST_URL"]
-            query = urllib.parse.urlencode({"audience": AUDIENCE})
-            url = base + ("&" if "?" in base else "?") + query
-            request = urllib.request.Request(url, headers={
-                "Authorization": "Bearer " + os.environ["ACTIONS_ID_TOKEN_REQUEST_TOKEN"]
-            })
-            with urllib.request.urlopen(request, timeout=15) as response:
-                self._token_value = json.load(response)["value"]
-            self._token_valid_until = time.monotonic() + 180
-        return self._token_value
+        return self._rpc_client.get_token()
 
     def command(self, operation, **args):
-        payload = {"op": operation, "args": args}
-        for retry in range(5):
-            try:
-                response = self.http.post(ENDPOINT, json=payload, headers={
-                    "X-FR-Workflow-Token": self._token(),
-                    "Content-Type": "application/json",
-                }, timeout=25)
-                if response.status_code == 200:
-                    return response.json()
-                if response.status_code == 401 and retry == 0:
-                    self._token_value = None
-                    continue
-                if response.status_code not in RETRY_CODES:
-                    raise RuntimeError(
-                        f"DB task pool {operation}: HTTP {response.status_code}")
-                retry_after = response.headers.get("Retry-After", "0")
-                try:
-                    delay = max(0, float(retry_after))
-                except ValueError:
-                    delay = 0
-            except requests.RequestException:
-                delay = 0
-            if retry == 4:
-                break
-            time.sleep(max(delay, min(20, 2 ** retry) + random.random()))
-        raise RuntimeError(f"DB task pool {operation} exhausted retries")
+        return self._rpc_client.post(
+            operation,
+            args,
+            sleep_fn=time.sleep,
+            rand_fn=random.random,
+        )
 
     def requeue(self):
         """Only after all worker jobs stopped: recover uncommitted store leases."""
