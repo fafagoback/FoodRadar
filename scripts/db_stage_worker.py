@@ -15,6 +15,7 @@ import threading
 import time
 from pathlib import Path
 from datetime import datetime,timedelta,timezone
+from concurrent.futures import ThreadPoolExecutor, wait, FIRST_COMPLETED
 
 TAIPEI=timezone(timedelta(hours=8))
 
@@ -101,12 +102,8 @@ def get_artifact(source, root, source_run):
         raise RuntimeError("Invalid crawler artifact name")
     folder=root/name
     if not (folder/"batch.json").is_file():
-        # A single source artifact can expand to several GB. Drop prior
-        # completed source folders before switching to another one.
-        # This never deletes outputs or the shared store task queue.
-        for previous in root.iterdir():
-            if previous.is_dir() and previous != folder:
-                shutil.rmtree(previous)
+        # Cache eviction belongs to the coordinator: active decoders may
+        # still be reading another source folder.
         folder.mkdir(parents=True,exist_ok=True)
         subprocess.run(["gh","run","download",str(source_run),
                         "--repo",os.environ["GITHUB_REPOSITORY"],
@@ -147,66 +144,89 @@ def work(index,source_run,batch,plan,pool=None):
     pulse=threading.Thread(target=heartbeat,daemon=True)
     pulse.start()
     out_path=output/"documents.jsonl.zst"
-    with out_path.open("wb") as compressed:
-        with zstd.ZstdCompressor(level=3).stream_writer(compressed,closefd=False) as stream:
-            while True:
-                if stale:raise RuntimeError("Worker heartbeat lost: "+stale[0])
-                response=pool.claim(index,preferred)
-                claim=response.get("claimed")
-                if claim is None:
-                    # No ready store means this machine must first upload its
-                    # artifact. Waiting for its own unfinalized leases deadlocks.
-                    if "ready" not in response:
-                        raise RuntimeError("DB pool did not report claim readiness")
-                    if int(response["ready"]) == 0:
-                        break
-                    # A task may be row-locked by a competing claim briefly.
-                    time.sleep(1)
-                    continue
-                source=claim["source"]
-                preferred=source["artifact"]
-                folder=get_artifact(source,root,source_run)
-                task_folder=folder/"tasks"/source["task_folder"]
-                # Any ONE store may be corrupt/incomplete. Preserve the old
-                # price and keep processing everyone else. The 17 gate is the
-                # single authority for the aggregate <=5% failure policy.
-                try:
-                    if not task_folder.is_dir():
-                        raise ValueError("Missing store in declared worker Artifact")
-                    doc,issue=decode_task(task_folder,claim,batch)
-                except (OSError,ValueError,KeyError,TypeError,RuntimeError) as exc:
-                    doc=None
-                    issue="invalid_store_capture:"+type(exc).__name__
-                    print("FOODRADAR_DB_STORE_QUARANTINED="+json.dumps({
-                        "store_uuid":claim["store_uuid"],"reason":issue,
-                        "source":source["artifact"]}),flush=True)
-                token=claim["lease_token"]
-                sid=claim["store_uuid"]
-                if issue:
-                    pool.fail(index,sid,token,issue)
-                    failures+=1
-                    continue
-                payload=json.dumps({"store_uuid":sid,"document":doc},
-                                   ensure_ascii=False,separators=(",",":")).encode()+b"\n"
-                stream.write(payload)
-                finished.append({"store_uuid":sid,"token":token,
-                                 "sha256":hashlib.sha256(payload).hexdigest()})
-                if len(finished) % 100 == 0:
-                    now=time.monotonic()
-                    print("FOODRADAR_DB_WORKER_PROGRESS="+json.dumps({
-                        "worker":index,"completed_local":len(finished),
-                        "failed_local":failures,
-                        "elapsed_seconds":round(now-started_at,2),
-                        "last_100_seconds":round(now-last_progress_at,2),
-                        "source_artifact":preferred}),flush=True)
-                    last_progress_at=now
-    running=False
+    # Use the runner's available CPU capacity rather than an invented thread cap.
+    parallel=max(1,len(os.sched_getaffinity(0)) if hasattr(os,"sched_getaffinity") else (os.cpu_count() or 1))
+    active={}
+    def decode(claim,folder):
+        source=claim["source"]
+        task_folder=folder/"tasks"/source["task_folder"]
+        try:
+            if not task_folder.is_dir():
+                raise ValueError("Missing store in declared worker Artifact")
+            doc,issue=decode_task(task_folder,claim,batch)
+        except (OSError,ValueError,KeyError,TypeError,RuntimeError) as exc:
+            doc=None
+            issue="invalid_store_capture:"+type(exc).__name__
+            print("FOODRADAR_DB_STORE_QUARANTINED="+json.dumps({
+                "store_uuid":claim["store_uuid"],"reason":issue,
+                "source":source["artifact"]}),flush=True)
+        if issue:
+            return None,issue
+        return json.dumps({"store_uuid":claim["store_uuid"],"document":doc},
+                          ensure_ascii=False,separators=(",",":")).encode()+b"\n",None
+
+    def evict_unused(keep):
+        in_use={folder for _,folder in active.values()}
+        for previous in root.iterdir():
+            if previous.is_dir() and previous != keep and previous not in in_use:
+                shutil.rmtree(previous)
+
+    try:
+        with out_path.open("wb") as compressed, ThreadPoolExecutor(max_workers=parallel) as executor:
+            with zstd.ZstdCompressor(level=3).stream_writer(compressed,closefd=False) as stream:
+                while True:
+                    if stale:raise RuntimeError("Worker heartbeat lost: "+stale[0])
+                    exhausted=False
+                    while len(active)<parallel:
+                        response=pool.claim(index,preferred)
+                        claim=response.get("claimed")
+                        if claim is None:
+                            if "ready" not in response:
+                                raise RuntimeError("DB pool did not report claim readiness")
+                            exhausted=int(response["ready"])==0
+                            break
+                        source=claim["source"]
+                        preferred=source["artifact"]
+                        evict_unused(root/preferred)
+                        folder=get_artifact(source,root,source_run)
+                        active[executor.submit(decode,claim,folder)]=(claim,folder)
+                    if not active:
+                        if exhausted:break
+                        time.sleep(1)
+                        continue
+                    done,_=wait(active,return_when=FIRST_COMPLETED)
+                    for future in done:
+                        claim,folder=active.pop(future)
+                        payload,issue=future.result()
+                        token=claim["lease_token"]
+                        sid=claim["store_uuid"]
+                        if issue:
+                            pool.fail(index,sid,token,issue)
+                            failures+=1
+                            continue
+                        # A single writer preserves the Zstd stream and per-store
+                        # exact SHA; workers only decode independent stores.
+                        stream.write(payload)
+                        finished.append({"store_uuid":sid,"token":token,
+                                         "sha256":hashlib.sha256(payload).hexdigest()})
+                        if len(finished) % 100 == 0:
+                            now=time.monotonic()
+                            print("FOODRADAR_DB_WORKER_PROGRESS="+json.dumps({
+                                "worker":index,"completed_local":len(finished),
+                                "failed_local":failures,
+                                "elapsed_seconds":round(now-started_at,2),
+                                "last_100_seconds":round(now-last_progress_at,2),
+                                "source_artifact":claim["source"]["artifact"]}),flush=True)
+                            last_progress_at=now
+                    evict_unused(root/preferred)
+    finally:
+        running=False
     (output/"finalize.json").write_text(json.dumps({
         "worker":index,"artifact":artifact_name,"stores":finished,
         "source_run":str(source_run),"batch":batch},ensure_ascii=False),
         encoding="utf-8")
     print("FOODRADAR_DB_WORKER="+json.dumps({
-        "worker":index,"processed":len(finished),"failed":failures,
+        "worker":index,"processed":len(finished),"failed":failures,"parallel_threads":parallel,
         "artifact":artifact_name}),flush=True)
     if stale:raise RuntimeError("Worker heartbeat lost: "+stale[0])
 

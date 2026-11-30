@@ -21,20 +21,20 @@ class AdaptiveThreadTests(unittest.TestCase):
         self.assertFalse(valid_threads(0))
         self.assertFalse(valid_threads(True))
 
-    def test_exponential_then_bisect_by_429_only(self):
+    def test_exponential_then_bisect_with_throughput_and_429(self):
         c=AdaptiveThreads(4)
         c.reset(0,snap())
         successes=0
-        for expected in (8,16,32,64,128):
-            c.observe(successes,snap(successes),True,c.target)
-            successes += 1
-            c.observe(successes,snap(successes),True,c.target)
+        for tick,expected in enumerate((8,16,32,64,128)):
+            c.observe(tick*2,snap(successes),True,c.target)
+            successes += c.target
+            c.observe(tick*2+1,snap(successes),True,c.target)
             self.assertEqual(c.target,expected)
         c.observe(10,snap(successes,1,30),True,128)
         self.assertEqual((c.lower,c.upper,c.target),(64,128,96))
         c.observe(41,snap(successes,1),False,0)
         c.observe(42,snap(successes,1),True,96)
-        c.observe(43,snap(successes+1,1),True,96)
+        c.observe(43,snap(successes+96,1),True,96)
         self.assertEqual((c.best,c.target),(96,112))
 
     def test_upstream_429_bisects_without_fake_64_cap(self):
@@ -69,6 +69,16 @@ class AdaptiveThreadTests(unittest.TestCase):
         c.observe(41,snap(0,2),True,2)
         c.observe(52,snap(20,2),True,2)
         self.assertEqual((c.best,c.target),(2,3))
+
+    def test_throughput_plateau_rejects_more_threads_without_429(self):
+        c=AdaptiveThreads(4); c.reset(0,snap())
+        c.observe(0,snap(),True,4)
+        c.observe(1,snap(4),True,4)
+        self.assertEqual((c.best,c.target,c.best_rate),(4,8,4))
+        c.observe(1,snap(4),True,8)
+        c.observe(3,snap(12),True,8)
+        self.assertEqual((c.best,c.upper,c.target),(4,8,6))
+        self.assertEqual(c.events[-1]['reason'],'no_throughput_gain')
 
     def test_maximum_best_stores_any_positive_observed_value(self):
         self.assertEqual(maximum_best([{"optimal_threads":4},{"optimal_threads":8},

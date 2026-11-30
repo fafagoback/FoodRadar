@@ -1,5 +1,5 @@
-"""Learn parallel store slots from observed request successes and upstream 429.
-No fixed thread ceiling, time window, store count or throughput gate.
+"""Learn parallel store slots from saturated request throughput and upstream 429.
+No fixed thread ceiling; probe evidence scales with the tested concurrency.
 Only real work supplies evidence; cooldown and in-flight work are respected.
 """
 from collections import deque
@@ -100,25 +100,37 @@ class AdaptiveThreads:
             self.saturated = saturated
             return
 
-        # A successful HTTP response during an observed full allocation is
-        # evidence for this tested count. No fixed sample/time or throughput gate.
-        # A partially allocated target is not credited just because it was set.
+        # Compare successful API responses per saturated second. A probe
+        # needs at least one tested-concurrency worth of successful responses;
+        # neither an empty pool nor a single lucky response proves speed.
         successes = max(0, snapshot.get("successes", 0) - self.baseline.get("successes", 0))
         was_saturated = self.saturated
+        elapsed = max(0.0, now-self.last_tick)
         self.last_tick = now
         self.baseline = dict(snapshot)
         self.saturated = saturated
-        if not was_saturated or not successes:
-            return
+        if was_saturated:
+            self.busy_seconds += elapsed
+            self.busy_successes += successes
         tested = self.target
-        if self.best == tested and self.upper is not None and self.upper - self.lower <= 1:
+        if self.busy_seconds <= 0 or self.busy_successes < tested:
             return
-        self.samples.append({"threads": tested, "successful_requests": successes,
+        rate = self.busy_successes / self.busy_seconds
+        self.samples.append({"threads": tested, "successful_requests": self.busy_successes,
+                             "busy_seconds": self.busy_seconds, "requests_per_second": rate,
                              "rate_limit_events": 0})
-        self.lower = max(self.lower, tested)
-        self.best = self.lower
-        self._choose()
-        self._log(tested, "passed", "observed_work_without_429")
+        if self.best == tested and self.upper is not None and self.upper - self.lower <= 1:
+            self.best_rate = rate
+            self.reset(now, snapshot)
+            return
+        if self.best is not None and tested > self.best and self.best_rate > 0 and rate <= self.best_rate:
+            self._reject(tested, "no_throughput_gain")
+        else:
+            self.lower = max(self.lower, tested)
+            self.best = self.lower
+            self.best_rate = rate
+            self._choose()
+            self._log(tested, "passed", "measured_throughput_without_429")
         self.reset(now, snapshot)
 
     def resume(self, prior, now, snapshot):
@@ -133,14 +145,14 @@ class AdaptiveThreads:
                 or type(rate) not in (int, float) or not 0 <= rate < float("inf")):
             raise ValueError("Invalid saved thread learning")
         self.target, self.lower, self.upper, self.best = target, lower, upper, best
-        # Earlier saves measured API successes/s rather than completed stores/s.
-        self.best_rate = 0.0
+        # Do not compare a legacy unmeasured rate with a measured rate.
+        self.best_rate = rate if prior.get("throughput_unit") == "successful_requests_per_busy_second" else 0.0
         self.settling = False
         self.reset(now, snapshot)
 
     def report(self, now=None):
         return {"initial_threads": self.initial, "optimal_threads": self.best,
-                "throughput_unit": "429_free_parallel_slots",
+                "throughput_unit": "successful_requests_per_busy_second",
                 "samples": self.samples, "events": self.events, "target": self.target,
                 "lower": self.lower, "upper": self.upper, "best_rate": self.best_rate}
 

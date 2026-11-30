@@ -161,7 +161,7 @@ def capture_worker(config, index, discovery_file, queue=None, root=ROOT,
                         claim_seconds+=elapsed
                         pending_exchange=None
                         reserved.extend(jobs)
-                        if len(jobs)>1 or any(kind!="store" or key is not None for kind,sid,key,lease in jobs):
+                        if any(kind!="store" or key is not None for kind,sid,key,lease in jobs):
                             raise ValueError("Store-only worker received invalid work")
                         if jobs:
                             empty_delay=0.6
@@ -181,9 +181,9 @@ def capture_worker(config, index, discovery_file, queue=None, root=ROOT,
                         if now < next_probe and hasattr(queue, 'has_pending_work') and not queue.has_pending_work():
                             break
                     # Report completed stores and refill every available slot independently.
-                    # Claim one whole store per RPC, immediately refill free slots.
-                    # This avoids claiming a bundle ahead of other runners.
-                    free=int(ctrl.target > len(active)+len(reserved))
+                    # Each row is an independent whole-store lease. Fill every free
+                    # slot in one atomic RPC; never reserve beyond live capacity.
+                    free=max(0, ctrl.target-len(active)-len(reserved))
                     if snap["cooldown_remaining_seconds"]>0:
                         free=0
                     done_count=len(uncommitted)+sum(map(len,uncommitted_sections.values()))

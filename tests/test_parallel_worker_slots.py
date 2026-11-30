@@ -39,7 +39,7 @@ class ParallelWorkerSlotTests(unittest.TestCase):
             def exchange(self, owner, worker, slots, stores, sections):
                 with self.lock:
                     assert not sections
-                    assert 0 <= slots <= 1, "Every exchange claims at most one whole store"
+                    assert 0 <= slots <= parallel, "Claim only free slots"
                     self.max_claim_slots = max(slots, self.max_claim_slots)
                     for sid in stores:
                         assert sid in self.claimed and sid not in self.reported
@@ -91,7 +91,7 @@ class ParallelWorkerSlotTests(unittest.TestCase):
         self.assertEqual(set(saved["records"]), set(ids))
         self.assertEqual(summary["completed"], len(ids))
         self.assertEqual(summary["thread_learning"]["initial_threads"], parallel)
-        self.assertLessEqual(q.max_claim_slots, 12)
+        self.assertEqual(q.max_claim_slots, parallel)
 
     def test_independent_refill_for_dynamic_worker_counts(self):
         for parallel in (4, 8, 16, 32, 64, 96):
