@@ -1,6 +1,9 @@
 name: FoodRadar 01｜資料爬取與更新
 run-name: 'FoodRadar 01｜資料爬取與更新｜#${{ github.run_number }}${{ inputs.mode == ''verify'' && ''（離線測試）'' || '''' }}'
 on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/crawl.yml']
   workflow_dispatch:
     inputs:
       mode:
@@ -31,7 +34,7 @@ env:
 jobs:
   offline_verify:
     name: 離線驗證｜15 台、16/17、SQLite及三步驟接線（不爬取）
-    if: ${{ inputs.mode == 'verify' }}
+    if: ${{ inputs.mode == 'verify' || (github.event_name == 'push' && contains(github.event.head_commit.message, 'FR_507_OFFLINE_CHECK')) }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -45,6 +48,15 @@ jobs:
           python -m unittest discover -s tests -p 'test_db_stage_source.py' -v
           python -m unittest discover -s tests -p 'test_db_stage_integration.py' -v
           python -m unittest discover -s tests -p 'test_relational_overlay_v9.py' -v
+          python -m unittest discover -s tests -p 'test_adaptive_threads.py' -v
+          python -m unittest discover -s tests -p 'test_save_crawl_settings.py' -v
+          python -m unittest discover -s tests -p 'test_parallel_worker_slots.py' -v
+          python -m unittest discover -s tests -p 'test_batch_crawl.py' -v
+          python -m unittest discover -s tests -p 'test_catalog_complete.py' -v
+          python -m unittest discover -s tests -p 'test_stream_raw_io.py' -v
+          python -m unittest discover -s tests -p 'test_sb_thread_contract.py' -v
+          node --check web/sqlite-catalog.js
+          node --check web/sqlite-storage.js
 
   discover_once:
     name: 統一探索設定範圍，建立 15 台共用任務池
