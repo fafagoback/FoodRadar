@@ -129,6 +129,9 @@ async function load(){
     const cutoff=latestTime-7*86400000;
     const observations=d.__batch_keys||[];
     const meta=Object.fromEntries(d.__metadata||[]);
+    // Read existing canonical product first_seen; do not modify the SQLite or its index.
+    const firstSeenContext={db,d,shops,ids,compactMeta,cache:new Map(),detailDictionaries:null};
+    const productFirstSeen=await readProductFirstSeen(firstSeenContext,cutoff);
     const count={products:0,current:0,ref:0,promos:0,newProducts:0,deals:0,stores:0,maxSavings:0};
     for(const s of shops){
       if(!s[8])continue;
@@ -139,7 +142,7 @@ async function load(){
         if(p[4]&8)count.current++;
         if(p[4]&2)count.deals++;
         if(p[10])count.promos++;
-        if(oldStoreNewProduct(s,p,cutoff,latestTime))count.newProducts++;
+        if(oldStoreNewProduct(s,p,cutoff,latestTime,productFirstSeen))count.newProducts++;
         if(p[5]>0)count.ref++;
         count.maxSavings=Math.max(count.maxSavings,money(p[6]));
       }
@@ -157,7 +160,7 @@ async function load(){
       seven_day_history_incomplete:false,active_platform_promotions:count.promos
     };
     const next={db,d,shops,ids,byId,byUuid,prices,latest,baseline,cutoff,
-      observations,latestTime,meta:publicMeta,compactMeta,
+      observations,latestTime,meta:publicMeta,compactMeta,productFirstSeen,
       chunkCache:new Map(),histChunkCache:new Map(),
       summary:{
         stores:shops.filter(s=>newStore(s,cutoff,latest)).length,
@@ -181,11 +184,60 @@ function oldStore(s,cutoff){
   const start=observedTime(s[9]);
   return Boolean(s[8]&&Number.isFinite(start)&&start<=cutoff);
 }
-// Derive eligibility from the source dates, not the persisted NEW bit.
-function oldStoreNewProduct(s,p,cutoff,latestTime){
+// Only the existing original first_seen dates decide new-dish eligibility.
+function oldStoreNewProduct(s,p,cutoff,latestTime,productFirstSeen){
   if(!oldStore(s,cutoff)||!(p[4]&1))return false;
-  const listed=observedTime(p[7]);
-  return Number.isFinite(listed)&&listed>cutoff&&listed<=latestTime;
+  const first=productFirstSeen.get(p);
+  return Number.isFinite(first)&&first>cutoff&&first<=latestTime;
+}
+async function readProductFirstSeen(d,cutoff){
+  const result=new Map();
+  const oldShops=d.shops.filter(s=>oldStore(s,cutoff)&&s[11].some(p=>p[4]&1));
+  if(d.compactMeta){
+    const byChunk=new Map();
+    for(const s of oldShops){
+      const id=Number(s[15]);
+      if(!id)throw Error("Missing product first_seen source");
+      if(!byChunk.has(id))byChunk.set(id,[]);
+      byChunk.get(id).push(s);
+    }
+    const ids=[...byChunk.keys()];
+    const firstColumn=2+DETAIL_COLS.indexOf("first");
+    const ts=d.compactMeta.ts;
+    for(let offset=0;offset<ids.length;offset+=8){
+      const batch=ids.slice(offset,offset+8);
+      const rows=await d.db.query("SELECT id,payload FROM shop_chunks WHERE id IN ("+batch.join(",")+")");
+      const chunks=new Map(rows.map(row=>[Number(row.id),unpack(row.payload)]));
+      for(const id of batch){
+        const chunk=chunks.get(id);
+        if(!chunk)throw Error("Missing first_seen chunk "+id);
+        for(const s of byChunk.get(id)){
+          const record=chunk[Number(s[16])];
+          if(!record)throw Error("Missing first_seen store "+s[0]);
+          const first=colDecode(record[1][firstColumn],s[11].length);
+          for(let i=0;i<s[11].length;i++){
+            const token=first[i];
+            const date=token==null||token<0?NaN:observedTime(ts[token]);
+            if(Number.isFinite(date)&&date>cutoff)result.set(s[11][i],date);
+          }
+        }
+      }
+    }
+    return result;
+  }
+  // Legacy layout: read existing product records in batches, without writing any data.
+  for(let offset=0;offset<oldShops.length;offset+=50){
+    const batch=oldShops.slice(offset,offset+50);
+    await warmShops(d,batch.map(s=>[s]));
+    for(const s of batch){
+      const {products}=await d.cache.get(Number(s[0]));
+      for(const p of s[11]){
+        const date=observedTime(products[Number(p[0])]?.first_seen);
+        if(Number.isFinite(date)&&date>cutoff)result.set(p,date);
+      }
+    }
+  }
+  return result;
 }
 function newStore(s,cutoff,latest){
   const start=observedTime(s[9]);
@@ -474,7 +526,7 @@ function matchProduct(d,s,p,opts){
     if(!(p[4]&2)||money(p[5])<money(opts.minDiscount||30)||
       money(p[6])<money(opts.minSavings||0))return false;
   }else if(opts.kind==="newProducts"){
-    if(!oldStoreNewProduct(s,p,d.cutoff,d.latestTime))return false;
+    if(!oldStoreNewProduct(s,p,d.cutoff,d.latestTime,d.productFirstSeen))return false;
   }else if(opts.kind==="promos"){
     if(!p[10])return false;
     if(opts.promoType==="平台優惠"&&!p[9])return false;
@@ -564,7 +616,7 @@ function compareProducts(d,a,b,sort,kind){
   if(o==="discount_desc"||o==="discount_asc")n=compareKnown(discountForSort(d,s,p,kind),discountForSort(d,t,q,kind),dir);
   else if(o==="savings_desc"||o==="savings_asc")n=dir*(money(p[6])-money(q[6]));
   else if(o==="price_asc"||o==="price_desc")n=compareKnown(sortPrice(d,s,p),sortPrice(d,t,q),dir);
-  else if(o==="new_desc"||o==="new_asc")n=compareKnown(observedTime(p[7]),observedTime(q[7]),dir);
+  else if(o==="new_desc"||o==="new_asc")n=compareKnown(kind==="newProducts"?d.productFirstSeen.get(p):observedTime(p[7]),kind==="newProducts"?d.productFirstSeen.get(q):observedTime(q[7]),dir);
   else if(o==="promo_first")n=Number(q[10])-Number(p[10]);
   else if(o==="rating_asc"||o==="rating_desc")n=dir*(money(s[6])-money(t[6]));
   else if(o==="store_name_asc"||o==="store_name_desc")n=dir*nameCollator.compare(String(s[1]||""),String(t[1]||""));
@@ -595,7 +647,9 @@ export async function searchProductsPage(opts={}){
     const {products,store}=await readShop(s);
     const product=products[Number(p[0])];
     if(!product)throw Error("Missing canonical product ordinal");
-    return productCard(s,p,product,store,d,opts.location);
+    const card=productCard(s,p,product,store,d,opts.location);
+    if(opts.kind==="newProducts")card.listing_started_at=card.first_seen;
+    return card;
   }));
   if(sortKind==="discounts"){
     // Only read history for visible deals, in one grouped query; never scan all SKUs.
