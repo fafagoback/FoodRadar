@@ -399,7 +399,7 @@ function swissReferenceDate(item) {
 function renderDiscountCard(item) {
   const orderUrl=item.order_action_url||'#';
   const oldDate=swissReferenceDate(item);
-  const currentDate=swissShortDate(item.crawled_time);
+  const currentDate=swissShortDate(item.discount_started_at);
   const discount=Number(item.discount_pct).toLocaleString('zh-TW',{maximumFractionDigits:1});
   const money=window.UBER_DATA_CONTRACT.unitMoney;
   return `
@@ -427,7 +427,7 @@ async function copyDiscountTable(){
   const clean=v=>String(v??'').replace(/[\t\r\n]+/g,' ').trim();
   const rows=[['店家','商品','價格變化','降幅','現省']];
   for(const p of items){
-    const oldDate=swissReferenceDate(p), currentDate=swissShortDate(p.crawled_time);
+    const oldDate=swissReferenceDate(p), currentDate=swissShortDate(p.discount_started_at);
     const before=money(p.original_price)+(oldDate?` (${oldDate})`:'');
     const after=money(p.current_price)+(currentDate?` (${currentDate})`:'');
     rows.push([p.store_name,p.product_name,`${before} → ${after}`,`−${Number(p.discount_pct).toLocaleString('zh-TW',{maximumFractionDigits:1})}%`,money(p.savings_amount)]);
@@ -442,7 +442,7 @@ function renderDiscounts() {
   const statMaxSavingsEl = document.getElementById('stat-max-savings');
   if (statMaxSavingsEl && items.length > 0) {
     const maxSavings = Number(APP_STATE.stats?.max_savings_twd || 0);
-    statMaxSavingsEl.textContent = maxSavings > 0 ? `現省最高 $${Math.round(maxSavings)}` : '暫無資料';
+    statMaxSavingsEl.textContent = maxSavings > 0 ? `現省最高 ${window.UBER_DATA_CONTRACT.unitMoney(maxSavings)}` : '暫無資料';
   }
 
   renderPagedSection({

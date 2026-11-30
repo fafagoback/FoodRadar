@@ -590,6 +590,20 @@ export async function searchProductsPage(opts={}){
     if(!product)throw Error("Missing canonical product ordinal");
     return productCard(s,p,product,store,d,opts.location);
   }));
+  if(sortKind==="discounts"){
+    // Only read history for visible deals, in one grouped query; never scan all SKUs.
+    try{
+      const history=await pageHistoryGroups(d,pagePairs.map(([s])=>s));
+      for(let i=0;i<rows.length;i++){
+        const [s,p]=pagePairs[i],groups=history.get(Number(s[0]))||[];
+        const variants=historyVariants(d,groups,Number(p[0]));
+        rows[i].discount_started_at=discountStartAt(historyEvents(d,variants),rows[i].current_price,rows[i].crawled_time);
+      }
+    }catch(error){
+      console.warn("Unable to establish discount start dates",error);
+      // Missing history is not a reason to fabricate a date or fail the list.
+    }
+  }
   return {rows,total:found.length,hasNext:page*size<found.length};
 }
 function storeView(d,s,location){
@@ -661,30 +675,69 @@ function expandHistoryVariant(fEnc){
   if(fEnc[0]===1){const [,m,b,f]=fEnc;return [m,1,b,f,b+f,m*(b+f),m*b];}
   return fEnc.slice(1);
 }
+async function pageHistoryGroups(d,shops){
+  const unique=[...new Map(shops.map(s=>[Number(s[0]),s])).values()];
+  const result=new Map();
+  if(!unique.length)return result;
+  if(d.compactMeta){
+    const ids=[...new Set(unique.map(s=>Number(s[17]||0)).filter(id=>id>0))];
+    const chunks=new Map(ids.filter(id=>d.histChunkCache.has(id)).map(id=>[id,d.histChunkCache.get(id)]));
+    const missing=ids.filter(id=>!chunks.has(id));
+    if(missing.length){
+      const rows=await d.db.query("SELECT id,payload FROM history_chunks WHERE id IN ("+missing.join(",")+")");
+      for(const row of rows){
+        const id=Number(row.id),chunk=unpack(row.payload);
+        chunks.set(id,chunk);d.histChunkCache.set(id,chunk);
+      }
+      while(d.histChunkCache.size>16)d.histChunkCache.delete(d.histChunkCache.keys().next().value);
+    }
+    for(const s of unique)result.set(Number(s[0]),chunks.get(Number(s[17]||0))?.[Number(s[18]||0)]||[]);
+  }else{
+    const keys=unique.map(s=>queryStoreKey(d.ids.get(Number(s[0]))));
+    const rows=await d.db.query("SELECT lower(hex(store)) AS shop_key,payload FROM price_history WHERE store IN ("+keys.join(",")+")");
+    const byKey=new Map(rows.map(r=>[String(r.shop_key),unpack(r.payload)]));
+    for(const s of unique){
+      const id=Number(s[0]),sid=d.ids.get(id);
+      result.set(id,byKey.get(sid.replace(/-/g,"").toLowerCase())||[]);
+    }
+  }
+  return result;
+}
+function historyVariants(d,groups,ordinal){
+  const variants=groups.find(g=>Number(g[0])===ordinal)?.[1]||[];
+  return d.compactMeta?variants.map(([fEnc,mask])=>[expandHistoryVariant(fEnc),mask]):variants;
+}
 export async function packedHistory(storeUuid,productUuid){
   const d=await load(),s=d.byUuid.get(String(storeUuid));
   if(!s)return [];
   const {products}=await readShop(s);
   const ordinal=products.findIndex(p=>String(p.product_uuid)===String(productUuid));
   if(ordinal<0)return [];
-  let variants=[];
-  if(d.compactMeta){
-    const hcId=Number(s[17]||0),hcPos=Number(s[18]||0);
-    if(hcId<=0)return [];
-    if(!d.histChunkCache.has(hcId)){
-      const rows=await d.db.query("SELECT payload FROM history_chunks WHERE id="+hcId);
-      if(rows.length!==1)throw Error("Missing compact store price history chunk");
-      d.histChunkCache.set(hcId,unpack(rows[0].payload));
-      while(d.histChunkCache.size>16)d.histChunkCache.delete(d.histChunkCache.keys().next().value);
-    }
-    const rawVars=d.histChunkCache.get(hcId)?.[hcPos]?.find(g=>Number(g[0])===ordinal)?.[1]||[];
-    variants=rawVars.map(([fEnc,mask])=>[expandHistoryVariant(fEnc),mask]);
-  }else{
-    const sql="SELECT payload FROM price_history WHERE store="+queryStoreKey(String(storeUuid));
-    const rows=await d.db.query(sql);
-    if(rows.length!==1)throw Error("Missing immutable store price evidence");
-    variants=unpack(rows[0].payload).find(group=>Number(group[0])===ordinal)?.[1]||[];
+  const history=await pageHistoryGroups(d,[s]);
+  return historyEvents(d,historyVariants(d,history.get(Number(s[0]))||[],ordinal));
+}
+export function discountStartAt(events,currentPrice,latestAt){
+  const target=Number(currentPrice), latest=String(latestAt||"");
+  if(!(target>0)||!latest)return null;
+  const prices=new Map();
+  for(const event of events||[]){
+    const at=String(event.event_time||"");
+    if(!at||at>latest)continue;
+    const state=JSON.parse(event.new_state||"{}");
+    if(state.price_evidence_status!=="VERIFIED_MENU"||state.menu_quote_valid!==true)continue;
+    const price=Number(state.effective_price);
+    if(price>0&&Number.isFinite(price))prices.set(at,price);
   }
+  const same=(a,b)=>Math.abs(a-b)<0.005;
+  if(prices.has(latest)&&!same(prices.get(latest),target))return null;
+  prices.set(latest,target);
+  const ordered=[...prices].sort((a,b)=>a[0].localeCompare(b[0]));
+  let i=ordered.length-1;
+  while(i>0&&same(ordered[i-1][1],target))i--;
+  // No preceding higher price means the beginning of this price drop is unproven.
+  return i>0&&ordered[i-1][1]>target?ordered[i][0]:null;
+}
+function historyEvents(d,variants){
   const events=[];
   for(const [fields,mask] of variants){
     const [menu,kind,buy,free,received,,payable]=fields;

@@ -55,7 +55,10 @@ assert.equal(run('isAnyPromotion',verified(60,30,'買1送1',50)),true);
 assert.equal(run('isAnyPromotion',raw(60,'BOGO')),false);
 assert.equal(context.UBER_DATA_CONTRACT.unitPrice(100,'買1送1',2),null,
   'legacy text-based price calculator must be disabled');
-assert.equal(context.UBER_DATA_CONTRACT.unitMoney(44.5),'$44.50');
+for(const [n,expected] of [[44.5,'$44.5'],[17.50,'$17.5'],[15.00,'$15'],[12.25,'$12.25']]){
+  assert.equal(context.UBER_DATA_CONTRACT.unitMoney(n),expected);
+  assert.equal(context.UBER_DATA_CONTRACT.money(n),expected);
+}
 assert.equal(context.UBER_DATA_CONTRACT.compareUnitPrices,undefined);
 const packed = fs.readFileSync('scripts/prototype_pack_db.py','utf8');
 assert.ok(packed.includes('product["price_evidence_status"] == "VERIFIED_MENU"'),
@@ -63,6 +66,16 @@ assert.ok(packed.includes('product["price_evidence_status"] == "VERIFIED_MENU"')
 const reader = fs.readFileSync('web/sqlite-catalog.js','utf8');
 assert.ok(!reader.includes('window.UBER_DATA_CONTRACT.unitPrice('));
 assert.ok(reader.includes('verified_discount_pct'));
+const startDateSource=reader.slice(reader.indexOf('export function discountStartAt('),reader.indexOf('function historyEvents(')).replace(/^export /,'');
+vm.runInContext(startDateSource,context);
+const dates=["20261125063000","20261126063000","20261127063000","20261130063000"];
+const cases=[[[35,35,17.5,17.5],17.5,"20261130063000","20261127063000"],[[35,17.5,35,17.5],17.5,"20261130063000","20261130063000"],[[35,25,17.5,17.5],17.5,"20261130063000","20261127063000"],[[17.5,17.5,17.5,17.5],17.5,"20261130063000",null],[[35,35,35,35],17.5,"20261130063000",null],[[35,35,35],17.5,"20261130063000","20261130063000"]];
+for(const [values,price,latest,expected] of cases){
+  const events=values.map((v,i)=>({event_time:dates[i],new_state:JSON.stringify({price_evidence_status:'VERIFIED_MENU',menu_quote_valid:true,effective_price:v})}));
+  assert.equal(context.discountStartAt(events,price,latest),expected);
+}
+assert.ok(appSource.includes('swissShortDate(item.discount_started_at)'));
+assert.ok(appSource.includes('swissShortDate(p.discount_started_at)'));
 assert.ok(reader.includes('price_evidence_status'));
 assert.ok(!source.includes('calculateEffectivePromo('));
 assert.ok(!appSource.includes('calculateEffectivePromo('));
@@ -70,7 +83,7 @@ assert.ok(!source.includes('window.UBER_DATA_CONTRACT.unitPrice('));
 assert.ok(historySource.includes('client.packedCurrentProduct(storeUuid, productId)'));
 assert.ok(historySource.includes('const prices = history.map(h => Number(h.eff_price))'));
 const money = context.UBER_DATA_CONTRACT.money;
-for (const [n, expected] of [[10.3,'$10'],[75.99,'$76'],[88.87,'$89'],[114.63,'$115'],[1000.5,'$1,001']]) {
+for (const [n, expected] of [[10.3,'$10.3'],[75.99,'$75.99'],[88.87,'$88.87'],[114.63,'$114.63'],[1000.5,'$1,000.5']]) {
   assert.equal(money(n),expected);
 }
 // Price history draws point-to-point slopes; the table already contains the details.
