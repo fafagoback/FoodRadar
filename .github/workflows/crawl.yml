@@ -466,6 +466,7 @@ jobs:
           echo "folder=$(printf 'data/db-worker-%02d' "$INDEX")" >> "$GITHUB_OUTPUT"
           python scripts/db_stage_worker.py worker --index "$INDEX" --source-run-id "$SOURCE_RUN" --batch-id "$BATCH"
           nohup python scripts/db_stage_worker.py heartbeat --index "$INDEX" --done-file "$RUNNER_TEMP/fr-db-finalized" > "$RUNNER_TEMP/fr-db-heartbeat.log" 2>&1 < /dev/null &
+          echo $! > "$RUNNER_TEMP/fr-db-heartbeat.pid"
       - name: 各台結果先完整上傳 GitHub Artifact
         uses: actions/upload-artifact@v4
         with:
@@ -473,6 +474,24 @@ jobs:
           path: ${{ steps.worker.outputs.folder }}
           retention-days: 3
           if-no-files-found: error
+      - name: 確認上傳心跳已停止（禁止與 DB 完成回報搶鎖）
+        shell: bash
+        run: |
+          set -euo pipefail
+          touch "$RUNNER_TEMP/fr-db-finalized"
+          pidfile="$RUNNER_TEMP/fr-db-heartbeat.pid"
+          [[ -s "$pidfile" ]] || { echo "::error::DB heartbeat PID missing"; exit 1; }
+          pid=$(cat "$pidfile")
+          for i in $(seq 1 180); do
+            state=$(ps -o stat= -p "$pid" 2>/dev/null || true)
+            if [[ -z "$state" || "$state" == Z* ]]; then
+              echo "Heartbeat stopped before finalize"
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "::error::DB heartbeat did not finish before finalize"
+          exit 1
       - name: 上傳後逐店確認 DB 任務租約完成
         run: python scripts/db_stage_worker.py finalize --index "$INDEX"
       - name: 停止上傳期間租約心跳
