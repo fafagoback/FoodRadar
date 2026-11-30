@@ -889,6 +889,10 @@ function renderNewStores() {
               <i data-lucide="utensils-crossed" class="w-3.5 h-3.5 text-slate-400 shrink-0"></i>
               <span>${escapeHtml(store.cuisines || '特色餐飲')}</span>
             </div>
+            <div class="flex items-center gap-1.5">
+              <i data-lucide="calendar-days" class="w-3.5 h-3.5 text-slate-400 shrink-0"></i>
+              <span>首次發現日期：<strong class="font-semibold text-slate-700 dark:text-slate-200">${escapeHtml(formatListingDate(store.first_seen))}</strong></span>
+            </div>
           </div>
         </div>
 
@@ -1050,6 +1054,11 @@ function renderNewProducts() {
               <span class="truncate">${escapeHtml(prod.store_name)}</span>
             </div>
             ${distanceBadge(prod)}
+          </div>
+
+          <div class="mt-2 flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400">
+            <i data-lucide="calendar-days" class="w-3.5 h-3.5 shrink-0"></i>
+            <span>上架發現日期：<strong class="font-semibold text-slate-700 dark:text-slate-200">${escapeHtml(formatListingDate(prod.listing_started_at || prod.first_seen))}</strong></span>
           </div>
 
           ${prod.description ? `<p class="text-xs text-slate-500 dark:text-slate-400 line-clamp-2 mt-2">${escapeHtml(prod.description)}</p>` : ''}
@@ -2351,6 +2360,21 @@ function debounce(func, delay = 100) {
     clearTimeout(timer);
     timer = setTimeout(() => func.apply(this, args), delay);
   };
+}
+
+// Dates represent observed listings, not a merchant's independently verified opening date.
+function formatListingDate(value) {
+  const raw = String(value || '').trim();
+  if (!raw) return '日期未記錄';
+  if (/^\d{14}$/.test(raw)) return raw.slice(0,4)+'/'+raw.slice(4,6)+'/'+raw.slice(6,8);
+  // Date-only and timezone-free source timestamps already represent a local calendar date.
+  if (/^\d{4}-\d{2}-\d{2}(?:$|[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?$)/.test(raw)) return raw.slice(0,10).replace(/-/g,'/');
+  const date = new Date(raw);
+  if (!Number.isFinite(date.getTime())) return '日期未記錄';
+  const parts = Object.fromEntries(new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'Asia/Taipei', year: 'numeric', month: '2-digit', day: '2-digit'
+  }).formatToParts(date).map(p => [p.type, p.value]));
+  return parts.year+'/'+parts.month+'/'+parts.day;
 }
 
 function formatBatchDate(batchStr) {
