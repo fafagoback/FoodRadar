@@ -203,6 +203,53 @@ class BatchCrawlTests(unittest.TestCase):
             self.assertEqual(summary["completed"],2)
             self.assertCountEqual(q.reported,["a","b"])
 
+    def test_transient_sb_403_keeps_completed_stores_and_recovers(self):
+        import json
+        import tempfile
+        from batch_crawl import capture_worker
+        state = initial_state("r", "epoch", "sha", ["a", "b"])
+        class Queue:
+            def __init__(self):
+                self.claimed = False
+                self.failed = False
+                self.accepted = []
+            def read(self):
+                return state
+            def exchange(self, owner, worker, slots, stores, sections):
+                if not self.claimed:
+                    self.claimed = True
+                    return [
+                        ("store", "a", None, {"token": "a" * 32, "worker": 0}),
+                        ("store", "b", None, {"token": "b" * 32, "worker": 0}),
+                    ], True
+                if stores and not self.failed:
+                    self.failed = True
+                    raise RuntimeError("SB pool exchange: HTTP 403 after 5 fresh OIDC attempts")
+                self.accepted.extend(stores)
+                return [], True
+        q = Queue()
+        def capture(item, raw, session_factory=None):
+            return {"store_uuid": item["store_uuid"]}
+        with tempfile.TemporaryDirectory() as tmp, \
+             patch("batch_crawl.shared_identity",
+                   return_value=({"run_id":"r","source_sha":"sha"}, "epoch", ["a","b"])), \
+             patch("batch_crawl.verify_queue"), \
+             patch("batch_crawl.load_shared_discovery",
+                   return_value=({"a":{"store_uuid":"a"},"b":{"store_uuid":"b"}},1,"epoch",None)), \
+             patch("batch_crawl.validate_task"), \
+             patch("batch_crawl.public_ip", return_value="local"), \
+             patch("batch_crawl.TransportPool"), \
+             patch("batch_crawl.global_limiter") as limiter:
+            limiter.snapshot.return_value = {"successes":0,"rate_limit_events":0,
+                "cooldown_remaining_seconds":0,"interval_seconds":0.18}
+            summary = capture_worker({}, 0, Path(tmp)/"discovery.json",
+                                     queue=q, root=Path(tmp), capture=capture)
+            roster = json.loads((Path(tmp)/"data/worker-batch-0/batch.json").read_text())
+        self.assertTrue(q.failed)
+        self.assertCountEqual(q.accepted, ["a", "b"])
+        self.assertEqual(summary["completed"], 2)
+        self.assertEqual(set(roster["records"]), {"a", "b"})
+
     def test_drained_worker_does_not_spam_exchange_while_long_store_finishes(self):
         import threading
         import time
