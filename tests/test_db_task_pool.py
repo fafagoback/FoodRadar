@@ -2,6 +2,7 @@
 import json
 import os
 import sys
+import uuid
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -54,8 +55,10 @@ class PoolTests(unittest.TestCase):
         pool._token_valid_until=float("inf")
         result=pool.claim(4,"one")
         self.assertEqual(result["claimed"]["store_uuid"],"a")
-        self.assertEqual(session.calls[0][1]["json"]["args"],
-                         {"worker":4,"preferred_artifact":"one"})
+        args=session.calls[0][1]["json"]["args"]
+        self.assertEqual(args["worker"],4)
+        self.assertEqual(args["preferred_artifact"],"one")
+        self.assertEqual(str(uuid.UUID(args["request_id"])),args["request_id"])
 
     def test_finalize_requires_real_artifact_reference(self):
         pool=DBTaskPool(FakeSession([]))
@@ -89,7 +92,7 @@ class PoolTests(unittest.TestCase):
         self.assertTrue(all(call[1]["json"]["op"]=="finalize_batch"
                             for call in session.calls))
 
-    def test_stopped_run_resume_only_changes_read_and_finalize_ops(self):
+    def test_stopped_run_resume_reuses_strictly_scoped_operations(self):
         pool=DBTaskPool(FakeSession([]))
         with patch.dict(os.environ, {"FR_DB_RESUME_RUN":"46377612279"}):
             with patch.object(pool._rpc_client,"post",return_value={"completed":1}) as post:
@@ -99,9 +102,11 @@ class PoolTests(unittest.TestCase):
                 self.assertEqual(post.call_args.args[1]["resume_target_run_id"],"46377612279")
                 pool.command("results",after_id=0)
                 self.assertEqual(post.call_args.args[1]["resume_target_run_id"],"46377612279")
-                pool.command("claim",worker=1)
-                self.assertNotIn("resume_target_run_id",post.call_args.args[1])
+                pool.command("claim",worker=1,request_id=str(uuid.uuid4()))
+                self.assertEqual(post.call_args.args[1]["resume_target_run_id"],"46377612279")
                 pool.command("requeue")
+                self.assertEqual(post.call_args.args[1]["resume_target_run_id"],"46377612279")
+                pool.command("seed_from_crawl",source_run_id="46377612279")
                 self.assertNotIn("resume_target_run_id",post.call_args.args[1])
 
     def test_declared_oidc_audience_is_distinct_from_crawler(self):
