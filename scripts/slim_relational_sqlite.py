@@ -15,7 +15,7 @@ import sys
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"src"))
 from compact_payload import PayloadCodec, KEY, MAGIC
 
-def slim(path):
+def slim(path,*,defer_final_validation=False):
     file=Path(path)
     with sqlite3.connect(file) as db:
         db.execute("PRAGMA foreign_keys=ON")
@@ -50,29 +50,35 @@ def slim(path):
             db.execute("DROP INDEX IF EXISTS "+index)
         db.commit()
         db.execute("VACUUM")
-        if db.execute("PRAGMA integrity_check").fetchone()[0]!="ok":
-            raise ValueError("Slim SQLite integrity mismatch")
-        if list(db.execute("PRAGMA foreign_key_check")):
-            raise ValueError("Relational links changed in slimming")
-        counts=json.loads(db.execute("SELECT value FROM relational_meta WHERE key='counts'").fetchone()[0])
-        physical=json.loads(db.execute(
-            "SELECT value FROM relational_meta WHERE key='inventory_materialized'").fetchone()[0])
-        if physical:
-            product_count=db.execute("SELECT COUNT(*) FROM relational_store_products").fetchone()[0]
-            duplicate=db.execute("""SELECT COUNT(*) FROM (
-                SELECT store_id,ordinal,COUNT(*) n FROM relational_store_products
-                GROUP BY store_id,ordinal HAVING n>1)""").fetchone()[0]
-            if duplicate:
-                raise ValueError("Duplicate store ordinal after compaction")
+        if defer_final_validation:
+            # The immediate next publication step performs the authoritative
+            # integrity, foreign-key and compressed-index validation once.
+            counts=json.loads(db.execute("SELECT value FROM relational_meta WHERE key='counts'").fetchone()[0])
+            product_count=counts["links"]
         else:
-            shops=msgpack.unpackb(zstd.ZstdDecompressor().decompress(db.execute(
-                "SELECT payload FROM relational_frontend_index WHERE key='shops'").fetchone()[0]),
-                raw=False)
-            product_count=sum(len(s[11]) for s in shops)
-            if any(len({int(p[0]) for p in s[11]})!=len(s[11]) for s in shops):
-                raise ValueError("Duplicate compressed product ordinal")
-        if product_count!=counts["links"]:
-            raise ValueError("SQL product references changed")
+            if db.execute("PRAGMA integrity_check").fetchone()[0]!="ok":
+                raise ValueError("Slim SQLite integrity mismatch")
+            if list(db.execute("PRAGMA foreign_key_check")):
+                raise ValueError("Relational links changed in slimming")
+            counts=json.loads(db.execute("SELECT value FROM relational_meta WHERE key='counts'").fetchone()[0])
+            physical=json.loads(db.execute(
+                "SELECT value FROM relational_meta WHERE key='inventory_materialized'").fetchone()[0])
+            if physical:
+                product_count=db.execute("SELECT COUNT(*) FROM relational_store_products").fetchone()[0]
+                duplicate=db.execute("""SELECT COUNT(*) FROM (
+                    SELECT store_id,ordinal,COUNT(*) n FROM relational_store_products
+                    GROUP BY store_id,ordinal HAVING n>1)""").fetchone()[0]
+                if duplicate:
+                    raise ValueError("Duplicate store ordinal after compaction")
+            else:
+                shops=msgpack.unpackb(zstd.ZstdDecompressor().decompress(db.execute(
+                    "SELECT payload FROM relational_frontend_index WHERE key='shops'").fetchone()[0]),
+                    raw=False)
+                product_count=sum(len(s[11]) for s in shops)
+                if any(len({int(p[0]) for p in s[11]})!=len(s[11]) for s in shops):
+                    raise ValueError("Duplicate compressed product ordinal")
+            if product_count!=counts["links"]:
+                raise ValueError("SQL product references changed")
         try:
             pages=dict(db.execute("SELECT name,SUM(pgsize) FROM dbstat GROUP BY name"))
         except sqlite3.DatabaseError:
@@ -86,5 +92,6 @@ def slim(path):
 if __name__=="__main__":
     p=argparse.ArgumentParser()
     p.add_argument("--database",required=True)
+    p.add_argument("--defer-final-validation",action="store_true",help="The next publication step must fully validate the final DB")
     a=p.parse_args()
-    slim(a.database)
+    slim(a.database,defer_final_validation=a.defer_final_validation)

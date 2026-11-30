@@ -146,6 +146,7 @@ if __name__=="__main__":
     p.add_argument("--publish",action="store_true")
     p.add_argument("--activate",action="store_true")
     p.add_argument("--expected-batch")
+    p.add_argument("--report")
     args=p.parse_args()
     if args.activate and (args.publish or not args.expected_batch):
         p.error("--activate requires --expected-batch and excludes --publish")
@@ -159,4 +160,6 @@ if __name__=="__main__":
         result=publish(args.file,HfApi(token=os.environ["HF_TOKEN"]),result,activate=args.activate)
     label=("FR_SQLITE_PRODUCTION_POINTER=" if args.activate else
            "FR_SQLITE_PREVIEW_PUBLISHED=" if args.publish else "FR_SQLITE_PREVIEW_DRY_RUN=")
+    if args.report:
+        Path(args.report).write_text(json.dumps(result,ensure_ascii=False,indent=2),encoding="utf-8")
     print(label+json.dumps(result,ensure_ascii=False),flush=True)

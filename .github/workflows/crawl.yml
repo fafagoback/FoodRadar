@@ -502,18 +502,20 @@ jobs:
       - name: 使用本機 State 製作並壓縮最終 SQLite
         run: |
           python scripts/build_relational_overlay_v9.py --checkpoint data/state-checkpoint --output data/relational-release.db --report data/relational-build.json
-          python scripts/slim_relational_sqlite.py --database data/relational-release.db
+          python scripts/slim_relational_sqlite.py --database data/relational-release.db --defer-final-validation
       - name: 驗證最終 SQLite 並發布 HF 正式資料庫
         id: db_release
         run: |
-          python scripts/publish_relational_overlay_v9.py --file data/relational-release.db --activate --expected-batch "$BATCH"
+          python scripts/publish_relational_overlay_v9.py --file data/relational-release.db --activate --expected-batch "$BATCH" --report data/relational-published.json
           echo "batch=$BATCH" >> "$GITHUB_OUTPUT"
       - name: 保存 DB 製作報告（不保存重複 DB）
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: fr-db-build-audit
-          path: data/relational-build.json
+          path: |
+            data/relational-build.json
+            data/relational-published.json
           if-no-files-found: ignore
           retention-days: 5
 

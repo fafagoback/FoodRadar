@@ -96,7 +96,10 @@ class PipelineWiringTests(unittest.TestCase):
         cleanup="\n".join(s.get("run","") for s in self.clean["jobs"]["cleanup"]["steps"])
         for needle in ("db_stage_merge.py","build_relational_overlay_v9.py","publish_relational_overlay_v9.py","test_relational_main_browser.cjs"):
             self.assertNotIn(needle,cleanup)
-        self.assertIn("hf_retention.py cleanup",cleanup)
+        self.assertIn("hf_retention.py cleanup --dry-run",cleanup)
+        self.assertIn("done=cleanup(HfApi",cleanup)
+        self.assertIn("近12小時已有成功的03清理",cleanup)
+        self.assertIn("--defer-final-validation",command)
         self.assertIn("cleanup_sqlite_previews.py",cleanup)
 
     def test_final_gate_rejects_skips(self):

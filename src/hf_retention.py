@@ -287,7 +287,7 @@ def cleanup(api, dry=False, now=None):
         if active_crawl() or active_deploy():
             result["狀態"] = "有執行中的 01/02，保留資料，交由下次 03 清理"
             report(result)
-            return
+            return False
     if targets:
         if STATE + "manifest.json" not in files:
             raise ValueError("No verified durable checkpoint; refusing destructive Raw expiry")
@@ -338,6 +338,7 @@ def cleanup(api, dry=False, now=None):
                    "剩餘 Raw 批次": len({batch_of(p) for p in final_files if batch_of(p)}),
                    "HF 儲存空間": "後台回收非即時，需等待 HF 更新"})
     report(result)
+    return True
 
 
 if __name__ == "__main__":
