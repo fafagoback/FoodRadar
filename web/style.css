@@ -223,8 +223,8 @@ nav[aria-label="Tabs"] .nav-tab svg{display:none}
 .swiss-table-wrap{width:100%;overflow-x:auto}
 .swiss-deals-table{width:100%;border-collapse:collapse;table-layout:fixed;background:transparent;color:var(--swiss-ink)}
 .swiss-deals-table col.col-store{width:17%}
-.swiss-deals-table col.col-product{width:22%}
-.swiss-deals-table col.col-prices{width:31%}
+.swiss-deals-table col.col-product{width:27%}
+.swiss-deals-table col.col-prices{width:26%}
 .swiss-deals-table col.col-discount{width:10%}
 .swiss-deals-table col.col-saving{width:9%}
 .swiss-deals-table col.col-actions{width:11%}
