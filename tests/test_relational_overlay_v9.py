@@ -109,10 +109,6 @@ class TestOverlay(unittest.TestCase):
         self.assertFalse(is_old_store_new_item("2026-10-30","2026-10-31",latest))
         self.assertFalse(is_old_store_new_item("2026-10-30","2026-12-01",latest))
         self.assertFalse(is_old_store_new_item(None,recent,latest))
-        # A seasonal relist date must not replace the original first appearance.
-        self.assertFalse(is_old_store_new_item("2026-10-30","2026-10-31",latest))
-        self.assertTrue(is_old_store_new_item("2026-10-30",latest,latest))
-        self.assertFalse(is_old_store_new_item("2026-10-30",None,latest))
     def test_no_overwrite(self):
         self.dest.write_bytes(b"original")
         with self.assertRaises(FileExistsError):

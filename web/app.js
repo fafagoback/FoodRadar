@@ -573,7 +573,7 @@ function renderNewProductCard(prod) {
     <td class="deal-store">${escapeHtml(prod.store_name)}</td>
     <td class="deal-product">${escapeHtml(prod.product_name)}</td>
     <td class="deal-prices ${info.isPromo?'list-promo-price':''}">${window.UBER_DATA_CONTRACT.unitMoney(info.displayPrice)}${info.totalQty>1?' /件':''}</td>
-    <td>${escapeHtml(formatListingDate(prod.first_seen))}</td>
+    <td>${escapeHtml(formatListingDate(prod.listing_started_at || prod.first_seen))}</td>
     <td>${escapeHtml(formatListingDate(prod.store_first_seen))}</td>
     <td>${promo?'<span class="list-promo-price">'+escapeHtml(promo)+'</span>':''}${prod.description?'<div class="list-secondary">'+escapeHtml(prod.description)+'</div>':(!promo?'—':'')}</td>
     <td class="deal-actions"><a href="${escapeHtml(safeOrderUrl(orderUrl || '#'))}" target="_blank" rel="noopener noreferrer" data-action="order" data-args='${escapeHtml(JSON.stringify([orderUrl,prod.product_name,prod.store_name]))}'>前往點餐</a></td>
