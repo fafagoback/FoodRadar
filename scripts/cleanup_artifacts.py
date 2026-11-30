@@ -103,7 +103,7 @@ def active_deploy():
 
 def active_crawl():
     for status in ("queued", "in_progress", "waiting", "pending", "requested"):
-        data = api(f"/actions/workflows/crawl.yml/runs?branch=main&event=workflow_dispatch&status={status}&per_page=100")
+        data = api(f"/actions/workflows/crawl.yml/runs?branch=main&status={status}&per_page=100")
         if data is None or any(str(x["id"])!=os.environ.get("GITHUB_RUN_ID")
                                for x in data.get("workflow_runs", [])):
             return True
@@ -127,7 +127,7 @@ def plan(artifacts, runs, get_jobs, busy):
     if not busy:
         for r in pages:
             jobs=get_jobs(r["id"])
-            if step_ok(jobs, "線上確認版本與首頁可用") or step_ok(jobs, PUBLISHED):
+            if step_ok(jobs, "線上確認版本與首頁可用") or step_ok(jobs, PUBLISHED) or step_ok(jobs, "正式部署"):
                 published = r
                 break
         if published:

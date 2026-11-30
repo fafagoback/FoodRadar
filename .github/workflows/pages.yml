@@ -1,12 +1,10 @@
 name: FoodRadar 02｜網站部署
 run-name: 'FoodRadar 02｜網站部署｜#${{ github.run_number }}'
 on:
-  workflow_call:
-    inputs:
-      expected_batch:
-        description: '01 已發布的正式 SQLite 批次'
-        type: string
-        required: true
+  workflow_run:
+    workflows: ['FoodRadar 01｜資料爬取與更新']
+    types: [completed]
+    branches: [main]
   workflow_dispatch:
   push:
     branches: [main]
@@ -26,6 +24,7 @@ concurrency:
 jobs:
   release:
     name: 網站編譯與正式部署
+    if: ${{ github.event_name != 'workflow_run' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event != 'pull_request' && github.event.workflow_run.head_repository.full_name == github.repository) }}
     runs-on: ubuntu-latest
     timeout-minutes: 40
     environment:
@@ -34,6 +33,14 @@ jobs:
     steps:
       - name: 取得網站程式
         uses: actions/checkout@v4
+      - name: 取得 01 正式批次
+        if: ${{ github.event_name == 'workflow_run' }}
+        uses: actions/download-artifact@v4
+        with:
+          name: fr-published-batch
+          path: ${{ runner.temp }}/fr-source
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ github.token }}
       - name: Python 3.11（只使用標準函式庫）
         uses: actions/setup-python@v5
         with:
@@ -61,9 +68,13 @@ jobs:
         run: python scripts/configure_sqlite_site.py --pointer DB/current.json
       - name: 讀取正式 DB 指標並設定網站版本
         env:
-          EXPECTED_BATCH: ${{ inputs.expected_batch || '' }}
+          SOURCE_EVENT: ${{ github.event_name }}
         run: |
           set -euo pipefail
+          if [[ "$SOURCE_EVENT" == workflow_run ]]; then
+            export EXPECTED_BATCH=$(cat "$RUNNER_TEMP/fr-source/fr-published-batch.txt")
+            [[ "$EXPECTED_BATCH" =~ ^[0-9]{14}$ ]]
+          fi
           batch=$(python - <<'PY'
           import json,os
           from urllib.request import Request,urlopen

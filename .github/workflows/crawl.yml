@@ -24,7 +24,6 @@ permissions:
   contents: read
   actions: write
   id-token: write
-  pages: write
 concurrency:
   group: foodradar-crawl-pipeline-v3
   cancel-in-progress: false
@@ -542,6 +541,14 @@ jobs:
         run: |
           python scripts/publish_relational_overlay_v9.py --file data/relational-release.db --activate --expected-batch "$BATCH" --report data/relational-published.json
           echo "batch=$BATCH" >> "$GITHUB_OUTPUT"
+      - name: 保存正式批次供獨立 02 讀取
+        run: echo "$BATCH" > data/fr-published-batch.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fr-published-batch
+          path: data/fr-published-batch.txt
+          retention-days: 3
+          if-no-files-found: error
       - name: 保存 DB 製作報告（不保存重複 DB）
         if: always()
         uses: actions/upload-artifact@v4
@@ -553,34 +560,9 @@ jobs:
           if-no-files-found: ignore
           retention-days: 5
 
-  publish:
-    name: 02｜正式網站部署
-    needs: [db_merge]
-    if: ${{ always() && needs.db_merge.result == 'success' }}
-    permissions:
-      contents: read
-      actions: read
-      pages: write
-      id-token: write
-    uses: ./.github/workflows/pages.yml
-    with:
-      expected_batch: ${{ needs.db_merge.outputs.published_batch }}
-
-  cleanup:
-    name: 03｜60天 HF 和 GitHub 清理
-    needs: [publish]
-    if: ${{ always() && needs.publish.result == 'success' }}
-    permissions:
-      contents: read
-      actions: write
-    uses: ./.github/workflows/fr-retention.yml
-    with:
-      required_cleanup: true
-    secrets: inherit
-
   final_gate:
-    name: 最終驗收｜全部完成才標綠，不能跳過 DB 或網站
-    needs: [discover_once,crawl_shard,plan_recovery,recover_shard,ingest,report,db_plan,db_workers,db_merge,publish,cleanup]
+    name: 01｜確認正式 DB 已發布
+    needs: [discover_once,crawl_shard,plan_recovery,recover_shard,ingest,report,db_plan,db_workers,db_merge]
     if: ${{ always() && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.mode != 'verify')) }}
     runs-on: ubuntu-latest
     env:
@@ -591,8 +573,6 @@ jobs:
       DB_PLAN: ${{ needs.db_plan.result }}
       DB_WORKERS: ${{ needs.db_workers.result }}
       DB_MERGE: ${{ needs.db_merge.result }}
-      PUBLISH: ${{ needs.publish.result }}
-      CLEANUP: ${{ needs.cleanup.result }}
       RECOVERY: ${{ needs.recover_shard.result }}
       FR_REPLAY_ONLY: ${{ inputs.mode == 'replay' && '1' || '0' }}
       FR_REBUILD_ONLY: ${{ inputs.mode == 'rebuild_db' && '1' || '0' }}
@@ -602,11 +582,11 @@ jobs:
         run: |
           set -euo pipefail
           if [[ "$FR_REBUILD_ONLY" == 1 ]]; then
-            required=(DB_MERGE PUBLISH CLEANUP)
+            required=(DB_MERGE)
           elif [[ "$FR_REPLAY_ONLY" == 1 ]]; then
-            required=(DB_PLAN DB_WORKERS DB_MERGE PUBLISH CLEANUP)
+            required=(DB_PLAN DB_WORKERS DB_MERGE)
           else
-            required=(DISCOVERY PLAN_RECOVERY INGEST REPORT DB_PLAN DB_WORKERS DB_MERGE PUBLISH CLEANUP)
+            required=(DISCOVERY PLAN_RECOVERY INGEST REPORT DB_PLAN DB_WORKERS DB_MERGE)
           fi
           for name in "${required[@]}"; do
             if [[ "${!name}" != success ]]; then
@@ -619,9 +599,9 @@ jobs:
             exit 1
           fi
           if [[ "$FR_REBUILD_ONLY" == 1 ]]; then
-            echo '## FR 01 既有 State → 最終 SQLite → 網站 → 清理（零 UE 請求）' >> "$GITHUB_STEP_SUMMARY"
+            echo '## FR 01 既有 State → 最終 SQLite（零 UE 請求）' >> "$GITHUB_STEP_SUMMARY"
           elif [[ "$FR_REPLAY_ONLY" == 1 ]]; then
-            echo '## FR 01 HF Raw 接續完成：舊爬蟲來源 → 15 台 DB → 第17台 → SQLite → 網站 → 清理（未重爬 UE）' >> "$GITHUB_STEP_SUMMARY"
+            echo '## FR 01 HF Raw 接續完成：舊爬蟲來源 → 15 台 DB → 第17台 → SQLite（未重爬 UE）' >> "$GITHUB_STEP_SUMMARY"
           else
-            echo '## FR 01 完整成功：15 台爬蟲 → 第16台 HF Raw → 15 台 DB → 第17台 → SQLite → 網站 → 清理' >> "$GITHUB_STEP_SUMMARY"
+            echo '## FR 01 成功：15 台爬蟲 → 第16台 HF Raw → 15 台 DB → 第17台 → SQLite' >> "$GITHUB_STEP_SUMMARY"
           fi

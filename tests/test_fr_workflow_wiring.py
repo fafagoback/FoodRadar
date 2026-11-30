@@ -1,4 +1,4 @@
-"""Three-entry FR Action contract: one crawl run owns all jobs and all gates."""
+"""Three-entry FR Action contract: three independent runs."""
 import unittest
 from pathlib import Path
 import yaml
@@ -74,17 +74,16 @@ class PipelineWiringTests(unittest.TestCase):
         self.assertIn("FR_DB_SAME_RUN",code)
         self.assertIn("validate_receipt",code)
         self.assertIn('same_run',code)
-    def test_publisher_and_cleanup_are_reusable_not_separate_runs(self):
+    def test_independent_workflow_runs(self):
         jobs=self.crawl["jobs"]
-        self.assertEqual(jobs["publish"]["uses"],"./.github/workflows/pages.yml")
-        self.assertEqual(jobs["cleanup"]["uses"],"./.github/workflows/fr-retention.yml")
-        self.assertIn("workflow_call",self.pages["on"])
-        self.assertIn("workflow_call",self.clean["on"])
+        self.assertNotIn("publish",jobs)
+        self.assertNotIn("cleanup",jobs)
+        self.assertNotIn("workflow_call",self.pages["on"])
+        self.assertNotIn("workflow_call",self.clean["on"])
+        self.assertEqual(self.pages["on"]["workflow_run"]["workflows"],[self.crawl["name"]])
+        self.assertEqual(self.clean["on"]["workflow_run"]["workflows"],[self.pages["name"]])
         self.assertIn("workflow_dispatch",self.pages["on"])
         self.assertEqual(self.clean["on"]["schedule"][0]["cron"],"0 19 * * *")
-        for name in ("crawl.yml","pages.yml","fr-retention.yml"):
-            text=(ROOT/".github/workflows"/name).read_text(encoding="utf-8")
-            self.assertNotIn("gh workflow run ",text)
     def test_workflows_have_exclusive_responsibilities(self):
         jobs=self.crawl["jobs"]
         command="\n".join(s.get("run","") for s in jobs["db_merge"]["steps"])
@@ -95,9 +94,6 @@ class PipelineWiringTests(unittest.TestCase):
         self.assertNotIn("slim_relational_sqlite.py",command)
         self.assertNotIn("--verify-only",command)
         self.assertIn('--activate --expected-batch "$BATCH"',command)
-        self.assertEqual(jobs["publish"]["with"]["expected_batch"],
-                         "${{ needs.db_merge.outputs.published_batch }}")
-        self.assertNotIn("secrets",jobs["publish"])
         page="\n".join(s.get("run","") for s in self.pages["jobs"]["release"]["steps"])
         for needle in ("hf_retention.py","db_stage_merge.py","build_compact_web_db.py","build_relational_overlay_v9.py",
                        "slim_relational_sqlite.py","publish_relational_overlay_v9.py","activate_relational_sqlite.py","DB/preview.json"):
@@ -112,17 +108,16 @@ class PipelineWiringTests(unittest.TestCase):
         self.assertIn("hf_retention.py cleanup --dry-run",cleanup)
         self.assertIn("done=cleanup(HfApi",cleanup)
         self.assertIn("近12小時已有成功的03清理",cleanup)
-        self.assertEqual(jobs["cleanup"]["with"]["required_cleanup"],"true")
         self.assertIn("--defer-final-validation",command)
         self.assertIn("cleanup_sqlite_previews.py",cleanup)
 
     def test_final_gate_rejects_skips(self):
         gate=self.crawl["jobs"]["final_gate"]
         self.assertIn("always()",gate["if"])
-        for need in ("ingest","db_plan","db_workers","db_merge","publish","cleanup"):
+        for need in ("ingest","db_plan","db_workers","db_merge"):
             self.assertIn(need,gate["needs"])
         command="\n".join(s.get("run","") for s in gate["steps"])
-        for need in ("INGEST","DB_PLAN","DB_WORKERS","DB_MERGE","PUBLISH","CLEANUP"):
+        for need in ("INGEST","DB_PLAN","DB_WORKERS","DB_MERGE"):
             self.assertIn(need,command)
         self.assertIn('!= success',command.replace('" != success', '!= success'))
     def test_pages_deploys_without_business_or_browser_validation(self):
