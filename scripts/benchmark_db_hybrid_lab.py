@@ -11,6 +11,7 @@ import os
 import random
 import sqlite3
 import statistics
+import struct
 import tempfile
 import time
 from pathlib import Path
@@ -74,25 +75,36 @@ def dictionary_pack(source,level,layout):
 def rewrite_records(db,table,chunk_size,level):
     data=[(sid,D.decompress(blob)) for sid,blob in db.execute(f"SELECT store,payload FROM {table} ORDER BY store")]
     expected={sid:sha(raw) for sid,raw in data}
+    # Group similarly sized shops; raw offsets avoid unpacking every other shop.
+    data.sort(key=lambda pair:(len(pair[1]),pair[0]))
+    baseline=[]
+    rng=random.Random(20261130)
+    for sid in rng.sample(list(expected),min(200,len(expected))):
+        start=time.perf_counter()
+        raw=D.decompress(db.execute(f'SELECT payload FROM {table} WHERE store=?',(sid,)).fetchone()[0])
+        assert sha(raw)==expected[sid]
+        baseline.append((time.perf_counter()-start)*1000)
     db.execute(f"DROP TABLE {table}")
     db.execute(f"CREATE TABLE {table}_chunks(id INTEGER PRIMARY KEY,payload BLOB NOT NULL)")
-    db.execute(f"CREATE TABLE {table}_refs(store BLOB PRIMARY KEY,chunk_id INTEGER NOT NULL,ordinal INTEGER NOT NULL) WITHOUT ROWID")
+    db.execute(f"CREATE TABLE {table}_refs(store BLOB PRIMARY KEY,chunk_id INTEGER NOT NULL,ordinal INTEGER NOT NULL, length INTEGER NOT NULL) WITHOUT ROWID")
     compressor=zstd.ZstdCompressor(level=level,write_content_size=True)
     for i in range(0,len(data),chunk_size):
         subset=data[i:i+chunk_size]
         # Decode all per-store payloads into one shared compression window.
-        blob=compressor.compress(PACK([UNPACK(v) for _,v in subset]))
+        blob=compressor.compress(b''.join(v for _,v in subset))
         cid=db.execute(f"INSERT INTO {table}_chunks(payload) VALUES(?)",(blob,)).lastrowid
-        db.executemany(f"INSERT INTO {table}_refs(store,chunk_id,ordinal) VALUES(?,?,?)",
-                       ((sid,cid,j) for j,(sid,_) in enumerate(subset)))
+        offset=0
+        for sid,raw in subset:
+            db.execute(f'INSERT INTO {table}_refs VALUES(?,?,?,?)',(sid,cid,offset,len(raw)))
+            offset+=len(raw)
     # Full semantic roundtrip by every original store (including all history).
     decoded_cache={}
     reconstructed={}
-    for sid,cid,ordinal in db.execute(f"SELECT store,chunk_id,ordinal FROM {table}_refs"):
+    for sid,cid,ordinal,length in db.execute(f"SELECT store,chunk_id,ordinal,length FROM {table}_refs"):
         if cid not in decoded_cache:
             blob=db.execute(f"SELECT payload FROM {table}_chunks WHERE id=?",(cid,)).fetchone()[0]
-            decoded_cache[cid]=UNPACK(D.decompress(blob))
-        recovered=PACK(decoded_cache[cid][ordinal])
+            decoded_cache[cid]=D.decompress(blob)
+        recovered=decoded_cache[cid][ordinal:ordinal+length]
         assert sha(recovered)==expected[sid],f"Data drift {table} {sid.hex()}"
         reconstructed[sid]=(cid,ordinal)
     assert len(reconstructed)==len(data)
@@ -101,12 +113,13 @@ def rewrite_records(db,table,chunk_size,level):
     timings=[]
     for sid in rng.sample(list(expected),min(200,len(expected))):
         begin=time.perf_counter()
-        row=db.execute(f"SELECT chunk_id,ordinal FROM {table}_refs WHERE store=?",(sid,)).fetchone()
+        row=db.execute(f"SELECT chunk_id,ordinal,length FROM {table}_refs WHERE store=?",(sid,)).fetchone()
         blob=db.execute(f"SELECT payload FROM {table}_chunks WHERE id=?",(row[0],)).fetchone()[0]
-        raw=PACK(UNPACK(D.decompress(blob))[row[1]])
+        raw=D.decompress(blob)[row[1]:row[1]+row[2]]
         assert sha(raw)==expected[sid]
         timings.append((time.perf_counter()-begin)*1000)
     return {"stores":len(data),"chunks":(len(data)+chunk_size-1)//chunk_size,
+            "baseline_p95_ms":round(sorted(baseline)[int(.95*(len(baseline)-1))],3),
             "cold_p95_ms":round(sorted(timings)[int(.95*(len(timings)-1))],3),
             "cold_median_ms":round(statistics.median(timings),3)}
 
@@ -122,8 +135,8 @@ def main():
         (16,32,19,"sorted_front"),(512,64,22,"plain"),
     ]
     if phase<0: phase=0
-    shops_chunk,hist_chunk,level,layout=presets[phase%len(presets)]
-    report={"batch":meta["batch"],"phase":phase,"baseline_bytes":meta["size"],
+    shops_chunk,hist_chunk,level,layout=(32,32,19,"sorted_front")
+    report={"encoding":"raw-offset-size-grouped","source_sha256":meta["sha256"],"batch":meta["batch"],"phase":phase,"baseline_bytes":meta["size"],
             "target_bytes":10_000_000,"shops_chunk":shops_chunk,
             "history_chunk":hist_chunk,"zstd_level":level,"dictionary_layout":layout}
     with tempfile.TemporaryDirectory() as td:
