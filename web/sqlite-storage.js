@@ -26,7 +26,9 @@ export async function sqlite(){
       throw Error("HF byte-range read/CORS unavailable");
     const {createDbWorker}=await moduleReady;
     const worker=await createDbWorker([{from:"inline",config:{
-      serverMode:"full",url,requestChunkSize:meta.page_size
+      // Amortise Hugging Face round-trip latency across 16 SQLite pages.
+      // Database remains the single canonical HF SQLite, not a Pages copy.
+      serverMode:"full",url,requestChunkSize:meta.page_size*16
     }}],new URL("./vendor/sqlite.worker.js",import.meta.url).href,
        new URL("./vendor/sql-wasm.wasm",import.meta.url).href);
     const [batch,counts]=await Promise.all([
