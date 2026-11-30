@@ -6,6 +6,7 @@ The Supabase Edge Function selects FR/FRT by the repository's signed identity.
 from __future__ import annotations
 
 import json
+import os
 import random
 import time
 
@@ -47,6 +48,13 @@ class DBTaskPool:
         return self._rpc_client.get_token()
 
     def command(self, operation, **args):
+        # Reconcile artifact-backed outputs of one stopped historical FRT run.
+        # Claim, requeue and seed never accept a historical run override.
+        old_run = os.environ.get("FR_DB_RESUME_RUN", "")
+        if old_run and operation in ("finalize_batch", "status", "results"):
+            if not old_run.isdecimal():
+                raise ValueError("Resume source run must be numeric")
+            args["resume_target_run_id"] = old_run
         return self._rpc_client.post(
             operation,
             args,
