@@ -67,12 +67,12 @@ function expandCompactIndex(raw){
     if(n>0){
       const names=colDecode(pPack[1],n),cats=colDecode(pPack[2],n),pids=colDecode(pPack[3],n),
         flags=colDecode(pPack[4],n),dpct=colDecode(pPack[5],n),dsav=colDecode(pPack[6],n),
-        listed=colDecode(pPack[7],n),pt=colDecode(pPack[8],n),
+        indexedDates=colDecode(pPack[7],n),pt=colDecode(pPack[8],n),
         vprice=colDecode(pPack[9],n),vpct=colDecode(pPack[10],n);
       for(let i=0;i<n;i++){
         const f=flags[i],vp=numDec(vprice[i]);
         items[i]=[i,names[i],cats[i],pids[i],f&15,numDec(dpct[i])||0,numDec(dsav[i])||0,
-          tok(ts,listed[i])||"",(f>>4)&1,(f>>5)&1,(f>>6)&1,tok(ptype,pt[i])||"",
+          tok(ts,indexedDates[i])||"",(f>>4)&1,(f>>5)&1,(f>>6)&1,tok(ptype,pt[i])||"",
           vp!==null&&vp>0?vp*100:null,numDec(vpct[i])||0];
       }
     }
@@ -129,6 +129,10 @@ async function load(){
     const cutoff=latestTime-7*86400000;
     const observations=d.__batch_keys||[];
     const meta=Object.fromEntries(d.__metadata||[]);
+    const indexContext={db,d,shops,ids,compactMeta,chunkCache:new Map(),cache:new Map(),detailDictionaries:null};
+    // Previously published compact DBs indexed listing_started_at, not first_seen.
+    // Read the actual first_seen column from the same DB before any new-item count.
+    if(!isCompactV2 || rawIndex.first_seen_index!==true) await hydrateProductFirstSeen(indexContext,cutoff);
     const count={products:0,current:0,ref:0,promos:0,newProducts:0,deals:0,stores:0,maxSavings:0};
     for(const s of shops){
       if(!s[8])continue;
@@ -156,14 +160,14 @@ async function load(){
       seven_day_verified_dates:[...new Set(times.map(x=>x.slice(0,10)))].sort(),
       seven_day_history_incomplete:false,active_platform_promotions:count.promos
     };
-    const next={db,d,shops,ids,byId,byUuid,prices,latest,baseline,cutoff,
-      observations,latestTime,meta:publicMeta,compactMeta,
-      chunkCache:new Map(),histChunkCache:new Map(),
+    const next={...indexContext,byId,byUuid,prices,latest,baseline,cutoff,
+      observations,latestTime,meta:publicMeta,
+      histChunkCache:new Map(),
       summary:{
         stores:shops.filter(s=>newStore(s,cutoff,latest)).length,
         newProducts:count.newProducts,promotions:count.promos,
         maxSavings:count.maxSavings,deals:count.deals},
-      cache:new Map(),detailDictionaries:null};
+      };
     const totalLinks=shops.reduce((n,s)=>n+(s[14]??s[11].length),0);
     if(db.meta.counts?.links!==totalLinks)
       throw Error("Incomplete compact relational inventory");
@@ -184,8 +188,51 @@ function oldStore(s,cutoff){
 // Derive eligibility from the source dates, not the persisted NEW bit.
 function oldStoreNewProduct(s,p,cutoff,latestTime){
   if(!oldStore(s,cutoff)||!(p[4]&1))return false;
-  const listed=observedTime(p[7]);
-  return Number.isFinite(listed)&&listed>cutoff&&listed<=latestTime;
+  const firstSeen=observedTime(p[7]);
+  return Number.isFinite(firstSeen)&&firstSeen>cutoff&&firstSeen<=latestTime;
+}
+// Compatibility for previously published DBs: use canonical first_seen, never relist dates.
+async function hydrateProductFirstSeen(d,cutoff){
+  const oldShops=d.shops.filter(s=>oldStore(s,cutoff)&&s[11].some(p=>p[4]&1));
+  if(d.compactMeta){
+    const byChunk=new Map();
+    for(const s of oldShops){
+      const id=Number(s[15]);
+      if(!id)throw Error("Missing first_seen source chunk");
+      if(!byChunk.has(id))byChunk.set(id,[]);
+      byChunk.get(id).push(s);
+    }
+    const ids=[...byChunk.keys()];
+    const firstColumn=2+DETAIL_COLS.indexOf("first");
+    const ts=d.compactMeta.ts;
+    for(let offset=0;offset<ids.length;offset+=4){
+      const batch=ids.slice(offset,offset+4);
+      const rows=await d.db.query("SELECT id,payload FROM shop_chunks WHERE id IN ("+batch.join(",")+")");
+      const chunks=new Map(rows.map(row=>[Number(row.id),unpack(row.payload)]));
+      for(const id of batch){
+        const chunk=chunks.get(id);
+        if(!chunk)throw Error("Missing first_seen source chunk "+id);
+        for(const s of byChunk.get(id)){
+          const record=chunk[Number(s[16])];
+          if(!record)throw Error("Missing first_seen source shop "+s[0]);
+          const first=colDecode(record[1][firstColumn],s[11].length);
+          for(let i=0;i<s[11].length;i++){
+            const token=first[i];
+            s[11][i][7]=token==null||token<0?"":(ts[token]||"");
+          }
+        }
+      }
+    }
+    return;
+  }
+  for(let offset=0;offset<oldShops.length;offset+=50){
+    const batch=oldShops.slice(offset,offset+50);
+    await warmShops(d,batch.map(s=>[s]));
+    for(const s of batch){
+      const {products}=await d.cache.get(Number(s[0]));
+      for(const p of s[11])p[7]=products[Number(p[0])]?.first_seen||"";
+    }
+  }
 }
 function newStore(s,cutoff,latest){
   const start=observedTime(s[9]);

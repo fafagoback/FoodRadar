@@ -76,8 +76,8 @@ def observed_time(value):
     except (ValueError,TypeError):
         return None
 
-def is_old_store_new_item(store_first,listed,latest):
-    first,start,end=map(observed_time,(store_first,listed,latest))
+def is_old_store_new_item(store_first,product_first,latest):
+    first,start,end=map(observed_time,(store_first,product_first,latest))
     if not all((first,start,end)):
         return False
     cutoff=end-timedelta(days=7)
@@ -191,8 +191,8 @@ def project_overlay_inventory(collection, *, include_sql_links=False):
             platform = bool(native and float(item.get("verified_discount_pct") or 0) > 0
                             and (re.fullmatch(r"買[0-9]+送[0-9]+", str(ptype or ""))
                                  or ptype == "直接折價"))
-            listed = str(item.get("listing_started_at") or item.get("first_seen") or "")
-            new_item = is_old_store_new_item(store.get("first_seen"), listed, latest)
+            product_first = str(item.get("first_seen") or "")
+            new_item = is_old_store_new_item(store.get("first_seen"), product_first, latest)
             searchable = (store.get("status") == "active"
                           and item.get("status") == "active" and effective > 0
                           and int(store.get("is_open") or 0) == 1
@@ -203,7 +203,7 @@ def project_overlay_inventory(collection, *, include_sql_links=False):
                 ordinal, key[0], key[1], price_id,
                 flags, percent if drop else 0,
                 float(item.get("seven_day_discount_amount") or 0) if drop else 0,
-                listed,
+                product_first,
                 int(new_item), int(platform and price_current),
                 int((platform or drop) and price_current), str(ptype or ""),
             ])

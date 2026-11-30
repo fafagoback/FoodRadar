@@ -492,9 +492,11 @@ def _build_frontend_index_shops(
     shop_chunk_coords: dict[int, tuple[int, int]],
     hist_chunk_coords: dict[int, tuple[int, int]],
 ) -> tuple[list, int]:
+    from relational_overlay_v9 import is_old_store_new_item
     index_shops = []
     searchable_total = 0
     tok = pools.tok_or_neg1
+    latest = max(str(row[1]) for row in src.dicts["__crawl_batches"] if row[1])
 
     for s in src.f_shops:
         store_id = int(s[0])
@@ -514,7 +516,7 @@ def _build_frontend_index_shops(
         ]
         if sprods:
             names_col, cats_col, pids_col, flags_col = [], [], [], []
-            dpct_col, dsav_col, listed_col, ptype_col = [], [], [], []
+            dpct_col, dsav_col, first_seen_col, ptype_col = [], [], [], []
             vprice_col, vpct_col = [], []
             for p in sprods:
                 old_ord = int(p[0])
@@ -522,15 +524,17 @@ def _build_frontend_index_shops(
                 names_col.append(tok(src.get_p(r, "product_name"), pools.name_map))
                 cats_col.append(tok(src.get_p(r, "category"), pools.cat_map))
                 pids_col.append(pools.pid_remap[int(p[3])])
+                product_first = src.get_p(r, "first_seen")
+                new_item = is_old_store_new_item(s[9], product_first, latest)
                 flags_col.append(
                     (int(p[4]) & 15)
-                    | ((1 if p[8] else 0) << 4)
+                    | (int(new_item) << 4)
                     | ((1 if p[9] else 0) << 5)
                     | ((1 if p[10] else 0) << 6)
                 )
                 dpct_col.append(num_enc(p[5]))
                 dsav_col.append(num_enc(p[6]))
-                listed_col.append(tok(p[7], pools.ts_map))
+                first_seen_col.append(tok(product_first, pools.ts_map))
                 ptype_col.append(tok(p[11], pools.ptype_map))
 
                 ev = src.get_p(r, "price_evidence_status")
@@ -544,7 +548,7 @@ def _build_frontend_index_shops(
                 len(sprods),
                 col_encode(names_col), col_encode(cats_col), col_encode(pids_col),
                 col_encode(flags_col), col_encode(dpct_col), col_encode(dsav_col),
-                col_encode(listed_col), col_encode(ptype_col),
+                col_encode(first_seen_col), col_encode(ptype_col),
                 col_encode(vprice_col), col_encode(vpct_col),
             ]
         else:
@@ -653,6 +657,7 @@ def _compact_from_source(
 
     index_payload = enc.compress(_pack({
         "v": 2,
+        "first_seen_index": True,
         "ts": pools.sorted_ts,
         "ptype": pools.sorted_ptype,
         "ev": pools.sorted_ev,
