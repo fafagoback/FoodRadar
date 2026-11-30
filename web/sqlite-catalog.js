@@ -131,26 +131,49 @@ async function detailDictionaries(d){
     .catch(e=>{d.detailDictionaries=null;throw e;});
   return d.detailDictionaries;
 }
+// A result page may contain 50 shops. Fetch those immutable rows in one SQL
+// statement instead of serialising 50 separate cross-origin SQLite queries.
+const SHOP_CACHE_LIMIT=110;
+function decodeShop(d,s,payload){
+  const sid=d.ids.get(Number(s[0]));
+  const [storeValues,rawRows]=unpack(payload);
+  const sc=d.d.__store_columns,pc=d.d.__product_columns;
+  const store=Object.fromEntries(sc.map((k,i)=>[k,decodedValue(k,storeValues[i],d.d)]));
+  store.store_uuid=sid;
+  const products=rawRows.map(row=>{
+    const values=productRow(row,pc,d.d);
+    return Object.fromEntries(pc.map((k,i)=>[k,decodedValue(k,values[i],d.d)]));
+  });
+  if(products.length!==s[11].length)throw Error("Per-shop SKU count changed");
+  return {store,products,sid};
+}
+async function warmShops(d,pairs){
+  const unique=new Map(pairs.map(([s])=>[Number(s[0]),s]));
+  const missing=[...unique.values()].filter(s=>!d.cache.has(Number(s[0])));
+  if(!missing.length)return;
+  await detailDictionaries(d);
+  const keys=missing.map(s=>queryStoreKey(d.ids.get(Number(s[0]))));
+  const records=await d.db.query("SELECT store,payload FROM shop_state WHERE store IN ("+keys.join(",")+")");
+  const results=new Map(records.map(r=>[uuid(r.store),r.payload]));
+  if(results.size!==missing.length)throw Error("Missing canonical batch store data");
+  for(const s of missing){
+    const id=Number(s[0]),payload=results.get(d.ids.get(id));
+    if(!payload)throw Error("Missing canonical store "+id);
+    d.cache.set(id,Promise.resolve(decodeShop(d,s,payload)));
+  }
+  while(d.cache.size>SHOP_CACHE_LIMIT)d.cache.delete(d.cache.keys().next().value);
+}
 async function readShop(s){
   const d=await load(),id=Number(s[0]);
   if(d.cache.has(id))return d.cache.get(id);
   const pending=(async()=>{
-    const sid=d.ids.get(id),key=queryStoreKey(sid);
+    const key=queryStoreKey(d.ids.get(id));
     const [,records]=await Promise.all([detailDictionaries(d),d.db.query("SELECT payload FROM shop_state WHERE store="+key)]);
     if(records.length!==1)throw Error("Missing canonical store");
-    const [storeValues,rawRows]=unpack(records[0].payload);
-    const sc=d.d.__store_columns,pc=d.d.__product_columns;
-    const store=Object.fromEntries(sc.map((k,i)=>[k,decodedValue(k,storeValues[i],d.d)]));
-    store.store_uuid=sid;
-    const products=rawRows.map(row=>{
-      const values=productRow(row,pc,d.d);
-      return Object.fromEntries(pc.map((k,i)=>[k,decodedValue(k,values[i],d.d)]));
-    });
-    if(products.length!==s[11].length)throw Error("Per-shop SKU count changed");
-    return {store,products,sid};
+    return decodeShop(d,s,records[0].payload);
   })();
   d.cache.set(id,pending);
-  while(d.cache.size>32)d.cache.delete(d.cache.keys().next().value);
+  while(d.cache.size>SHOP_CACHE_LIMIT)d.cache.delete(d.cache.keys().next().value);
   try{return await pending;}catch(e){d.cache.delete(id);throw e;}
 }
 function productCard(s,p,product,store,d,location){
@@ -262,7 +285,9 @@ export async function searchProductsPage(opts={}){
   for(const s of d.shops)for(const p of s[11])if(matchProduct(d,s,p,opts))found.push([s,p]);
   found.sort((a,b)=>compareProducts(d,a,b,opts.sort,opts.kind));
   if(typeof opts.onCount==="function"&&(!opts.shouldCount||opts.shouldCount()))opts.onCount(found.length);
-  const rows=await Promise.all(found.slice((page-1)*size,page*size).map(async([s,p])=>{
+  const pagePairs=found.slice((page-1)*size,page*size);
+  await warmShops(d,pagePairs);
+  const rows=await Promise.all(pagePairs.map(async([s,p])=>{
     const {products,store}=await readShop(s);
     const product=products[Number(p[0])];
     if(!product)throw Error("Missing canonical product ordinal");
