@@ -122,6 +122,9 @@ def capture_worker(config, index, discovery_file, queue=None, root=ROOT,
         # Keep active HTTP work running while a single coordinator returns
         # completed leases and immediately claims exactly the free slots.
         pending_exchange=None
+        pending_ack_stores, pending_ack_sections = {}, {}
+        queue_failures = 0
+        queue_failure_started = None
         last_exchange=0.0
         next_probe=0.0
         empty_delay=0.6
@@ -131,18 +134,56 @@ def capture_worker(config, index, discovery_file, queue=None, root=ROOT,
                 now=time.monotonic()
                 snap=global_limiter.snapshot()
                 if pending_exchange is not None and pending_exchange.done():
-                    jobs,drained,elapsed=pending_exchange.result()
-                    claim_seconds+=elapsed
-                    pending_exchange=None
-                    reserved.extend(jobs)
-                    if any(kind!="store" or key is not None for kind,sid,key,lease in jobs):
-                        raise ValueError("Store-only worker received invalid work")
-                    if jobs:
-                        empty_delay=0.6
-                        next_probe=now
+                    try:
+                        jobs,drained,elapsed=pending_exchange.result()
+                    except RuntimeError as error:
+                        message = str(error)
+                        if not (message.startswith("SB pool exchange")
+                                and any(reason in message for reason in
+                                        ("HTTP 401", "HTTP 403", "exhausted retries"))):
+                            raise
+                        # Do not lose unacknowledged completions on an
+                        # intermittent SB authentication/transport failure.
+                        pending_exchange=None
+                        queue_failures+=1
+                        if queue_failure_started is None:
+                            queue_failure_started=now
+                        delay=min(30, 2 ** min(queue_failures, 5))
+                        next_probe=now+delay
+                        print("FOODRADAR_SB_EXCHANGE_RETRY=" + json.dumps({
+                            "worker":index, "attempt":queue_failures,
+                            "retry_seconds":delay, "error":message,
+                            "unacknowledged_stores":len(uncommitted),
+                        }),flush=True)
+                        if now-queue_failure_started >= 180:
+                            raise RuntimeError(
+                                "SB exchange unavailable for 180 seconds; "
+                                "local completed tasks preserved for recovery"
+                            ) from error
                     else:
-                        next_probe=now+empty_delay
-                        empty_delay=min(2.5,empty_delay*1.4)
+                        claim_seconds+=elapsed
+                        pending_exchange=None
+                        for sid,token in pending_ack_stores.items():
+                            if uncommitted.get(sid)==token:
+                                del uncommitted[sid]
+                        for sid,keys in pending_ack_sections.items():
+                            for key,token in keys.items():
+                                if uncommitted_sections.get(sid,{}).get(key)==token:
+                                    del uncommitted_sections[sid][key]
+                            if not uncommitted_sections.get(sid):
+                                uncommitted_sections.pop(sid,None)
+                        pending_ack_stores, pending_ack_sections = {}, {}
+                        queue_failures=0
+                        queue_failure_started=None
+                        reserved.extend(jobs)
+                        if any(kind!="store" or key is not None for kind,sid,key,lease in jobs):
+                            raise ValueError("Store-only worker received invalid work")
+                        if jobs:
+                            empty_delay=0.6
+                            next_probe=now
+                        else:
+                            next_probe=now+empty_delay
+                            empty_delay=min(2.5,empty_delay*1.4)
                 if snap["cooldown_remaining_seconds"]<=0:
                     while reserved and len(active) < worker_threads:
                         kind,sid,key,lease=reserved.popleft()
@@ -164,14 +205,13 @@ def capture_worker(config, index, discovery_file, queue=None, root=ROOT,
                 # No artificial delay when a task just finished. Backoff is
                 # only for an empty pool; once drained, stop polling empty slots
                 # while long stores finish and rely on the 30s heartbeat instead.
-                if pending_exchange is None and (
+                if pending_exchange is None and now>=next_probe and (
                         (done_count and (free or done_count>=3 or now-last_exchange>=1))
                         or (not drained and free and now>=next_probe)
                         or now-last_exchange>=30):
                     stores=dict(uncommitted)
                     sections={sid:dict(keys) for sid,keys in uncommitted_sections.items()}
-                    uncommitted.clear()
-                    uncommitted_sections.clear()
+                    pending_ack_stores, pending_ack_sections = stores, sections
                     last_exchange=now
                     def do_exchange(slots=free,stores=stores,sections=sections):
                         begin=time.monotonic()
@@ -207,11 +247,14 @@ def capture_worker(config, index, discovery_file, queue=None, root=ROOT,
                         uncommitted[sid]=token
     finally:
         transport.close()
-    manifest = {"run_id": state["run_id"], "source_sha": state["source_sha"],
-                "epoch": state["epoch"], "owner": owner, "worker": index,
-                "wave": wave, "name": batch_name(state, index, wave), "records": finished,
-                 "sections": section_finished}
-    (base / "batch.json").write_text(json.dumps(manifest, sort_keys=True), encoding="utf8")
+        # Save the completed-work roster even if queue access remains broken.
+        manifest = {"run_id": state["run_id"], "source_sha": state["source_sha"],
+                    "epoch": state["epoch"], "owner": owner, "worker": index,
+                    "wave": wave, "name": batch_name(state, index, wave),
+                    "records": finished, "sections": section_finished}
+        (base / "batch.json").write_text(
+            json.dumps(manifest, sort_keys=True), encoding="utf8"
+        )
     counts = dict(sorted(raw_http_counts.items()))
     recorded = sum(v for k, v in counts.items() if k != "retry_response")
     summary = {"run_id": state["run_id"], "source_sha": state["source_sha"],
