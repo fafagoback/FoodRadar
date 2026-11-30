@@ -428,6 +428,11 @@ function renderDiscounts() {
     onPageChange: 'changeDiscountsPage',
     renderCard: renderDiscountCard
   });
+  const grid = document.getElementById('discounts-grid');
+  if (grid && items.length && grid.querySelector('.swiss-deal')) {
+    grid.insertAdjacentHTML('afterbegin',
+      '<div class="swiss-deal-header" aria-hidden="true"><span>商品 / 店家</span><span>價格變化</span><span>降幅</span><span>現省</span><span>操作</span></div>');
+  }
 }
 
 // -----------------------------------------------------------------------------
