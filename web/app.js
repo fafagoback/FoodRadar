@@ -337,75 +337,60 @@ function renderPagedSection({
   lucide.createIcons();
 }
 
+
+function swissShortDate(raw) {
+  if (!raw) return '';
+  const date = new Date(raw);
+  if (!Number.isFinite(date.getTime())) return '';
+  return (date.getUTCMonth() + 1) + '/' + date.getUTCDate();
+}
+function swissReferenceDate(item) {
+  const direct = item.seven_day_reference_at || item.seven_day_reference_date ||
+    item.reference_price_date || item.reference_price_at || item.baseline_date;
+  if (direct) return swissShortDate(direct);
+  // recent_prices is already part of the compact store record; no additional request.
+  try {
+    const value = typeof item.recent_prices === 'string' ? JSON.parse(item.recent_prices) : item.recent_prices;
+    if (!Array.isArray(value)) return '';
+    const target = Number(item.original_price);
+    const possible = value.map(row => {
+      if (Array.isArray(row)) return {date: row[0], price: Number(row[1])};
+      if (row && typeof row === 'object') return {
+        date: row.date || row.day || row.observed_at || row.timestamp || row.at,
+        price: Number(row.effective_price ?? row.price ?? row.unit_price)
+      };
+      return null;
+    }).filter(row => row && row.date && Number.isFinite(row.price) && Math.abs(row.price - target) < 0.01);
+    const match = possible.find(row => swissShortDate(row.date));
+    return match ? swissShortDate(match.date) : '';
+  } catch (_) {
+    return '';
+  }
+}
 function renderDiscountCard(item) {
   const orderUrl = item.order_action_url || '#';
-  const hasPromo = item.promo_type && item.promo_type !== '無';
-  const ratingBadge = item.rating_value
-    ? `<span class="shrink-0 inline-flex items-center gap-1.5 rounded-full bg-amber-50 dark:bg-amber-950/50 px-2.5 py-1.5 text-xs font-bold text-amber-700 dark:text-amber-300 whitespace-nowrap" title="店家評分">
-        <i data-lucide="star" class="w-3.5 h-3.5 fill-amber-400 text-amber-400"></i>
-        ${escapeHtml(String(item.rating_value))} (${escapeHtml(String(item.review_count || 0))})
-      </span>` : '';
-
+  const oldDate = swissReferenceDate(item);
+  const currentDate = swissShortDate(item.crawled_time);
+  const discount = Number(item.discount_pct).toLocaleString('zh-TW', {maximumFractionDigits:1});
+  const money = window.UBER_DATA_CONTRACT.unitMoney;
   return `
-    <article class="radar-card group flex h-full flex-col justify-between rounded-3xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-5 sm:p-6 shadow-sm overflow-hidden">
-      <div>
-        <div class="flex items-start justify-between gap-3">
-          <div class="flex min-w-0 flex-1 items-start gap-3">
-            <span class="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300">
-              <i data-lucide="store" class="h-5 w-5"></i>
-            </span>
-            <div class="min-w-0 flex-1">
-              <h3 class="text-lg sm:text-xl font-extrabold leading-snug tracking-tight text-slate-900 dark:text-white break-words [overflow-wrap:anywhere]" title="${escapeHtml(item.store_name)}">
-                ${escapeHtml(item.store_name)}
-              </h3>
-            </div>
-          </div>
-          ${ratingBadge}
-        </div>
-
-        <h4 class="mt-4 text-xl font-bold leading-snug text-slate-900 dark:text-slate-50 line-clamp-2 group-hover:text-emerald-700 dark:group-hover:text-emerald-300 transition-colors" title="${escapeHtml(item.product_name)}">
-          ${escapeHtml(item.product_name)}
-        </h4>
-        ${item.description ? `<p class="mt-2 text-xs leading-relaxed text-slate-500 dark:text-slate-400 line-clamp-2">${escapeHtml(item.description)}</p>` : ''}
+    <article class="radar-card swiss-deal">
+      <div class="swiss-deal-head">
+        <h3 title="${escapeHtml(item.product_name)}">${escapeHtml(item.product_name)}</h3>
+        <p>${escapeHtml(item.store_name)}</p>
       </div>
-
-      <div class="mt-5 space-y-3 border-t border-slate-100 dark:border-slate-800 pt-4">
-        <div class="rounded-2xl bg-rose-50 dark:bg-rose-950/30 px-4 py-4" title="以近 7 天最高實質單價比較">
-          <div class="mb-2 text-sm font-bold text-slate-700 dark:text-slate-200">實質單價</div>
-          <div class="flex flex-wrap items-baseline gap-x-2.5 gap-y-2">
-            <span class="text-base font-semibold text-slate-400 dark:text-slate-500 line-through whitespace-nowrap">${window.UBER_DATA_CONTRACT.unitMoney(item.original_price)}</span>
-            <span class="text-base font-semibold text-slate-400 dark:text-slate-500">→</span>
-            <strong class="text-3xl sm:text-4xl font-black tracking-tight text-red-600 dark:text-red-400 whitespace-nowrap">${window.UBER_DATA_CONTRACT.unitMoney(item.current_price)}</strong>
-            <span class="inline-flex shrink-0 items-center rounded-full bg-red-600 px-3 py-1.5 text-sm font-black text-white whitespace-nowrap">↓${Number(item.discount_pct).toLocaleString('zh-TW', { maximumFractionDigits: 1 })}%</span>
-          </div>
-        </div>
-
-        <div class="flex flex-wrap items-center gap-2">
-          <span class="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 dark:bg-emerald-950/50 px-3 py-1.5 text-sm font-bold text-emerald-700 dark:text-emerald-300">
-            <i data-lucide="tag" class="h-3.5 w-3.5"></i>
-            每件省 ${window.UBER_DATA_CONTRACT.unitMoney(item.savings_amount)}
-          </span>
-          ${hasPromo ? `
-            <span class="inline-flex items-center gap-1.5 rounded-full border border-purple-100 dark:border-purple-800 bg-purple-50 dark:bg-purple-950/50 px-3 py-1.5 text-sm font-bold text-purple-700 dark:text-purple-300">
-              <i data-lucide="gift" class="h-3.5 w-3.5"></i>
-              ${escapeHtml(item.promo_type)}
-            </span>
-          ` : ''}
-        </div>
-
-        <div class="grid grid-cols-2 gap-2.5 pt-2">
-          <button type="button" data-action="history" data-args="${escapeHtml(JSON.stringify([item.store_uuid || item.store_id || '', item.product_uuid || item.product_id, item.product_name, item.store_name, orderUrl]))}" class="flex min-w-0 items-center justify-center gap-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 px-3 py-3 text-sm font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors">
-            <i data-lucide="line-chart" class="h-4 w-4 shrink-0"></i>
-            價格走勢
-          </button>
-          <a href="${escapeHtml(safeOrderUrl(orderUrl))}" target="_blank" rel="noopener noreferrer" data-action="order" data-args="${escapeHtml(JSON.stringify([orderUrl, item.product_name, item.store_name]))}" class="flex min-w-0 items-center justify-center gap-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 px-3 py-3 text-sm font-bold text-white shadow-md shadow-emerald-600/15 transition-all active:scale-95">
-            前往下單
-            <i data-lucide="external-link" class="h-4 w-4 shrink-0"></i>
-          </a>
-        </div>
+      <div class="swiss-deal-price" title="七日比較價 → 本批實質單價">
+        <span class="swiss-old-price">${money(item.original_price)}${oldDate ? ` <small>(${oldDate})</small>` : ''}</span>
+        <span class="swiss-arrow">→</span>
+        <strong>${money(item.current_price)}</strong>${currentDate ? ` <small>(${currentDate})</small>` : ''}
       </div>
-    </article>
-  `;
+      <div class="swiss-deal-discount">−${discount}%</div>
+      <div class="swiss-deal-save">省 ${money(item.savings_amount)}</div>
+      <div class="swiss-deal-actions">
+        <button type="button" data-action="history" data-args="${escapeHtml(JSON.stringify([item.store_uuid || item.store_id || '', item.product_uuid || item.product_id, item.product_name, item.store_name, orderUrl]))}" title="查看價格歷史">價格歷史 ↗</button>
+        <a href="${escapeHtml(safeOrderUrl(orderUrl))}" target="_blank" rel="noopener noreferrer" data-action="order" data-args="${escapeHtml(JSON.stringify([orderUrl, item.product_name, item.store_name]))}">前往下單</a>
+      </div>
+    </article>`;
 }
 
 function renderDiscounts() {
@@ -692,7 +677,7 @@ function renderPromotionCard(p) {
         <div class="flex items-center justify-between gap-2 mb-2">
           <span class="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-bold text-white badge-promo">
             <i data-lucide="gift" class="w-3 h-3"></i>
-            ${escapeHtml(isPlatformPromotion(p) ? (p.promo_type && p.promo_type !== '無' ? p.promo_type : '多件優惠') : `FoodRadar 實質降價 ${Number(p.discount_pct).toFixed(1)}%`)}
+            ${escapeHtml(isPlatformPromotion(p) ? (p.promo_type && p.promo_type !== '無' ? p.promo_type : '多件優惠') : `省錢怪獸實質降價 ${Number(p.discount_pct).toFixed(1)}%`)}
           </span>
           ${isVerifiedPriceDeal(p) && isPlatformPromotion(p) ? `<span class="text-[11px] font-bold text-rose-600">另有實質降價 ${Number(p.discount_pct).toFixed(1)}%</span>` : ''}
         </div>
