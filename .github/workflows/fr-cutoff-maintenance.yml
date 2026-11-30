@@ -6,118 +6,25 @@ on:
 permissions:
   contents: read
   actions: write
-concurrency:
-  group: foodradar-crawl-pipeline-v3
-  cancel-in-progress: false
 jobs:
-  rollback:
+  cancel_rollback:
     runs-on: ubuntu-latest
-    timeout-minutes: 350
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
-      - run: pip install -r requirements.txt
-      - name: Rebuild retained Raw and remove all post-cutoff data
+      - name: Cancel withdrawn HF rollback
         env:
-          HF_TOKEN: ${{ secrets.HF_TOKEN }}
           GH_TOKEN: ${{ github.token }}
-          HF_XET_CHUNK_CACHE_SIZE_BYTES: '0'
         run: |
           set -euo pipefail
-          python - <<'PY'
-          import os, sys, json, re, subprocess
-          from pathlib import Path
-          sys.path[:0]=["src","scripts"]
-          from huggingface_hub import HfApi, hf_hub_download, CommitOperationAdd, CommitOperationDelete
-          from pipeline import restore_history
-          from state_checkpoint import save_direct
-          from hf_retention import check_prefix, all_records, verify_remote_checkpoint, checkpoint_parts
-          from build_compact_web_db import build_web_db
-          from publish_relational_overlay_v9 import validate, verify_public_range
-          repo="hub-google/FoodRadar"
-          cutoff="20261130080000"
-          api=HfApi(token=os.environ["HF_TOKEN"])
-          cfg=json.loads(Path("config.json").read_text())
-          assert cfg["hf_repo_id"]==repo and os.environ["GITHUB_REPOSITORY"]=="fafagoback/FoodRadar"
-          def idle():
-              data=json.loads(subprocess.check_output(["gh","api","repos/fafagoback/FoodRadar/actions/runs?branch=main&per_page=100"]))
-              active=[r["id"] for r in data["workflow_runs"] if r["status"]!="completed"]
-              if active: raise RuntimeError(f"Production workflows active: {active}")
-          idle()
-          rev=api.repo_info(repo,repo_type="dataset",revision="main").sha
-          real_list=HfApi.list_repo_files
-          files=set(real_list(api,repo,repo_type="dataset",revision=rev))
-          refs=api.list_repo_refs(repo,repo_type="dataset")
-          if len(refs.branches)!=1 or refs.tags or getattr(refs,"converts",[]) or getattr(refs,"pull_requests",[]):
-              raise RuntimeError("Unexpected extra HF refs")
-          if "State/retired-raw-index.json" in files:
-              raise RuntimeError("Retired Raw exists: cannot safely rebuild from retained Raw alone")
-          def late(p):
-              m=re.match(r"Raw/(\d{14})/",p)
-              return bool(m and m[1]>=cutoff)
-          doomed={p for p in files if late(p)}
-          assert doomed and all(p.startswith("Raw/20261130") for p in doomed)
-          print("DELETE_RAW",sorted(doomed),flush=True)
-          # Read only pre-cutoff immutable manifests for the local rebuild.
-          def filtered(self,repo_id,*args,**kwargs):
-              if repo_id==repo:
-                  kwargs["revision"]=rev
-                  return [p for p in real_list(self,repo_id,*args,**kwargs) if not late(p)]
-              return real_list(self,repo_id,*args,**kwargs)
-          HfApi.list_repo_files=filtered
-          try:
-              state=restore_history(cfg,rebuild_all=True)
-              batch=state.meta["latest_batch"]
-              assert batch<cutoff
-              save_direct(state,Path("data")/batch/"raw-manifest-index.json")
-              state.close()
-          finally:
-              HfApi.list_repo_files=real_list
-          cache=Path("data/state-checkpoint")
-          meta=json.loads((cache/"manifest.json").read_bytes())
-          build_web_db(cache,"data/restored-before-cutoff.db",defer_final_validation=True)
-          pointer=validate("data/restored-before-cutoff.db")
-          assert pointer["batch"]==batch
-          def read(p):
-              return Path(hf_hub_download(repo,p,repo_type="dataset",revision=rev,token=api.token)).read_bytes()
-          manifests=[(p,read(p)) for p in sorted(files-doomed) if re.fullmatch(r"Raw/\d{14}/manifest.json",p)]
-          import hashlib
-          records=[(p,json.loads(b),hashlib.sha256(b).hexdigest()) for p,b in manifests]
-          check_prefix(meta,records)
-          adds={"State/current/manifest.json":str(cache/"manifest.json"),
-                **{"State/current/"+p:str(cache/p) for p in checkpoint_parts(meta)},
-                pointer["path"]:"data/restored-before-cutoff.db",
-                "DB/current.json":json.dumps(pointer,sort_keys=True).encode(),
-                "DB/preview.json":json.dumps(pointer,sort_keys=True).encode()}
-          for name,predicate in [("Raw/latest.json",lambda m:m.get("complete") is True),
-                                 ("Raw/latest-partial.json",lambda m:m.get("complete") is not True and m.get("partial_replayable") is True)]:
-              matching=[b for p,b in manifests if predicate(json.loads(b))]
-              if matching: adds[name]=matching[-1]
-              elif name in files: doomed.add(name)
-          doomed.update(p for p in files if (p.startswith("DB/") or p.startswith("State/current/")) and p not in adds)
-          idle()
-          if api.repo_info(repo,repo_type="dataset",revision="main").sha!=rev:
-              raise RuntimeError("HF changed during rebuild; refusing to overwrite")
-          operations=[CommitOperationDelete(path_in_repo=p) for p in sorted(doomed)]
-          operations.extend(CommitOperationAdd(path_in_repo=p,path_or_fileobj=b) for p,b in adds.items())
-          api.create_commit(repo,repo_type="dataset",revision="main",parent_commit=rev,operations=operations,commit_message="Remove Nov 30 after 08:00 Taipei captures and restore verified earlier history")
-          newrev=api.repo_info(repo,repo_type="dataset",revision="main").sha
-          actual=set(real_list(api,repo,repo_type="dataset",revision=newrev))
-          assert actual==(files-doomed)|set(adds) and not any(late(p) for p in actual)
-          verified=all_records(actual,newrev)
-          check_prefix(meta,verified)
-          verify_remote_checkpoint(api,meta,actual,newrev)
-          verify_public_range(pointer)
-          assert api.repo_info(repo,repo_type="dataset",revision="main").sha==newrev
-          api.super_squash_history(repo,branch="main",repo_type="dataset",commit_message="Remove post-cutoff data versions; keep verified older Raw and rebuilt database")
-          final=set(real_list(api,repo,repo_type="dataset",revision="main"))
-          assert final==actual and len(api.list_repo_commits(repo,repo_type="dataset"))==1
-          print("FR_ROLLBACK_VERIFIED",json.dumps({"deleted":sorted(doomed),"restored_batch":batch,"remaining_raw":len(manifests),"db":pointer["path"]}),flush=True)
-          PY
-      - name: Dispatch official crawl only after rollback verification
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh workflow run crawl.yml --repo fafagoback/FoodRadar --ref main -f mode=crawl
+          repo="$GITHUB_REPOSITORY"
+          old=46377479191
+          status=$(gh api "repos/$repo/actions/runs/$old" --jq .status)
+          if [[ "$status" != completed ]]; then
+            gh api -X POST "repos/$repo/actions/runs/$old/force-cancel" || gh api -X POST "repos/$repo/actions/runs/$old/cancel"
+          fi
+          for i in {1..60}; do
+            status=$(gh api "repos/$repo/actions/runs/$old" --jq .status)
+            [[ "$status" == completed ]] && break
+            sleep 2
+          done
+          [[ "$status" == completed ]]
+          gh api "repos/$repo/actions/runs/$old" --jq '{status,conclusion}'
