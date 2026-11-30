@@ -53,7 +53,6 @@ let APP_STATE = {
     discountMinPct: 30,
     discountMinSavings: 0,
     discountSort: 'discount_desc',
-    discountCategory: '全部',
     discountSearch: '',
 
     storeSearch: '',
@@ -193,7 +192,6 @@ async function loadDashboardData() {
     const discountRequest = fetchDiscounts(1);
     APP_STATE.discountsTotal = await client.discountCount({
       keyword: APP_STATE.filters.discountSearch.trim(),
-      category: APP_STATE.filters.discountCategory,
       minDiscount: APP_STATE.filters.discountMinPct,
       minSavings: APP_STATE.filters.discountMinSavings,
       location: APP_STATE.locationFilter
@@ -276,14 +274,13 @@ function updateStatsUI(stats) {
 async function fetchDiscounts(page = 1) {
   const requestId = ++discountsSearchSequence;
   APP_STATE.discountsPage = page;
-  const { discountMinPct, discountMinSavings, discountSort, discountCategory, discountSearch } = APP_STATE.filters;
+  const { discountMinPct, discountMinSavings, discountSort, discountSearch } = APP_STATE.filters;
   try {
     const client = await getCatalogClient();
     const response = await client.searchProductsPage({
       kind: 'discounts',
       page,
       keyword: discountSearch.trim(),
-      category: discountCategory,
       minDiscount: discountMinPct,
       minSavings: discountMinSavings,
       sort: discountSort,
@@ -1074,20 +1071,6 @@ function initEventListeners() {
     APP_STATE.filters.discountSearch = e.target.value;
     fetchDiscounts(1);
   }, 100));
-
-  document.querySelectorAll('.cat-tag').forEach(tag => {
-    tag.addEventListener('click', () => {
-      document.querySelectorAll('.cat-tag').forEach(t => {
-        t.classList.remove('active', 'bg-red-100', 'text-red-700', 'dark:bg-red-950/80', 'dark:text-red-300', 'font-medium');
-        t.classList.add('bg-slate-100', 'text-slate-600', 'dark:bg-slate-800', 'dark:text-slate-400');
-      });
-      tag.classList.add('active', 'bg-red-100', 'text-red-700', 'dark:bg-red-950/80', 'dark:text-red-300', 'font-medium');
-      tag.classList.remove('bg-slate-100', 'text-slate-600', 'dark:bg-slate-800', 'dark:text-slate-400');
-
-      APP_STATE.filters.discountCategory = tag.getAttribute('data-cat');
-      fetchDiscounts(1);
-    });
-  });
 
   // Tab 2 filters
   document.getElementById('store-search-input')?.addEventListener('input', debounce(e => {

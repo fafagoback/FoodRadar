@@ -215,7 +215,7 @@
 
       <!-- 篩選與控制面板 -->
       <div class="bg-white dark:bg-slate-900 p-4 sm:p-5 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm space-y-4">
-        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 discount-filter-row">
 
           <!-- 關鍵字搜尋 -->
           <div class="relative">
@@ -257,18 +257,8 @@
             </select>
             <button id="discount-sort-direction" type="button" aria-label="切換排序方向" data-direction="desc" class="shrink-0 whitespace-nowrap px-2.5 py-2 text-sm font-semibold rounded-xl bg-emerald-50 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">↓ 倒序</button>
           </div>
-
+          <button type="button" id="discount-copy-button" class="discount-copy-button" aria-label="複製目前顯示的優惠表格">複製表格</button>
         </div>
-
-        <!-- 快速分類標籤 -->
-        <div class="swiss-category-sort-row"><div class="swiss-category-chips flex items-center gap-2 overflow-x-auto pb-1 text-xs scrollbar-none" id="discount-category-tags">
-          <button class="cat-tag active px-3 py-1 rounded-lg bg-red-100 dark:bg-red-950/80 text-red-700 dark:text-red-300 font-medium whitespace-nowrap" data-cat="全部">全部</button>
-          <button class="cat-tag px-3 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white whitespace-nowrap" data-cat="主食">便當主食</button>
-          <button class="cat-tag px-3 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white whitespace-nowrap" data-cat="麵">麵食水餃</button>
-          <button class="cat-tag px-3 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white whitespace-nowrap" data-cat="飲料">飲料茶飲</button>
-          <button class="cat-tag px-3 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white whitespace-nowrap" data-cat="點心">炸物點心</button>
-          <button class="cat-tag px-3 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white whitespace-nowrap" data-cat="甜點">甜品冰品</button>
-        </div><div id="discount-sort-slot" class="swiss-sort-slot"></div></div>
       </div>
 
 
@@ -669,6 +659,8 @@
     const map={"discount":"discounts-grid","store":"new-stores-grid","product":"new-products-grid","promo":"promos-grid","global":"global-products-grid"};
     document.querySelectorAll('[data-sort-control]').forEach(function(control){
       const key=control.getAttribute('data-sort-control');
+      // Discount sorting stays in its existing filter row.
+      if(key==='discount') return;
       const tab=control.closest('.tab-content');
       const results=document.getElementById(map[key]);
       if(!tab||!results||!results.parentNode) return;
@@ -681,23 +673,11 @@
       label.className='swiss-sort-label';
       bar.appendChild(label);
       bar.appendChild(control);
-      if(key==='discount'){
-        const copy=document.createElement('button');
-        copy.type='button';
-        copy.className='swiss-copy-table';
-        copy.textContent='複製表格';
-        copy.addEventListener('click',()=>copyDiscountTable());
-        bar.appendChild(copy);
-      }
-      if (key === 'discount') {
-        const categorySortSlot = document.getElementById('discount-sort-slot');
-        if (categorySortSlot) categorySortSlot.appendChild(bar);
-      } else {
-        results.parentNode.insertBefore(bar, results);
-      }
+      results.parentNode.insertBefore(bar, results);
     });
   }
   arrangeSortControls();
+  document.getElementById('discount-copy-button')?.addEventListener('click',()=>copyDiscountTable());
 })();
 </script>
 </body>
