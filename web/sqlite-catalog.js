@@ -426,7 +426,7 @@ function productCard(s,p,product,store,d,location){
     rating_value:store.rating,review_count:Number(store.review_count||0),
     locality:store.locality,street_address:store.address,city:store.city,
     latitude,longitude,
-    crawled_time:product.last_seen||d.latest,first_seen:product.first_seen,
+    crawled_time:product.last_seen||d.latest,recent_prices:product.recent_prices,first_seen:product.first_seen,
     listing_started_at:product.listing_started_at||product.first_seen,
     store_first_seen:store.first_seen||s[9],
     original_price:drop?reference:effective,
