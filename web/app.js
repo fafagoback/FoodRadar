@@ -1049,19 +1049,21 @@ function renderNewProducts() {
             ${escapeHtml(prod.product_name)}
           </h4>
 
-          <div class="mt-1 flex items-center justify-between gap-1 text-xs text-slate-500 dark:text-slate-400">
-            <div class="flex items-center gap-1 truncate">
+          <div class="mt-2 space-y-1.5 text-xs font-normal leading-5 text-slate-500 dark:text-slate-400">
+            <div class="flex items-center gap-1.5">
               <i data-lucide="store" class="w-3.5 h-3.5 shrink-0"></i>
               <span class="truncate">${escapeHtml(prod.store_name)}</span>
+              ${distanceBadge(prod)}
             </div>
-            ${distanceBadge(prod)}
+            <div class="flex items-center gap-1.5">
+              <i data-lucide="calendar-days" class="w-3.5 h-3.5 shrink-0"></i>
+              <span>商品上架日期：${escapeHtml(formatListingDate(prod.listing_started_at || prod.first_seen))}</span>
+            </div>
+            <div class="flex items-center gap-1.5">
+              <i data-lucide="calendar-days" class="w-3.5 h-3.5 shrink-0"></i>
+              <span>店家首次發現日期：${escapeHtml(formatListingDate(prod.store_first_seen))}</span>
+            </div>
           </div>
-
-          <div class="mt-2 flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400">
-            <i data-lucide="calendar-days" class="w-3.5 h-3.5 shrink-0"></i>
-            <span>上架發現日期：<strong class="font-semibold text-slate-700 dark:text-slate-200">${escapeHtml(formatListingDate(prod.listing_started_at || prod.first_seen))}</strong></span>
-          </div>
-          <div class="mt-1 text-xs text-slate-500 dark:text-slate-400">店家首次發現日期：<strong>${escapeHtml(formatListingDate(prod.store_first_seen))}</strong></div>
 
           ${prod.description ? `<p class="text-xs text-slate-500 dark:text-slate-400 line-clamp-2 mt-2">${escapeHtml(prod.description)}</p>` : ''}
         </div>
