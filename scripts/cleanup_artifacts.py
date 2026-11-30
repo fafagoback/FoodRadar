@@ -12,7 +12,7 @@ from urllib.request import Request, urlopen
 CRAWL = ".github/workflows/crawl.yml"
 PAGES = ".github/workflows/pages.yml"
 RAW = re.compile(r"(?:foodradar-shared-feed(?:-[0-9a-f]{16})?|foodradar-raw-shard-(?:[0-9a-f]{16}-)?\d+|fr-task-[0-9a-f]{16}-[0-9a-f-]{36}-[0-9a-f]{32}|fr-worker-[0-9a-f]{16}-\d+(?:-w\d{2})?|fr-(?:plan|section|page|small)-[0-9a-f]{16}-[0-9a-f-]+)")
-CRAWL_REPORTS = {"foodradar-data-validation", "foodradar-run-metrics"}
+CRAWL_REPORTS = {"foodradar-data-validation", "foodradar-run-metrics", "fr-db-build-audit"}
 PAGE_REPORTS = {"fr-single-db-audit"}
 RAW_SAVED = "交叉核對店家覆蓋率與原始 HTTP SHA-256，統一上傳 HF Raw"
 PUBLISHED = "線上再驗收原完整網站與歷史紀錄"
@@ -126,7 +126,8 @@ def plan(artifacts, runs, get_jobs, busy):
     cutoff = None
     if not busy:
         for r in pages:
-            if step_ok(get_jobs(r["id"]), PUBLISHED):
+            jobs=get_jobs(r["id"])
+            if step_ok(jobs, "線上確認版本與首頁可用") or step_ok(jobs, PUBLISHED):
                 published = r
                 break
         if published:

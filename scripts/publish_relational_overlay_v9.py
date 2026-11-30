@@ -1,9 +1,4 @@
-"""Publish a verified FR SQLite overlay to HF *preview* only.
-
-No UE calls. Does not touch Raw, State/current or the live DB/current.json.
-Versioned files are immutable; preview pointer is switched only after upload
-and remote byte size verification. Production activation is a separate gate.
-"""
+"""Publish verified immutable SQLite; only 01 activates production. No UE or Pages operations."""
 from __future__ import annotations
 import argparse,hashlib,json,os,sqlite3,tempfile
 import msgpack,zstandard as zstd
@@ -77,7 +72,33 @@ def validate(path):
             "size":p.stat().st_size,"sha256":sha,
             "counts":counts}
 
-def publish(path,api,meta):
+def verify_public_range(meta):
+    import requests,time
+    url="https://huggingface.co/datasets/"+REPO+"/resolve/main/"+meta["path"]
+    for attempt in range(5):
+        try:
+            with requests.get(url,headers={"Range":"bytes=0-1023","Origin":"https://fafagoback.github.io"},
+                              stream=True,timeout=(10,30)) as r:
+                if r.status_code!=206 or r.headers.get("Content-Range")!="bytes 0-1023/"+str(meta["size"]):
+                    raise ValueError("Public SQLite Range mismatch")
+                if r.headers.get("Access-Control-Allow-Origin") not in ("*","https://fafagoback.github.io"):
+                    raise ValueError("Public SQLite CORS mismatch")
+                exposed={v.strip().lower() for v in r.headers.get("Access-Control-Expose-Headers","").split(",")}
+                if not ({"content-range","*"} & exposed):
+                    raise ValueError("Content-Range is not exposed to browsers")
+                block=r.raw.read(1024)
+                if len(block)!=1024 or not block.startswith(b"SQLite format 3\x00"):
+                    raise ValueError("SQLite public header mismatch")
+                if int.from_bytes(block[16:18],"big")!=meta["page_size"]:
+                    raise ValueError("SQLite public page size mismatch")
+                print("FR_PUBLIC_SQLITE_RANGE_OK="+meta["batch"],flush=True)
+                return
+        except (requests.RequestException,ValueError) as error:
+            if attempt==4:raise
+            print("Waiting for public DB:",str(error),flush=True)
+            time.sleep(2**attempt)
+
+def publish(path,api,meta,*,activate=False):
     from huggingface_hub import CommitOperationAdd
     if api.repo_info(repo_id=REPO,repo_type="dataset").private:
         raise ValueError("HF dataset must be public for direct website reads")
@@ -93,24 +114,49 @@ def publish(path,api,meta):
     info=list(api.get_paths_info(REPO,[meta["path"]],repo_type="dataset"))
     if len(info)!=1 or info[0].size!=meta["size"]:
         raise ValueError("Remote DB size verification failed")
+    if activate:
+        verify_public_range(meta)
     with tempfile.TemporaryDirectory() as temp:
         pointer=Path(temp)/"preview.json"
-        pointer.write_text(json.dumps(meta,ensure_ascii=False,sort_keys=True,indent=2),
-            encoding="utf-8")
-        api.create_commit(repo_id=REPO,repo_type="dataset",
-            operations=[CommitOperationAdd(
-                path_in_repo=POINTER,path_or_fileobj=str(pointer))],
-            commit_message="Point FR SQLite preview to verified immutable batch")
+        pointer.write_text(json.dumps(meta,ensure_ascii=False,sort_keys=True,indent=2),encoding="utf-8")
+        if activate:
+            from huggingface_hub import hf_hub_download
+            revision=api.repo_info(repo_id=REPO,repo_type="dataset",revision="main").sha
+            if api.file_exists(REPO,"DB/current.json",repo_type="dataset",revision=revision):
+                previous=json.loads(Path(hf_hub_download(REPO,"DB/current.json",repo_type="dataset",
+                    revision=revision,token=api.token)).read_text(encoding="utf-8"))
+                if previous.get("format")!=meta["format"] or str(previous.get("batch",""))>meta["batch"]:
+                    raise ValueError("Refuse incompatible DB or batch downgrade")
+                if previous==meta:
+                    print("FR_SQLITE_ALREADY_CURRENT="+meta["batch"],flush=True)
+                    return meta
+            api.create_commit(repo_id=REPO,repo_type="dataset",revision="main",parent_commit=revision,
+                operations=[CommitOperationAdd(path_in_repo=name,path_or_fileobj=str(pointer))
+                    for name in (POINTER,"DB/current.json")],
+                commit_message="Activate verified FoodRadar SQLite from Workflow 01")
+        else:
+            api.create_commit(repo_id=REPO,repo_type="dataset",
+                operations=[CommitOperationAdd(path_in_repo=POINTER,path_or_fileobj=str(pointer))],
+                commit_message="Point FR SQLite preview to verified immutable batch")
     return meta
 
 if __name__=="__main__":
     p=argparse.ArgumentParser()
     p.add_argument("--file",required=True)
     p.add_argument("--publish",action="store_true")
+    p.add_argument("--activate",action="store_true")
+    p.add_argument("--expected-batch")
     args=p.parse_args()
+    if args.activate and (args.publish or not args.expected_batch):
+        p.error("--activate requires --expected-batch and excludes --publish")
     result=validate(args.file)
-    if args.publish:
+    if args.expected_batch and result["batch"]!=args.expected_batch:
+        raise ValueError("Final SQLite batch differs from Workflow 01")
+    if result["counts"].get("stores",0)<=0 or result["counts"].get("links",0)<=0:
+        raise ValueError("Empty serving SQLite")
+    if args.publish or args.activate:
         from huggingface_hub import HfApi
-        result=publish(args.file,HfApi(token=os.environ["HF_TOKEN"]),result)
-    print(("FR_SQLITE_PREVIEW_PUBLISHED=" if args.publish else
-           "FR_SQLITE_PREVIEW_DRY_RUN=")+json.dumps(result,ensure_ascii=False),flush=True)
+        result=publish(args.file,HfApi(token=os.environ["HF_TOKEN"]),result,activate=args.activate)
+    label=("FR_SQLITE_PRODUCTION_POINTER=" if args.activate else
+           "FR_SQLITE_PREVIEW_PUBLISHED=" if args.publish else "FR_SQLITE_PREVIEW_DRY_RUN=")
+    print(label+json.dumps(result,ensure_ascii=False),flush=True)

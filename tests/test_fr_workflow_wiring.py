@@ -74,24 +74,30 @@ class PipelineWiringTests(unittest.TestCase):
         for name in ("crawl.yml","pages.yml","fr-retention.yml"):
             text=(ROOT/".github/workflows"/name).read_text(encoding="utf-8")
             self.assertNotIn("gh workflow run ",text)
-    def test_frontend_only_pages_does_not_rebuild_or_publish_db(self):
-        self.assertEqual(self.pages["on"]["workflow_dispatch"]["inputs"]["rebuild_database"]["default"],"false")
-        self.assertEqual(self.pages["on"]["workflow_call"]["inputs"]["rebuild_database"]["default"],"true")
-        self.assertEqual(self.crawl["jobs"]["publish"]["with"]["rebuild_database"],"true")
-        steps=self.pages["jobs"]["release"]["steps"]
-        for needle in ("python src/hf_retention.py restore","python scripts/build_relational_overlay_v9.py",
-                       "python scripts/slim_relational_sqlite.py","python scripts/publish_relational_overlay_v9.py",
-                       "python scripts/activate_relational_sqlite.py","pip install -r requirements.txt"):
-            matching=[s for s in steps if needle in s.get("run","")]
-            self.assertTrue(matching,needle)
-            for step in matching:
-                self.assertEqual(step.get("if"),"${{ steps.mode.outputs.rebuild == 'true' }}",needle)
-        mode=next(s for s in steps if s.get("id")=="mode")
-        self.assertIn("git diff --name-only",mode["run"])
-        self.assertIn("src/relational_overlay_v9.py",mode["run"])
-        self.assertIn("DB/current.json","\n".join(s.get("run","") for s in steps))
-        self.assertEqual(self.pages["concurrency"]["cancel-in-progress"],"false")
-        self.assertEqual(sum(s.get("uses")=="actions/deploy-pages@v4" for s in steps),1)
+    def test_workflows_have_exclusive_responsibilities(self):
+        jobs=self.crawl["jobs"]
+        command="\n".join(s.get("run","") for s in jobs["db_merge"]["steps"])
+        for needle in ("hf_retention.py restore","db_stage_merge.py","build_relational_overlay_v9.py",
+                       "slim_relational_sqlite.py","publish_relational_overlay_v9.py"):
+            self.assertEqual(command.count(needle),1,needle)
+        self.assertNotIn("--verify-only",command)
+        self.assertIn('--activate --expected-batch "$BATCH"',command)
+        self.assertEqual(jobs["publish"]["with"]["expected_batch"],
+                         "${{ needs.db_merge.outputs.published_batch }}")
+        self.assertNotIn("secrets",jobs["publish"])
+        page="\n".join(s.get("run","") for s in self.pages["jobs"]["release"]["steps"])
+        for needle in ("hf_retention.py","db_stage_merge.py","build_relational_overlay_v9.py",
+                       "slim_relational_sqlite.py","publish_relational_overlay_v9.py","activate_relational_sqlite.py","DB/preview.json"):
+            self.assertNotIn(needle,page)
+        self.assertNotIn("HF_TOKEN",str(self.pages))
+        self.assertEqual(page.count("test_relational_main_browser.cjs"),1)
+        self.assertEqual(page.count("test_pages_live_smoke.cjs"),1)
+        self.assertIn("DB/current.json",page)
+        cleanup="\n".join(s.get("run","") for s in self.clean["jobs"]["cleanup"]["steps"])
+        for needle in ("db_stage_merge.py","build_relational_overlay_v9.py","publish_relational_overlay_v9.py","test_relational_main_browser.cjs"):
+            self.assertNotIn(needle,cleanup)
+        self.assertIn("hf_retention.py cleanup",cleanup)
+        self.assertIn("cleanup_sqlite_previews.py",cleanup)
 
     def test_final_gate_rejects_skips(self):
         gate=self.crawl["jobs"]["final_gate"]
@@ -105,7 +111,8 @@ class PipelineWiringTests(unittest.TestCase):
     def test_browser_and_price_rules_unchanged(self):
         command="\n".join(s.get("run","") for s in self.pages["jobs"]["release"]["steps"])
         self.assertIn("test_relational_main_browser.cjs",command)
-        self.assertIn("activate_relational_sqlite.py",command)
+        self.assertIn("test_pages_live_smoke.cjs",command)
+        self.assertNotIn("activate_relational_sqlite.py",command)
         self.assertIn("configure_sqlite_site.py",command)
         raw=(ROOT/"scripts/cleanup_sqlite_previews.py").read_text(encoding="utf-8")
         self.assertIn("DB/current.json",raw)

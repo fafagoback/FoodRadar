@@ -3,29 +3,20 @@ run-name: 'FoodRadar 02｜網站部署｜#${{ github.run_number }}'
 on:
   workflow_call:
     inputs:
-      rebuild_database:
-        description: '爬蟲完成後發布新版 SQLite'
-        type: boolean
-        default: true
+      expected_batch:
+        description: '01 已發布的正式 SQLite 批次'
+        type: string
+        required: true
   workflow_dispatch:
-    inputs:
-      rebuild_database:
-        description: '重新建立並發布 HF SQLite（預設只部署網頁）'
-        type: boolean
-        default: false
-  # Frontend repairs must be deployed independently, without starting a crawler.
   push:
     branches: [main]
     paths:
       - 'web/**'
       - 'tests/test_relational_main_browser.cjs'
+      - 'tests/test_pages_live_smoke.cjs'
+      - 'scripts/configure_sqlite_site.py'
+      - 'scripts/build_sqlite_site_version.py'
       - '.github/workflows/pages.yml'
-      - 'src/relational_overlay_v9.py'
-      - 'src/relational_compact.py'
-      - 'scripts/build_relational_overlay_v9.py'
-      - 'scripts/slim_relational_sqlite.py'
-      - 'scripts/publish_relational_overlay_v9.py'
-      - 'scripts/activate_relational_sqlite.py'
 permissions:
   contents: read
   actions: read
@@ -36,100 +27,19 @@ concurrency:
   cancel-in-progress: false
 jobs:
   release:
-    name: 依更新類型發布 SQLite 或直接部署網站
+    name: 唯讀正式 DB、網站驗收及部署
     runs-on: ubuntu-latest
-    timeout-minutes: 150
+    timeout-minutes: 40
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
-    env:
-      HF_TOKEN: ${{ secrets.HF_TOKEN }}
     steps:
-      - name: 取得程式（絕不開啟任何 UE 爬蟲）
+      - name: 取得網站程式
         uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - name: 判定更新類型（網頁更新唯讀 HF）
-        id: mode
-        env:
-          REQUEST_REBUILD: ${{ inputs.rebuild_database == true }}
-          EVENT_NAME: ${{ github.event_name }}
-          BEFORE: ${{ github.event.before }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          rebuild=false
-          if [[ "$REQUEST_REBUILD" == true ]]; then
-            rebuild=true
-          elif [[ "$EVENT_NAME" == push ]]; then
-            [[ -n "$BEFORE" && "$BEFORE" != 0000000000000000000000000000000000000000 ]] || {
-              echo "::error::無法判定更新範圍；請手動選擇是否重建 DB"; exit 1;
-            }
-            changed=$(git diff --name-only "$BEFORE" "$GITHUB_SHA" -- src/relational_overlay_v9.py src/relational_compact.py scripts/build_relational_overlay_v9.py scripts/slim_relational_sqlite.py scripts/publish_relational_overlay_v9.py scripts/activate_relational_sqlite.py)
-            [[ -z "$changed" ]] || rebuild=true
-          fi
-          echo "rebuild=$rebuild" >> "$GITHUB_OUTPUT"
-          if [[ "$rebuild" == true ]]; then
-            echo '## 部署模式：更新資料庫與網站' >> "$GITHUB_STEP_SUMMARY"
-          else
-            echo '## 部署模式：只更新網站（沿用 HF DB/current.json，不下載、不重建、不發布 DB）' >> "$GITHUB_STEP_SUMMARY"
-          fi
-      - name: Python 3.11
+      - name: Python 3.11（只使用標準函式庫）
         uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-      - name: 安裝現有資料庫程式
-        if: ${{ steps.mode.outputs.rebuild == 'true' }}
-        run: pip install -r requirements.txt 'huggingface_hub>=0.30,<2' 'zstandard>=0.23,<1' 'msgpack>=1,<2'
-      - name: 驗證未來每批的共用商品、60天失效資料清除與 State 接續
-        if: ${{ steps.mode.outputs.rebuild == 'true' }}
-        run: |
-          python -m unittest discover -s tests -p 'test_compact_repack.py' -v
-          python -m unittest discover -s tests -p 'test_storage_checkpoint_migration.py' -v
-          python -m unittest discover -s tests -p 'test_relational_overlay_v9.py' -v
-          python -m unittest discover -s tests -p 'test_hf_retention.py' -v
-          python -m unittest discover -s tests -p 'test_storage_lifecycle.py' -v
-      - name: 從 HF 恢復已驗證資料庫（完全不發 UE 請求）
-        if: ${{ steps.mode.outputs.rebuild == 'true' }}
-        run: python src/hf_retention.py restore
-      - name: 驗證未來每批核心資料壓縮選擇策略
-        if: ${{ steps.mode.outputs.rebuild == 'true' }}
-        run: python -m unittest discover -s tests -p 'test_storage_policy.py' -v
-      - name: 驗證後續批次能接續舊 HF State，不會發生契約失配而重爬
-        if: ${{ steps.mode.outputs.rebuild == 'true' }}
-        run: |
-          python - <<'PY'
-          import json,sys
-          from pathlib import Path
-          sys.path.insert(0,'src')
-          from state_checkpoint import direct_contract_digest,compatible_direct_contract
-          meta=json.loads(Path('data/state-checkpoint/manifest.json').read_text())
-          print('FR_FUTURE_STATE_CONTRACT='+json.dumps({'recorded':meta.get('contract_digest'),'current':direct_contract_digest(),'compatible':compatible_direct_contract(meta)},sort_keys=True),flush=True)
-          if not compatible_direct_contract(meta):
-              raise SystemExit('Existing HF State does not match future stage-17 contract')
-          PY
-      - name: 正規化商品與價格，保留所有店家原生紀錄
-        if: ${{ steps.mode.outputs.rebuild == 'true' }}
-        run: |
-          python scripts/build_relational_overlay_v9.py --checkpoint data/state-checkpoint --output data/relational-release.db --report data/relational-build.json
-      - name: 裁減商品重複資料、壓縮字典與價格歷史、校驗 SQL 關聯
-        if: ${{ steps.mode.outputs.rebuild == 'true' }}
-        run: |
-          python scripts/slim_relational_sqlite.py --database data/relational-release.db
-          python scripts/publish_relational_overlay_v9.py --file data/relational-release.db
-          python - <<'PY'
-          import json,sqlite3
-          with sqlite3.connect('data/relational-release.db') as db:
-              tables={x[0] for x in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-              meta=json.loads(db.execute("SELECT value FROM relational_meta WHERE key='counts'").fetchone()[0])
-              assert {'relational_products','relational_store_products'}.isdisjoint(tables), 'Duplicated SQL product records'
-              assert {'dictionary','shop_state','price_history','relational_stores','relational_prices','relational_frontend_index'}.issubset(tables)
-              assert meta['links']>0 and meta['stores']>0
-              print('FR_CANONICAL_SQL_ONLY='+json.dumps({'dropped_duplicate_tables':True,'counts':meta}))
-          PY
-      - name: 先發布不可變 SQL 候選檔到 HF（不變更現有網站）
-        if: ${{ steps.mode.outputs.rebuild == 'true' }}
-        run: python scripts/publish_relational_overlay_v9.py --file data/relational-release.db --publish
       - name: Node 與唯讀 SQLite WASM
         uses: actions/setup-node@v4
         with:
@@ -155,30 +65,18 @@ jobs:
           node --check web/sqlite-catalog.js
           node --check web/sqlite-storage.js
           npx playwright install --with-deps chromium
-      - name: 設定單一 SQLite 入口（純前端直接使用正式 DB）
+      - name: 使用已發布的 HF 正式 SQLite
+        run: python scripts/configure_sqlite_site.py --pointer DB/current.json
+      - name: 讀取正式 DB 指標並設定網站版本
         env:
-          REBUILD: ${{ steps.mode.outputs.rebuild }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          if [[ "$REBUILD" == true ]]; then
-            pointer=DB/preview.json
-          else
-            pointer=DB/current.json
-          fi
-          python scripts/configure_sqlite_site.py --pointer "$pointer"
-      - name: 以既有 HF 指標設定首頁版本（只讀 JSON）
-        env:
-          REBUILD: ${{ steps.mode.outputs.rebuild }}
+          EXPECTED_BATCH: ${{ inputs.expected_batch }}
         run: |
           set -euo pipefail
           batch=$(python - <<'PY'
           import json,os,re
           from urllib.request import Request,urlopen
-          pointer="DB/preview.json" if os.environ["REBUILD"]=="true" else "DB/current.json"
-          url="https://huggingface.co/datasets/hub-google/FoodRadar/resolve/main/"+pointer
-          req=Request(url,headers={"Cache-Control":"no-cache"})
-          with urlopen(req,timeout=30) as response:
+          url="https://huggingface.co/datasets/hub-google/FoodRadar/resolve/main/DB/current.json"
+          with urlopen(Request(url,headers={"Cache-Control":"no-cache"}),timeout=30) as response:
               meta=json.load(response)
           batch=meta.get("batch","")
           if (meta.get("format")!="foodradar-relational-overlay-v9" or
@@ -186,27 +84,23 @@ jobs:
               not re.fullmatch(r"DB/previews/"+batch+r"/[0-9a-f]{16}/catalog\.db",meta.get("path","")) or
               not isinstance(meta.get("size"),int) or meta["size"]<=0):
               raise ValueError("Invalid published HF SQLite pointer")
+          expected=os.environ.get("EXPECTED_BATCH","")
+          if expected and batch!=expected:
+              raise ValueError("Workflow 01 batch differs from published DB")
           print(batch)
           PY
           )
           python scripts/build_sqlite_site_version.py --batch "$batch"
-      # SQL-specific homepage smoke test must not import the old static data client.
-      - name: Chrome 先驗證全部首頁 API、查詢、歷史與 SQLite CORS
+          echo "## 02：只讀 HF DB $batch，不製作、不上傳 DB" >> "$GITHUB_STEP_SUMMARY"
+      - name: 完整網站驗收（一次）
         run: |
           (cd web && nohup python3 -m http.server 8765 --bind 127.0.0.1 >/tmp/fr-sqlite-http.log 2>&1 &)
-          sleep 3
+          for i in {1..10}; do
+            if curl -fsS http://127.0.0.1:8765/index.html >/dev/null; then break; fi
+            sleep 1
+          done
           curl -fsS http://127.0.0.1:8765/index.html >/dev/null
-          # Legacy diagnostic reads preview; frontend-only validates current.
-          if [[ "${{ steps.mode.outputs.rebuild }}" == true ]]; then
-            node tests/test_relational_browser_v9.cjs
-          fi
           node tests/test_relational_main_browser.cjs
-      - name: 網站驗收過關後才啟用新的 HF DB/current.json
-        if: ${{ steps.mode.outputs.rebuild == 'true' }}
-        run: python scripts/activate_relational_sqlite.py
-      - name: 新站切換正式 DB（仍然零 Pages 商品資料）
-        if: ${{ steps.mode.outputs.rebuild == 'true' }}
-        run: python scripts/configure_sqlite_site.py --pointer DB/current.json
       - name: 配置 Pages
         uses: actions/configure-pages@v5
       - name: 上傳僅有網頁、程式、SQLite WASM 的 Pages
@@ -253,19 +147,18 @@ jobs:
         id: deployment
         with:
           artifact_name: fr-hf-sqlite-${{ github.run_attempt }}
-      - name: 線上再驗收原完整網站與歷史紀錄
+      - name: 線上確認版本與首頁可用
         env:
           FR_TEST_BASE: https://fafagoback.github.io/FoodRadar/
-        run: node tests/test_relational_main_browser.cjs
+        run: node tests/test_pages_live_smoke.cjs
       - name: 只保存短期測試結果，不保存重複商品資料
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: fr-single-db-audit
           path: |
-            data/relational-build.json
             fr-sqlite-full-site.png
             fr-sqlite-full-site-failure.png
-            fr-hf-sqlite-browser.png
+            fr-pages-live-smoke.png
           if-no-files-found: ignore
           retention-days: 5
