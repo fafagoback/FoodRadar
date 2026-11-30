@@ -97,7 +97,7 @@
   <!-- ================================================================= -->
   <main class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-6 flex-1 w-full">
 
-    <details class="swiss-coverage"><summary>資料涵蓋範圍</summary><p>目前以 25.1232468, 121.5295183 為採集配送位置；可查詢已收錄商品與店家，尚未完整涵蓋全台。價格與營業狀態以資料採集時間為準。</p></details>
+    <details class="swiss-coverage"><summary>資料涵蓋範圍</summary><p>目前僅涵蓋部分地區，尚未收錄全台商品。價格與營業狀態以資料更新時間為準。</p></details>
 
     <!-- 1. 頂部四大關鍵數據卡片 (Quick Metrics) -->
     <div class="grid grid-cols-2 lg:grid-cols-4 gap-4">
@@ -270,7 +270,7 @@
         </div>
       </div>
 
-      <p id="discounts-coverage" class="text-xs text-slate-500 dark:text-slate-400" aria-live="polite">正在確認本批有效價格及前次比較基準...</p>
+      <p id="discounts-coverage" class="text-xs text-slate-500 dark:text-slate-400" aria-live="polite">載入優惠商品中...</p>
       <!-- 特價卡片展示區 -->
       <div id="discounts-grid" class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
         <!-- JS 動態渲染卡片 -->
@@ -285,7 +285,7 @@
           <i data-lucide="tag" class="w-8 h-8"></i>
         </div>
         <h3 class="text-base font-bold text-slate-800 dark:text-slate-200">目前沒有符合該條件的特價商品</h3>
-        <p class="text-xs text-slate-500 dark:text-slate-400 mt-1">本區依最新有效單價與前七天最高有效單價比較。歷史觀測不足時，清單可能為零；目前平台優惠請看「折扣活動」。</p>
+        <p class="text-xs text-slate-500 dark:text-slate-400 mt-1">可調整篩選條件，或查看「折扣活動」。</p>
       </div>
 
     </section>
@@ -300,7 +300,7 @@
             <i data-lucide="sparkles" class="w-5 h-5 text-emerald-500"></i>
             店家搜尋與新店情報
           </h2>
-          <p class="text-xs text-slate-500 dark:text-slate-400">搜尋全部店家，或查看近七日首次出現的新店（每頁 50 筆）</p>
+          <p class="text-xs text-slate-500 dark:text-slate-400">搜尋店家，或查看最近七天的新店</p>
         </div>
         <span class="text-xs px-2.5 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/80 text-emerald-700 dark:text-emerald-300 font-mono font-bold" id="new-stores-counter">載入中...</span>
       </div>
@@ -387,7 +387,7 @@
             <i data-lucide="utensils" class="w-5 h-5 text-blue-500"></i>
             既有店家全新菜色上架
           </h2>
-          <p class="text-xs text-slate-500 dark:text-slate-400">首次發現已滿七日的店家，最近七日新上架的可查詢商品（每頁 50 筆）</p>
+          <p class="text-xs text-slate-500 dark:text-slate-400">老店最近七天新上架的商品</p>
         </div>
         <span class="text-xs px-2.5 py-1 rounded-lg bg-blue-50 dark:bg-blue-950/80 text-blue-700 dark:text-blue-300 font-mono font-bold" id="new-products-counter">0 道新品</span>
       </div>
@@ -421,7 +421,7 @@
         <div class="w-16 h-16 rounded-full bg-blue-100 dark:bg-blue-950/50 flex items-center justify-center text-blue-500 mx-auto mb-3">
           <i data-lucide="coffee" class="w-8 h-8"></i>
         </div>
-        <h3 class="text-base font-bold text-slate-800 dark:text-slate-200">本批次暫無新菜色上架紀錄</h3>
+        <h3 class="text-base font-bold text-slate-800 dark:text-slate-200">目前沒有新菜色</h3>
         <p class="text-xs text-slate-500 dark:text-slate-400 mt-1">老店菜單維持既有品項</p>
       </div>
     </section>
@@ -436,7 +436,7 @@
             <i data-lucide="gift" class="w-5 h-5 text-purple-500"></i>
             折扣活動
           </h2>
-          <p class="text-xs text-slate-500 dark:text-slate-400">平台標示優惠與 省錢怪獸 歷史實質降價 30%+ 均納入；兩種判斷獨立顯示（每頁 50 筆）</p>
+          <p class="text-xs text-slate-500 dark:text-slate-400">平台優惠及近期降價商品</p>
         </div>
         <span class="text-xs px-2.5 py-1 rounded-lg bg-purple-50 dark:bg-purple-950/80 text-purple-700 dark:text-purple-300 font-mono font-bold" id="promos-counter">載入中...</span>
       </div>
@@ -506,13 +506,10 @@
               <i data-lucide="database" class="w-4 h-4 text-emerald-500"></i>
               商品搜尋與比價
             </h2>
-            <span id="lakehouse-badge" class="px-2 py-0.5 rounded-full text-[11px] font-medium bg-emerald-50 text-emerald-700 dark:bg-emerald-950/80 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 flex items-center gap-1">
-              <span class="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse"></span>
-              <span>已收錄商品</span>
-            </span>
+            
           </div>
           <div class="text-xs text-slate-500 dark:text-slate-400">
-            依最近採集資料篩選、排序、分頁與搜尋（並非即時平台報價）
+            價格以資料更新時間為準，非即時報價
           </div>
         </div>
 
@@ -607,8 +604,8 @@
         <table class="w-full text-xs text-left">
           <thead class="bg-slate-50 dark:bg-slate-800 text-slate-500 dark:text-slate-400 sticky top-0">
             <tr>
-              <th class="px-3 py-2">採集時間戳記</th>
-              <th class="px-3 py-2">標價 (TWD)</th>
+              <th class="px-3 py-2">日期</th>
+              <th class="px-3 py-2">標價</th>
               <th class="px-3 py-2">促銷型態</th>
               <th class="px-3 py-2 text-right">實質單價</th>
             </tr>
@@ -621,7 +618,7 @@
 
       <!-- 彈窗底部操作 -->
       <div class="flex items-center justify-between pt-2 border-t border-slate-100 dark:border-slate-800">
-        <span class="text-xs text-slate-400 font-mono" id="modal-product-id">ID: ...</span>
+        
         <a id="modal-order-btn" href="#" target="_blank" rel="noopener noreferrer" class="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold bg-emerald-600 hover:bg-emerald-700 text-white shadow-md shadow-emerald-600/20 transition-all">
           <span>🛒 前往下單</span>
           <i data-lucide="external-link" class="w-3.5 h-3.5"></i>
