@@ -89,6 +89,21 @@ class PoolTests(unittest.TestCase):
         self.assertTrue(all(call[1]["json"]["op"]=="finalize_batch"
                             for call in session.calls))
 
+    def test_stopped_run_resume_only_changes_read_and_finalize_ops(self):
+        pool=DBTaskPool(FakeSession([]))
+        with patch.dict(os.environ, {"FR_DB_RESUME_RUN":"46377612279"}):
+            with patch.object(pool._rpc_client,"post",return_value={"completed":1}) as post:
+                pool.command("finalize_batch",worker=1,rows=[])
+                self.assertEqual(post.call_args.args[1]["resume_target_run_id"],"46377612279")
+                pool.command("status")
+                self.assertEqual(post.call_args.args[1]["resume_target_run_id"],"46377612279")
+                pool.command("results",after_id=0)
+                self.assertEqual(post.call_args.args[1]["resume_target_run_id"],"46377612279")
+                pool.command("claim",worker=1)
+                self.assertNotIn("resume_target_run_id",post.call_args.args[1])
+                pool.command("requeue")
+                self.assertNotIn("resume_target_run_id",post.call_args.args[1])
+
     def test_declared_oidc_audience_is_distinct_from_crawler(self):
         self.assertEqual(AUDIENCE,"foodradar:db-pool")
 
