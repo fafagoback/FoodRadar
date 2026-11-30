@@ -7,24 +7,41 @@ permissions:
   contents: read
   actions: write
 jobs:
-  cancel_rollback:
+  verify_and_start:
     runs-on: ubuntu-latest
     steps:
-      - name: Cancel withdrawn HF rollback
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install PyYAML huggingface_hub
+      - name: Verify rollback cancelled and HF intact
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/46377479191" --jq '.conclusion' | grep -x cancelled
+          python - <<'PY'
+          from huggingface_hub import HfApi
+          import os
+          api=HfApi(token=os.environ["HF_TOKEN"])
+          repo="hub-google/FoodRadar"
+          rev=api.repo_info(repo,repo_type="dataset",revision="main").sha
+          files=set(api.list_repo_files(repo,repo_type="dataset",revision=rev))
+          assert rev=="15c234091a8da9a6474c337b9535ab9dcb5ea4eb", rev
+          for batch in ["20261130090307","20261130092537","20261130131425","20261130151645","20261130154315"]:
+              assert "Raw/"+batch+"/manifest.json" in files,batch
+              assert "Raw/"+batch+"/capture.tar.gz" in files,batch
+          print("HF_UNCHANGED",rev, len(files))
+          PY
+      - name: Check official workflow wiring
+        run: python -m unittest discover -s tests -p 'test_fr_workflow_wiring.py' -v
+      - name: Start official 01 only
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          repo="$GITHUB_REPOSITORY"
-          old=46377479191
-          status=$(gh api "repos/$repo/actions/runs/$old" --jq .status)
-          if [[ "$status" != completed ]]; then
-            gh api -X POST "repos/$repo/actions/runs/$old/force-cancel" || gh api -X POST "repos/$repo/actions/runs/$old/cancel"
-          fi
-          for i in {1..60}; do
-            status=$(gh api "repos/$repo/actions/runs/$old" --jq .status)
-            [[ "$status" == completed ]] && break
-            sleep 2
-          done
-          [[ "$status" == completed ]]
-          gh api "repos/$repo/actions/runs/$old" --jq '{status,conclusion}'
+          gh workflow run crawl.yml --repo "$GITHUB_REPOSITORY" --ref main -f mode=crawl
