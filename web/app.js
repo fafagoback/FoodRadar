@@ -62,10 +62,11 @@ let APP_STATE = {
     storeSearch: '',
     storeScope: 'new',
     storeCity: '全部',
-    storeSort: 'rating_desc',
+    storeSort: 'new_desc',
 
     // Tab 3
     productSearch: '',
+    productSort: 'new_desc',
 
     // Tab 4
     promoSearch: '',
@@ -75,7 +76,7 @@ let APP_STATE = {
     // Tab 5
     globalSearch: '',
     globalCity: '全部',
-    globalSort: 'rating_desc'
+    globalSort: 'price_asc'
   }
 };
 
@@ -607,15 +608,7 @@ async function fetchDiscounts(page = 1) {
     return true;
   });
 
-  if (discountSort === 'discount_desc') {
-    items.sort((a, b) => b.discount_pct - a.discount_pct || b.savings_amount - a.savings_amount);
-  } else if (discountSort === 'savings_desc') {
-    items.sort((a, b) => b.savings_amount - a.savings_amount || b.discount_pct - a.discount_pct);
-  } else if (discountSort === 'price_asc') {
-    items.sort((a, b) => a.current_price - b.current_price);
-  } else if (discountSort === 'price_desc') {
-    items.sort((a, b) => b.current_price - a.current_price);
-  }
+  sortProductRows(items, discountSort, 'discounts');
 
   APP_STATE.discounts = items;
   renderDiscounts();
@@ -807,8 +800,15 @@ async function fetchNewStores(page = 1) {
     items.sort((a, b) => (b.review_count || 0) - (a.review_count || 0) || (b.rating_value || 0) - (a.rating_value || 0));
   } else if (storeSort === 'items_desc') {
     items.sort((a, b) => (b.total_menu_items || 0) - (a.total_menu_items || 0));
-  } else if (storeSort === 'name_asc') {
-    items.sort((a, b) => (a.store_name || '').localeCompare(b.store_name || '', 'zh-TW'));
+  } else if (storeSort.startsWith('store_name_') || storeSort === 'name_asc') {
+    const dir=storeSort.endsWith('_asc')?1:-1;
+    items.sort((a,b)=>dir*(a.store_name||'').localeCompare(b.store_name||'','zh-TW-u-co-stroke'));
+  } else if (storeSort.startsWith('new_')) {
+    const dir=storeSort.endsWith('_asc')?1:-1;
+    items.sort((a,b)=>dir*((Date.parse(a.first_seen)||0)-(Date.parse(b.first_seen)||0)));
+  } else if (storeSort.endsWith('_asc')) {
+    const key=({rating_asc:'rating_value',reviews_asc:'review_count',items_asc:'total_menu_items'})[storeSort];
+    if(key)items.sort((a,b)=>(Number(a[key])||0)-(Number(b[key])||0));
   }
 
   APP_STATE.filteredStores = items;
@@ -929,13 +929,13 @@ function renderNewStores() {
 async function fetchNewProducts(page = 1) {
   const requestId = ++newProductsSearchSequence;
   APP_STATE.productsPage = page;
-  const { productSearch } = APP_STATE.filters;
+  const { productSearch, productSort } = APP_STATE.filters;
   let items = [];
   let fetchedRemote = false;
   if (APP_STATE.fastMode) {
     try {
       const client=await getPackedTursoClient();
-      const result=await client.searchProductsPage({kind:'newProducts',page,keyword:productSearch.trim(),location:APP_STATE.locationFilter});
+      const result=await client.searchProductsPage({kind:'newProducts',page,keyword:productSearch.trim(),sort:productSort,location:APP_STATE.locationFilter});
       if (requestId !== newProductsSearchSequence) return;
       APP_STATE.filteredProducts=result.rows;
       APP_STATE.productsTotal=result.total;
@@ -971,6 +971,7 @@ async function fetchNewProducts(page = 1) {
 
   if (productSearch) items = items.filter(p => matchesProductKeyword(p, productSearch));
 
+  sortProductRows(items, productSort, 'newProducts');
   APP_STATE.filteredProducts = items;
   renderNewProducts();
 }
@@ -1218,15 +1219,7 @@ async function fetchPromotions(page = 1) {
   if (promoSearch) items = items.filter(p => matchesProductKeyword(p, promoSearch));
 
   // 排序
-  if (promoSort === 'price_asc') {
-    items.sort((a, b) => displayUnitPrice(a) - displayUnitPrice(b));
-  } else if (promoSort === 'price_desc') {
-    items.sort((a, b) => displayUnitPrice(b) - displayUnitPrice(a));
-  } else if (promoSort === 'rating_desc') {
-    items.sort((a, b) => (b.rating_value || 0) - (a.rating_value || 0) || (a.eff_price || 0) - (b.eff_price || 0));
-  } else if (promoSort === 'name_asc') {
-    items.sort((a, b) => String(a.product_name || '').localeCompare(String(b.product_name || ''), 'zh-TW'));
-  }
+  sortProductRows(items, promoSort, 'promos');
 
   if (requestId !== promotionsRequestSequence) return;
   APP_STATE.filteredPromotions = items;
@@ -1544,31 +1537,7 @@ function executeInMemoryGlobalSearch(page = 1) {
   }
 
   // 5. 排序演算法
-  if (sortMode === 'price_asc') {
-    items.sort((a, b) => displayUnitPrice(a) - displayUnitPrice(b) || (b.rating_value || 0) - (a.rating_value || 0));
-  } else if (sortMode === 'price_desc') {
-    items.sort((a, b) => displayUnitPrice(b) - displayUnitPrice(a) || (b.rating_value || 0) - (a.rating_value || 0));
-  } else if (sortMode === 'name_asc') {
-    items.sort((a, b) => String(a.product_name || '').localeCompare(String(b.product_name || '')));
-  } else if (sortMode === 'promo_first') {
-    items.sort((a, b) => {
-      const aPromo = isAnyPromotion(a) ? 0 : 1;
-      const bPromo = isAnyPromotion(b) ? 0 : 1;
-      if (aPromo !== bPromo) return aPromo - bPromo;
-      return (b.rating_value || 0) - (a.rating_value || 0) || displayUnitPrice(a) - displayUnitPrice(b);
-    });
-  } else {
-    // 預設: 店家評分最高優先 (rating_desc)；若啟用定位篩選，評分相同時距離近者優先
-    if (APP_STATE.locationFilter.enabled) {
-      items.sort((a, b) => 
-        (b.rating_value || 0) - (a.rating_value || 0) ||
-        (Number(a.distance_km || 9999) - Number(b.distance_km || 9999)) ||
-        displayUnitPrice(a) - displayUnitPrice(b)
-      );
-    } else {
-      items.sort((a, b) => (b.rating_value || 0) - (a.rating_value || 0) || displayUnitPrice(a) - displayUnitPrice(b));
-    }
-  }
+  sortProductRows(items, sortMode, 'global');
 
   const total = items.length;
   const offset = (page - 1) * limit;
@@ -2103,6 +2072,47 @@ function hidePriceHistoryModal() {
 // -----------------------------------------------------------------------------
 // 9. 事件監聽與控制器綁定
 // -----------------------------------------------------------------------------
+function sortProductRows(rows, mode, kind) {
+  const dir = mode.endsWith('_asc') ? 1 : -1;
+  const collator = new Intl.Collator('zh-TW-u-co-stroke', {numeric:true,sensitivity:'base'});
+  const cmpNum = (a,b) => a == null ? (b == null ? 0 : 1) : b == null ? -1 : dir*(a-b);
+  const price = p => {const n=Number(p.effective_price || p.eff_price || p.current_price);return Number.isFinite(n)&&n>0?n:null;};
+  const disc = p => kind==='discounts' ? Number(p.discount_pct)||0 : Math.max(Number(p.discount_pct)||0,Number(p.verified_discount_pct)||0);
+  const date = p => {const n=Date.parse(p.listing_started_at || p.first_seen);return Number.isFinite(n)?n:null;};
+  rows.sort((a,b) => {
+    let n=0;
+    if(mode.startsWith('price_')) n=cmpNum(price(a),price(b));
+    else if(mode.startsWith('discount_')) n=cmpNum(disc(a),disc(b));
+    else if(mode.startsWith('store_name_')) n=dir*collator.compare(a.store_name||'',b.store_name||'');
+    else if(mode.startsWith('product_name_')||mode==='name_asc') n=dir*collator.compare(a.product_name||'',b.product_name||'');
+    else if(mode.startsWith('new_')) n=cmpNum(date(a),date(b));
+    else if(mode.startsWith('savings_')) n=cmpNum(Number(a.savings_amount)||0,Number(b.savings_amount)||0);
+    else if(mode==='promo_first') n=Number(isAnyPromotion(b))-Number(isAnyPromotion(a));
+    else if(mode.startsWith('rating_')) n=dir*((Number(a.rating_value)||0)-(Number(b.rating_value)||0));
+    return n || collator.compare(String(a.store_uuid||a.store_id||''),String(b.store_uuid||b.store_id||'')) || collator.compare(String(a.product_uuid||a.product_id||''),String(b.product_uuid||b.product_id||''));
+  });
+}
+
+function bindSortControl(prefix, filter, reload) {
+  const field = document.getElementById(prefix + '-sort-select');
+  const direction = document.getElementById(prefix + '-sort-direction');
+  if (!field || !direction) return;
+  const special = () => ['promo_first','promo_only'].includes(field.value);
+  const apply = () => {
+    const dir = direction.dataset.direction === 'desc' ? 'desc' : 'asc';
+    direction.disabled = special();
+    direction.classList.toggle('opacity-50', special());
+    direction.textContent = dir === 'asc' ? '↑ 正序' : '↓ 倒序';
+    APP_STATE.filters[filter] = special() ? field.value : field.value + '_' + dir;
+  };
+  field.addEventListener('change', () => { apply(); reload(1); });
+  direction.addEventListener('click', () => {
+    direction.dataset.direction = direction.dataset.direction === 'asc' ? 'desc' : 'asc';
+    apply(); reload(1);
+  });
+  apply();
+}
+
 function initEventListeners() {
   const applyLocation = async () => {
     const latInput = document.getElementById('location-latitude');
@@ -2211,10 +2221,7 @@ function initEventListeners() {
     fetchDiscounts(1);
   });
 
-  document.getElementById('discount-sort-select')?.addEventListener('change', e => {
-    APP_STATE.filters.discountSort = e.target.value;
-    fetchDiscounts(1);
-  });
+  bindSortControl('discount', 'discountSort', fetchDiscounts);
 
   document.getElementById('discount-search-input')?.addEventListener('input', debounce(e => {
     APP_STATE.filters.discountSearch = e.target.value;
@@ -2247,10 +2254,7 @@ function initEventListeners() {
     fetchNewStores(1);
   });
 
-  document.getElementById('store-sort-select')?.addEventListener('change', e => {
-    APP_STATE.filters.storeSort = e.target.value;
-    fetchNewStores(1);
-  });
+  bindSortControl('store', 'storeSort', fetchNewStores);
 
   document.getElementById('store-scope-select')?.addEventListener('change', e => {
     APP_STATE.filters.storeScope = e.target.value;
@@ -2259,6 +2263,8 @@ function initEventListeners() {
     document.getElementById('new-stores-counter').textContent='載入中...';
     fetchNewStores(1);
   });
+
+  bindSortControl('product', 'productSort', fetchNewProducts);
 
   // Tab 3: 老店新菜新增可直接輸入的關鍵字搜尋。
   document.getElementById('product-search-input')?.addEventListener('input', debounce(e => {
@@ -2277,10 +2283,7 @@ function initEventListeners() {
     fetchPromotions(1);
   });
 
-  document.getElementById('promo-sort-select')?.addEventListener('change', e => {
-    APP_STATE.filters.promoSort = e.target.value;
-    fetchPromotions(1);
-  });
+  bindSortControl('promo', 'promoSort', fetchPromotions);
 
   // Tab 5: 全庫搜尋事件
   const globalInput = document.getElementById('global-search-input');
@@ -2298,10 +2301,7 @@ function initEventListeners() {
     });
   }
 
-  document.getElementById('global-sort-select')?.addEventListener('change', e => {
-    APP_STATE.filters.globalSort = e.target.value;
-    fetchGlobalProducts(1);
-  });
+  bindSortControl('global', 'globalSort', fetchGlobalProducts);
 
   document.getElementById('global-city-select')?.addEventListener('change', e => {
     APP_STATE.filters.globalCity = e.target.value;

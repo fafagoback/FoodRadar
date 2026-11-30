@@ -273,18 +273,61 @@ function matchProduct(d,s,p,opts){
   }else if(opts.kind==="global"&&opts.sort==="promo_only"&&!p[10])return false;
   return true;
 }
+const nameCollator=new Intl.Collator("zh-TW-u-co-stroke",{numeric:true,sensitivity:"base"});
+function compareKnown(a,b,dir){
+  const valid=x=>x!==null&&x!==undefined&&Number.isFinite(x);
+  if(!valid(a)||!valid(b))return valid(a)?-1:valid(b)?1:0;
+  return dir*(a-b);
+}
+function sortPrice(d,p){
+  const t=priceOf(d,p),v=Number(t?.effective_cents);
+  return v>0?v:null;
+}
+function discountForSort(d,s,p,kind){
+  const historical=money(p[5]);
+  if(kind==="discounts")return historical;
+  const platform=d.sortPromoPct?.get(s[0]+":"+p[0]);
+  return Math.max(historical,Number(platform)||0);
+}
+// Read exact verified platform discounts only for candidates and only on
+// discount sorts. Do not guess from promotion text or rewrite the database.
+async function prepareDiscountSort(d,pairs,opts){
+  if(!/^discount_(asc|desc)$/.test(opts.sort||"")||opts.kind==="discounts"||opts.promoType==="實質降價30")return;
+  d.sortPromoPct ||= new Map();
+  const groups=new Map();
+  for(const [s,p] of pairs){
+    const key=s[0]+":"+p[0];
+    if(!p[9]||d.sortPromoPct.has(key))continue;
+    if(!groups.has(s[0]))groups.set(s[0],[]);
+    groups.get(s[0]).push([s,p]);
+  }
+  const shops=[...groups.values()];
+  for(let i=0;i<shops.length;i+=35){
+    const batch=shops.slice(i,i+35);
+    await warmShops(d,batch.map(g=>g[0]));
+    for(const g of batch){
+      const {products}=await readShop(g[0][0]);
+      for(const [s,p] of g){
+        const item=products[Number(p[0])];
+        d.sortPromoPct.set(s[0]+":"+p[0],item?.price_evidence_status==="VERIFIED_MENU"?money(item.verified_discount_pct):0);
+      }
+    }
+  }
+}
 function compareProducts(d,a,b,sort,kind){
   const [s,p]=a,[t,q]=b;
   const o=sort||(kind==="discounts"?"discount_desc":kind==="promos"?"price_asc":
-    kind==="newProducts"?"new_desc":"rating_desc");
+    kind==="newProducts"?"new_desc":"price_asc");
+  const dir=o.endsWith("_asc")?1:-1;
   let n=0;
-  if(o==="discount_desc")n=money(q[5])-money(p[5])||money(q[6])-money(p[6]);
-  else if(o==="savings_desc")n=money(q[6])-money(p[6])||money(q[5])-money(p[5]);
-  else if(o==="price_asc")n=originalPrice(d,p)-originalPrice(d,q);
-  else if(o==="price_desc")n=originalPrice(d,q)-originalPrice(d,p);
-  else if(o==="new_desc")n=observedTime(q[7])-observedTime(p[7]);
+  if(o==="discount_desc"||o==="discount_asc")n=compareKnown(discountForSort(d,s,p,kind),discountForSort(d,t,q,kind),dir);
+  else if(o==="savings_desc"||o==="savings_asc")n=dir*(money(p[6])-money(q[6]));
+  else if(o==="price_asc"||o==="price_desc")n=compareKnown(sortPrice(d,p),sortPrice(d,q),dir);
+  else if(o==="new_desc"||o==="new_asc")n=compareKnown(observedTime(p[7]),observedTime(q[7]),dir);
   else if(o==="promo_first")n=Number(q[10])-Number(p[10]);
-  else if(o==="name_asc")n=String(d.d.product_name?.[p[1]]||"").localeCompare(String(d.d.product_name?.[q[1]]||""),"zh-TW");
+  else if(o==="rating_asc"||o==="rating_desc")n=dir*(money(s[6])-money(t[6]));
+  else if(o==="store_name_asc"||o==="store_name_desc")n=dir*nameCollator.compare(String(s[1]||""),String(t[1]||""));
+  else if(o==="name_asc"||o==="product_name_asc"||o==="product_name_desc")n=dir*nameCollator.compare(String(d.d.product_name?.[p[1]]||""),String(d.d.product_name?.[q[1]]||""));
   return n||money(t[6])-money(s[6])||Number(s[0])-Number(t[0])||p[0]-q[0];
 }
 export async function discountCount(opts={}){
@@ -300,7 +343,9 @@ export async function searchProductsPage(opts={}){
   const size=Math.max(1,Math.min(50,Math.floor(Number(opts.pageSize)||50)));
   const found=[];
   for(const s of d.shops)for(const p of s[11])if(matchProduct(d,s,p,opts))found.push([s,p]);
-  found.sort((a,b)=>compareProducts(d,a,b,opts.sort,opts.kind));
+  await prepareDiscountSort(d,found,opts);
+  const sortKind=opts.promoType==='實質降價30'?'discounts':opts.kind;
+  found.sort((a,b)=>compareProducts(d,a,b,opts.sort,sortKind));
   if(typeof opts.onCount==="function"&&(!opts.shouldCount||opts.shouldCount()))opts.onCount(found.length);
   const pagePairs=found.slice((page-1)*size,page*size);
   await warmShops(d,pagePairs);
@@ -323,10 +368,12 @@ function storeView(d,s,location){
       Number(s[4]),Number(s[5])):null};
 }
 function compareStores(a,b,sort){
-  if(sort==="reviews_desc")return money(b[7])-money(a[7])||money(b[6])-money(a[6]);
-  if(sort==="items_desc")return b[11].length-a[11].length;
-  if(sort==="name_asc")return String(a[1]||"").localeCompare(String(b[1]||""),"zh-TW");
-  return money(b[6])-money(a[6])||money(b[7])-money(a[7]);
+  const dir=sort.endsWith("_asc")?1:-1;
+  if(sort==="reviews_desc"||sort==="reviews_asc")return dir*(money(a[7])-money(b[7]));
+  if(sort==="items_desc"||sort==="items_asc")return dir*(a[11].length-b[11].length);
+  if(sort==="name_asc"||sort==="store_name_asc"||sort==="store_name_desc")return dir*nameCollator.compare(String(a[1]||""),String(b[1]||""));
+  if(sort==="new_desc"||sort==="new_asc")return compareKnown(observedTime(a[9]),observedTime(b[9]),dir);
+  return dir*(money(a[6])-money(b[6]))||money(b[7])-money(a[7]);
 }
 export async function searchStoresPage({page=1,pageSize=50,keyword="",city="",newOnly=true,sort="rating_desc",location=null}={}){
   const d=await load(),words=String(keyword).trim().split(/\s+/).filter(Boolean);

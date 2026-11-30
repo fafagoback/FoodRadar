@@ -30,6 +30,12 @@ const {chromium}=require("playwright");
     if(home.error||/資料庫載入失敗|失敗|逾時/.test(home.batch)||
        /資料暫時無法載入|重新載入資料/.test(home.grid))throw Error("Homepage load failed: "+JSON.stringify({home,loadMs}));
     console.log("FR_REAL_HOMEPAGE_READY="+JSON.stringify({home,loadMs}));
+    // Every page must expose field + direction controls; both are wired to a query.
+    const controls=await page.evaluate(()=>Array.from(document.querySelectorAll('[data-sort-control]')).map(el=>({
+      key:el.dataset.sortControl,fields:Array.from(el.querySelector('select').options).map(o=>o.value),
+      direction:el.querySelector('button').dataset.direction
+    })));
+    if(controls.length!==5||controls.filter(x=>x.key!=='store').some(x=>!['price','discount','store_name','product_name'].every(k=>x.fields.includes(k))))throw Error("Missing sort controls");
     const result=await page.evaluate(async()=>{
       const selected=window.UBER_RADAR_CONFIG?.ENABLE_SQLITE?"./sqlite-catalog.js":"./static-catalog.js";
       if(!window.UBER_RADAR_CONFIG?.ENABLE_SQLITE)throw Error("Website did not switch to SQL adapter");
@@ -39,6 +45,14 @@ const {chromium}=require("playwright");
       const keyword=await client.searchProductsPage({kind:"global",keyword:"雞排",page:1});
       const discounts=await client.searchProductsPage({kind:"discounts",page:1});
       const promotions=await client.searchProductsPage({kind:"promos",page:1});
+      const sorts={};
+      for(const sort of ["price_asc","price_desc","discount_asc","discount_desc","store_name_asc","store_name_desc","product_name_asc","product_name_desc"]){
+        const r=await client.searchProductsPage({kind:"global",keyword:"雞排",sort,page:1,pageSize:10});
+        const next=await client.searchProductsPage({kind:"global",keyword:"雞排",sort,page:2,pageSize:10});
+        const key=x=>x.store_uuid+"/"+x.product_uuid;
+        if(r.total!==next.total||r.rows.some(x=>next.rows.some(y=>key(x)===key(y))))throw Error("Sort pagination overlap: "+sort);
+        sorts[sort]=r.rows.length;
+      }
       const info=window.__FR_SQLITE_RELEASE__||null;
       let current=null,history=null;
       if(keyword.rows.length){
@@ -48,7 +62,7 @@ const {chromium}=require("playwright");
       }
       return {meta,stores:stores.rows.length,keywords:keyword.rows.length,
         discounts:discounts.rows.length,promotions:promotions.rows.length,
-        current:Boolean(current),history:Array.isArray(history),info};
+        current:Boolean(current),history:Array.isArray(history),info,sorts};
     });
     console.log("FR_SQLITE_FULL_SITE_CONTRACT="+JSON.stringify(result));
     const classified=await page.evaluate(async()=>{
