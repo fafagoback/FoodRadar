@@ -192,7 +192,12 @@ jobs:
       - name: 每輪輪換實驗參數並實測原始 DB 的完整資料
         env:
           FR_DB_LAB_PHASE: ${{ github.run_number }}
-        run: python scripts/benchmark_db_blocks_lab.py
+        shell: bash
+        run: |
+          status=0
+          python scripts/benchmark_db_blocks_lab.py || status=1
+          python scripts/benchmark_db_hybrid_lab.py || status=1
+          exit "$status"
       - name: 比對目前有效基準與容量目標
         if: always()
         run: |
@@ -214,6 +219,8 @@ jobs:
         if: always()
         with:
           name: fr-db-lab-ten-minute
-          path: fr-db-block-report.json
+          path: |
+            fr-db-block-report.json
+            fr-db-hybrid-report.json
           if-no-files-found: ignore
           retention-days: 7
