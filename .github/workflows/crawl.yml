@@ -534,10 +534,9 @@ jobs:
           with open(os.environ['GITHUB_ENV'],'a') as f:
               f.write('BATCH='+batch+'\n')
           PY
-      - name: 使用本機 State 製作並壓縮最終 SQLite
+      - name: 使用本機 State 直接製作最終 Compact SQLite
         run: |
-          python scripts/build_relational_overlay_v9.py --checkpoint data/state-checkpoint --output data/relational-release.db --report data/relational-build.json
-          python scripts/slim_relational_sqlite.py --database data/relational-release.db --defer-final-validation
+          python scripts/build_compact_web_db.py --checkpoint data/state-checkpoint --output data/relational-release.db --report data/relational-build.json --defer-final-validation
       - name: 驗證最終 SQLite 並發布 HF 正式資料庫
         id: db_release
         run: |

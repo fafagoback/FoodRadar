@@ -12,10 +12,12 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT / "scripts"))
 
+from build_compact_web_db import build_web_db
 from compact_checkpoint import create
 from compact_direct import open_collection
 from compact_web_v2 import (
     INVENTORY_SOURCE,
+    build_direct_compact_web_v2,
     col_decode,
     col_encode,
     front_decode_utf8,
@@ -174,6 +176,55 @@ class TestCompactWebV2(unittest.TestCase):
             self.assertEqual(pub_meta["counts"]["stores"], 2)
             self.assertEqual(pub_meta["counts"]["links"], 3)
             self.assertEqual(pub_meta["counts"]["searchable_links"], 1)
+
+            direct_db = root / "direct.db"
+            col = open_collection([compact_db])
+            try:
+                direct_stats = build_direct_compact_web_v2(col, direct_db)
+            finally:
+                col.close()
+
+            self.assertEqual(direct_stats["inventory_source"], INVENTORY_SOURCE)
+            self.assertEqual(direct_stats["product_links"], 3)
+            self.assertEqual(direct_stats["searchable_links"], 1)
+
+            direct_meta = validate(direct_db)
+            self.assertEqual(direct_meta["format"], pub_meta["format"])
+            self.assertEqual(direct_meta["counts"], pub_meta["counts"])
+
+            cli_db = root / "cli_direct.db"
+            report_path = root / "cli_direct_report.json"
+            cli_report = build_web_db(
+                compact_db,
+                cli_db,
+                report=report_path,
+                defer_final_validation=False,
+            )
+            self.assertTrue(report_path.exists())
+            saved_report = json.loads(report_path.read_text(encoding="utf-8"))
+            self.assertEqual(cli_report["sha256"], saved_report["sha256"])
+            self.assertEqual(len(saved_report["sha256"]), 64)
+            self.assertEqual(saved_report["product_links"], 3)
+            self.assertEqual(saved_report["searchable_links"], 1)
+            validate(cli_db)
+
+            with (
+                contextlib.closing(sqlite3.connect(serving_db)) as db_overlay,
+                contextlib.closing(sqlite3.connect(direct_db)) as db_direct,
+            ):
+                for table in (
+                    "relational_stores",
+                    "relational_prices",
+                    "dictionary",
+                    "relational_frontend_index",
+                    "shop_chunks",
+                    "history_chunks",
+                ):
+                    self.assertEqual(
+                        db_direct.execute(f"SELECT * FROM {table}").fetchall(),
+                        db_overlay.execute(f"SELECT * FROM {table}").fetchall(),
+                        f"Mismatch in table {table}",
+                    )
 
 
 if __name__ == "__main__":

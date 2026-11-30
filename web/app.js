@@ -281,118 +281,152 @@ function changeDiscountsPage(page) {
   smoothScrollToTab('tab-discounts');
 }
 
-function renderDiscounts() {
-  const container = document.getElementById('discounts-grid');
-  const emptyView = document.getElementById('discounts-empty');
-  const items = APP_STATE.discounts || [];
-  const page = APP_STATE.discountsPage || 1;
-  const unknownTotal = APP_STATE.discountsTotal == null;
-  const total = APP_STATE.discountsTotal ?? items.length;
-  const totalPages = unknownTotal ? page + (APP_STATE.discountsHasNext ? 1 : 0) : (Math.ceil(total / PAGE_SIZE) || 1);
+function renderPagedSection({
+  gridId,
+  emptyId,
+  paginationId,
+  counterId = null,
+  counterUnit = '',
+  items = [],
+  page = 1,
+  rawTotal = null,
+  hasNext = false,
+  onPageChange,
+  renderCard
+}) {
+  const container = document.getElementById(gridId);
+  const emptyView = document.getElementById(emptyId);
+  const unknownTotal = rawTotal == null;
+  const total = rawTotal ?? items.length;
+  const totalPages = unknownTotal ? page + (hasNext ? 1 : 0) : (Math.ceil(total / PAGE_SIZE) || 1);
 
-  const statMaxSavingsEl = document.getElementById('stat-max-savings');
-  if (statMaxSavingsEl && items.length > 0) {
-    const maxSavings = Number(APP_STATE.stats?.max_savings_twd || 0);
-    statMaxSavingsEl.textContent = maxSavings > 0 ? `現省最高 $${Math.round(maxSavings)}` : '尚無同批次統計';
+  if (counterId) {
+    const counterEl = document.getElementById(counterId);
+    if (counterEl) {
+      counterEl.textContent = unknownTotal
+        ? `至少 ${((page - 1) * PAGE_SIZE + items.length).toLocaleString()} ${counterUnit}`
+        : `${total.toLocaleString()} ${counterUnit}`;
+    }
   }
 
   if (total === 0) {
     container.innerHTML = '';
     emptyView.classList.remove('hidden');
     renderPaginationComponent({
-      containerId: 'discounts-pagination',
+      containerId: paginationId,
       currentPage: 1,
       totalPages: 0,
       totalItems: 0,
       pageSize: PAGE_SIZE,
-      onPageChange: 'changeDiscountsPage'
+      onPageChange
     });
     return;
   }
 
   emptyView.classList.add('hidden');
-  container.innerHTML = items.map(item => {
-    const orderUrl = item.order_action_url || '#';
-    const hasPromo = item.promo_type && item.promo_type !== '無';
-    const ratingBadge = item.rating_value
-      ? `<span class="shrink-0 inline-flex items-center gap-1.5 rounded-full bg-amber-50 dark:bg-amber-950/50 px-2.5 py-1.5 text-xs font-bold text-amber-700 dark:text-amber-300 whitespace-nowrap" title="店家評分">
-          <i data-lucide="star" class="w-3.5 h-3.5 fill-amber-400 text-amber-400"></i>
-          ${escapeHtml(String(item.rating_value))} (${escapeHtml(String(item.review_count || 0))})
-        </span>` : '';
-
-    return `
-      <article class="radar-card group flex h-full flex-col justify-between rounded-3xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-5 sm:p-6 shadow-sm overflow-hidden">
-        <div>
-          <div class="flex items-start justify-between gap-3">
-            <div class="flex min-w-0 flex-1 items-start gap-3">
-              <span class="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300">
-                <i data-lucide="store" class="h-5 w-5"></i>
-              </span>
-              <div class="min-w-0 flex-1">
-                <h3 class="text-lg sm:text-xl font-extrabold leading-snug tracking-tight text-slate-900 dark:text-white break-words [overflow-wrap:anywhere]" title="${escapeHtml(item.store_name)}">
-                  ${escapeHtml(item.store_name)}
-                </h3>
-              </div>
-            </div>
-            ${ratingBadge}
-          </div>
-
-          <h4 class="mt-4 text-xl font-bold leading-snug text-slate-900 dark:text-slate-50 line-clamp-2 group-hover:text-emerald-700 dark:group-hover:text-emerald-300 transition-colors" title="${escapeHtml(item.product_name)}">
-            ${escapeHtml(item.product_name)}
-          </h4>
-          ${item.description ? `<p class="mt-2 text-xs leading-relaxed text-slate-500 dark:text-slate-400 line-clamp-2">${escapeHtml(item.description)}</p>` : ''}
-        </div>
-
-        <div class="mt-5 space-y-3 border-t border-slate-100 dark:border-slate-800 pt-4">
-          <div class="rounded-2xl bg-rose-50 dark:bg-rose-950/30 px-4 py-4" title="以近 7 天最高實質單價比較">
-            <div class="mb-2 text-sm font-bold text-slate-700 dark:text-slate-200">實質單價</div>
-            <div class="flex flex-wrap items-baseline gap-x-2.5 gap-y-2">
-              <span class="text-base font-semibold text-slate-400 dark:text-slate-500 line-through whitespace-nowrap">${window.UBER_DATA_CONTRACT.unitMoney(item.original_price)}</span>
-              <span class="text-base font-semibold text-slate-400 dark:text-slate-500">→</span>
-              <strong class="text-3xl sm:text-4xl font-black tracking-tight text-red-600 dark:text-red-400 whitespace-nowrap">${window.UBER_DATA_CONTRACT.unitMoney(item.current_price)}</strong>
-              <span class="inline-flex shrink-0 items-center rounded-full bg-red-600 px-3 py-1.5 text-sm font-black text-white whitespace-nowrap">↓${Number(item.discount_pct).toLocaleString('zh-TW', { maximumFractionDigits: 1 })}%</span>
-            </div>
-          </div>
-
-          <div class="flex flex-wrap items-center gap-2">
-            <span class="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 dark:bg-emerald-950/50 px-3 py-1.5 text-sm font-bold text-emerald-700 dark:text-emerald-300">
-              <i data-lucide="tag" class="h-3.5 w-3.5"></i>
-              每件省 ${window.UBER_DATA_CONTRACT.unitMoney(item.savings_amount)}
-            </span>
-            ${hasPromo ? `
-              <span class="inline-flex items-center gap-1.5 rounded-full border border-purple-100 dark:border-purple-800 bg-purple-50 dark:bg-purple-950/50 px-3 py-1.5 text-sm font-bold text-purple-700 dark:text-purple-300">
-                <i data-lucide="gift" class="h-3.5 w-3.5"></i>
-                ${escapeHtml(item.promo_type)}
-              </span>
-            ` : ''}
-          </div>
-
-          <div class="grid grid-cols-2 gap-2.5 pt-2">
-            <button type="button" data-action="history" data-args="${escapeHtml(JSON.stringify([item.store_uuid || item.store_id || '', item.product_uuid || item.product_id, item.product_name, item.store_name, orderUrl]))}" class="flex min-w-0 items-center justify-center gap-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 px-3 py-3 text-sm font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors">
-              <i data-lucide="line-chart" class="h-4 w-4 shrink-0"></i>
-              價格走勢
-            </button>
-            <a href="${escapeHtml(safeOrderUrl(orderUrl))}" target="_blank" rel="noopener noreferrer" data-action="order" data-args="${escapeHtml(JSON.stringify([orderUrl, item.product_name, item.store_name]))}" class="flex min-w-0 items-center justify-center gap-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 px-3 py-3 text-sm font-bold text-white shadow-md shadow-emerald-600/15 transition-all active:scale-95">
-              前往下單
-              <i data-lucide="external-link" class="h-4 w-4 shrink-0"></i>
-            </a>
-          </div>
-        </div>
-      </article>
-    `;
-  }).join('');
-
+  container.innerHTML = items.map(renderCard).join('');
   renderPaginationComponent({
-    containerId: 'discounts-pagination',
+    containerId: paginationId,
     currentPage: page,
     totalPages,
     totalItems: unknownTotal ? null : total,
-    hasNextPage: APP_STATE.discountsHasNext || false,
+    hasNextPage: Boolean(hasNext),
     pageSize: PAGE_SIZE,
-    onPageChange: 'changeDiscountsPage'
+    onPageChange
   });
-
   lucide.createIcons();
+}
+
+function renderDiscountCard(item) {
+  const orderUrl = item.order_action_url || '#';
+  const hasPromo = item.promo_type && item.promo_type !== '無';
+  const ratingBadge = item.rating_value
+    ? `<span class="shrink-0 inline-flex items-center gap-1.5 rounded-full bg-amber-50 dark:bg-amber-950/50 px-2.5 py-1.5 text-xs font-bold text-amber-700 dark:text-amber-300 whitespace-nowrap" title="店家評分">
+        <i data-lucide="star" class="w-3.5 h-3.5 fill-amber-400 text-amber-400"></i>
+        ${escapeHtml(String(item.rating_value))} (${escapeHtml(String(item.review_count || 0))})
+      </span>` : '';
+
+  return `
+    <article class="radar-card group flex h-full flex-col justify-between rounded-3xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-5 sm:p-6 shadow-sm overflow-hidden">
+      <div>
+        <div class="flex items-start justify-between gap-3">
+          <div class="flex min-w-0 flex-1 items-start gap-3">
+            <span class="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300">
+              <i data-lucide="store" class="h-5 w-5"></i>
+            </span>
+            <div class="min-w-0 flex-1">
+              <h3 class="text-lg sm:text-xl font-extrabold leading-snug tracking-tight text-slate-900 dark:text-white break-words [overflow-wrap:anywhere]" title="${escapeHtml(item.store_name)}">
+                ${escapeHtml(item.store_name)}
+              </h3>
+            </div>
+          </div>
+          ${ratingBadge}
+        </div>
+
+        <h4 class="mt-4 text-xl font-bold leading-snug text-slate-900 dark:text-slate-50 line-clamp-2 group-hover:text-emerald-700 dark:group-hover:text-emerald-300 transition-colors" title="${escapeHtml(item.product_name)}">
+          ${escapeHtml(item.product_name)}
+        </h4>
+        ${item.description ? `<p class="mt-2 text-xs leading-relaxed text-slate-500 dark:text-slate-400 line-clamp-2">${escapeHtml(item.description)}</p>` : ''}
+      </div>
+
+      <div class="mt-5 space-y-3 border-t border-slate-100 dark:border-slate-800 pt-4">
+        <div class="rounded-2xl bg-rose-50 dark:bg-rose-950/30 px-4 py-4" title="以近 7 天最高實質單價比較">
+          <div class="mb-2 text-sm font-bold text-slate-700 dark:text-slate-200">實質單價</div>
+          <div class="flex flex-wrap items-baseline gap-x-2.5 gap-y-2">
+            <span class="text-base font-semibold text-slate-400 dark:text-slate-500 line-through whitespace-nowrap">${window.UBER_DATA_CONTRACT.unitMoney(item.original_price)}</span>
+            <span class="text-base font-semibold text-slate-400 dark:text-slate-500">→</span>
+            <strong class="text-3xl sm:text-4xl font-black tracking-tight text-red-600 dark:text-red-400 whitespace-nowrap">${window.UBER_DATA_CONTRACT.unitMoney(item.current_price)}</strong>
+            <span class="inline-flex shrink-0 items-center rounded-full bg-red-600 px-3 py-1.5 text-sm font-black text-white whitespace-nowrap">↓${Number(item.discount_pct).toLocaleString('zh-TW', { maximumFractionDigits: 1 })}%</span>
+          </div>
+        </div>
+
+        <div class="flex flex-wrap items-center gap-2">
+          <span class="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 dark:bg-emerald-950/50 px-3 py-1.5 text-sm font-bold text-emerald-700 dark:text-emerald-300">
+            <i data-lucide="tag" class="h-3.5 w-3.5"></i>
+            每件省 ${window.UBER_DATA_CONTRACT.unitMoney(item.savings_amount)}
+          </span>
+          ${hasPromo ? `
+            <span class="inline-flex items-center gap-1.5 rounded-full border border-purple-100 dark:border-purple-800 bg-purple-50 dark:bg-purple-950/50 px-3 py-1.5 text-sm font-bold text-purple-700 dark:text-purple-300">
+              <i data-lucide="gift" class="h-3.5 w-3.5"></i>
+              ${escapeHtml(item.promo_type)}
+            </span>
+          ` : ''}
+        </div>
+
+        <div class="grid grid-cols-2 gap-2.5 pt-2">
+          <button type="button" data-action="history" data-args="${escapeHtml(JSON.stringify([item.store_uuid || item.store_id || '', item.product_uuid || item.product_id, item.product_name, item.store_name, orderUrl]))}" class="flex min-w-0 items-center justify-center gap-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 px-3 py-3 text-sm font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors">
+            <i data-lucide="line-chart" class="h-4 w-4 shrink-0"></i>
+            價格走勢
+          </button>
+          <a href="${escapeHtml(safeOrderUrl(orderUrl))}" target="_blank" rel="noopener noreferrer" data-action="order" data-args="${escapeHtml(JSON.stringify([orderUrl, item.product_name, item.store_name]))}" class="flex min-w-0 items-center justify-center gap-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 px-3 py-3 text-sm font-bold text-white shadow-md shadow-emerald-600/15 transition-all active:scale-95">
+            前往下單
+            <i data-lucide="external-link" class="h-4 w-4 shrink-0"></i>
+          </a>
+        </div>
+      </div>
+    </article>
+  `;
+}
+
+function renderDiscounts() {
+  const items = APP_STATE.discounts || [];
+  const statMaxSavingsEl = document.getElementById('stat-max-savings');
+  if (statMaxSavingsEl && items.length > 0) {
+    const maxSavings = Number(APP_STATE.stats?.max_savings_twd || 0);
+    statMaxSavingsEl.textContent = maxSavings > 0 ? `現省最高 $${Math.round(maxSavings)}` : '尚無同批次統計';
+  }
+
+  renderPagedSection({
+    gridId: 'discounts-grid',
+    emptyId: 'discounts-empty',
+    paginationId: 'discounts-pagination',
+    items,
+    page: APP_STATE.discountsPage || 1,
+    rawTotal: APP_STATE.discountsTotal,
+    hasNext: APP_STATE.discountsHasNext,
+    onPageChange: 'changeDiscountsPage',
+    renderCard: renderDiscountCard
+  });
 }
 
 // -----------------------------------------------------------------------------
@@ -428,97 +462,69 @@ function changeStoresPage(page) {
   smoothScrollToTab('tab-stores');
 }
 
-function renderNewStores() {
-  const container = document.getElementById('new-stores-grid');
-  const emptyView = document.getElementById('new-stores-empty');
-  const items = APP_STATE.filteredStores || [];
-  const page = APP_STATE.storesPage || 1;
-  const unknownTotal = APP_STATE.storesTotal == null;
-  const total = APP_STATE.storesTotal ?? items.length;
-  const totalPages = unknownTotal ? page + (APP_STATE.storesHasNext ? 1 : 0) : (Math.ceil(total / PAGE_SIZE) || 1);
+function renderStoreCard(store) {
+  const ratingHtml = store.rating_value
+    ? `<span class="inline-flex items-center gap-1 text-xs text-amber-500 font-bold bg-amber-50 dark:bg-amber-950/80 px-2 py-0.5 rounded-lg"><i data-lucide="star" class="w-3.5 h-3.5 fill-amber-400"></i>${store.rating_value} (${store.review_count || 0})</span>`
+    : '<span class="text-xs text-slate-400">尚無評分</span>';
 
-  const counterEl = document.getElementById('new-stores-counter');
-  if (counterEl) {
-    counterEl.textContent = unknownTotal
-      ? `至少 ${((page - 1) * PAGE_SIZE + items.length).toLocaleString()} 間店家`
-      : `${total.toLocaleString()} 間店家`;
-  }
-
-  if (total === 0) {
-    container.innerHTML = '';
-    emptyView.classList.remove('hidden');
-    renderPaginationComponent({
-      containerId: 'new-stores-pagination',
-      currentPage: 1,
-      totalPages: 0,
-      totalItems: 0,
-      pageSize: PAGE_SIZE,
-      onPageChange: 'changeStoresPage'
-    });
-    return;
-  }
-
-  emptyView.classList.add('hidden');
-  container.innerHTML = items.map(store => {
-    const ratingHtml = store.rating_value
-      ? `<span class="inline-flex items-center gap-1 text-xs text-amber-500 font-bold bg-amber-50 dark:bg-amber-950/80 px-2 py-0.5 rounded-lg"><i data-lucide="star" class="w-3.5 h-3.5 fill-amber-400"></i>${store.rating_value} (${store.review_count || 0})</span>`
-      : '<span class="text-xs text-slate-400">尚無評分</span>';
-
-    return `
-      <div class="radar-card bg-white dark:bg-slate-900 rounded-2xl p-5 border border-emerald-100 dark:border-emerald-950/60 shadow-sm flex flex-col justify-between group">
-        <div>
-          <div class="flex items-start justify-between gap-2 mb-2">
-            <span class="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-bold text-white bg-emerald-600">
-              <i data-lucide="sparkles" class="w-3 h-3"></i>${APP_STATE.filters.storeScope === 'all' ? '目前可查詢' : '近七日首次發現'}
-            </span>
-            ${ratingHtml}
-          </div>
-
-          <h3 class="text-lg font-bold text-slate-900 dark:text-white group-hover:text-emerald-600 dark:group-hover:text-emerald-400 transition-colors">
-            ${escapeHtml(store.store_name)}
-          </h3>
-
-          <div class="mt-2 space-y-1 text-xs text-slate-500 dark:text-slate-400">
-            <div class="flex items-center gap-1.5 truncate">
-              <i data-lucide="map-pin" class="w-3.5 h-3.5 text-slate-400 shrink-0"></i>
-              <span>${escapeHtml(store.locality || '')} ${escapeHtml(store.street_address || '')}</span>
-            </div>
-            <div class="flex items-center gap-1.5 truncate">
-              <i data-lucide="utensils-crossed" class="w-3.5 h-3.5 text-slate-400 shrink-0"></i>
-              <span>${escapeHtml(store.cuisines || '特色餐飲')}</span>
-            </div>
-            <div class="flex items-center gap-1.5">
-              <i data-lucide="calendar-days" class="w-3.5 h-3.5 text-slate-400 shrink-0"></i>
-              <span>首次發現日期：<strong class="font-semibold text-slate-700 dark:text-slate-200">${escapeHtml(formatListingDate(store.first_seen))}</strong></span>
-            </div>
-          </div>
+  return `
+    <div class="radar-card bg-white dark:bg-slate-900 rounded-2xl p-5 border border-emerald-100 dark:border-emerald-950/60 shadow-sm flex flex-col justify-between group">
+      <div>
+        <div class="flex items-start justify-between gap-2 mb-2">
+          <span class="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-bold text-white bg-emerald-600">
+            <i data-lucide="sparkles" class="w-3 h-3"></i>${APP_STATE.filters.storeScope === 'all' ? '目前可查詢' : '近七日首次發現'}
+          </span>
+          ${ratingHtml}
         </div>
 
-        <div class="pt-4 mt-3 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between">
-          <span class="text-xs font-medium text-slate-600 dark:text-slate-300">
-            ${store.total_menu_items == null ? '菜單品項待查詢' : `菜單共 <strong>${store.total_menu_items}</strong> 道菜品`}
-          </span>
+        <h3 class="text-lg font-bold text-slate-900 dark:text-white group-hover:text-emerald-600 dark:group-hover:text-emerald-400 transition-colors">
+          ${escapeHtml(store.store_name)}
+        </h3>
 
-          <a href="${escapeHtml(safeOrderUrl(store.order_action_url || store.store_url || '#'))}" target="_blank" rel="noopener noreferrer" data-action="order" data-args="${escapeHtml(JSON.stringify([store.order_action_url || store.store_url || '', '', store.store_name]))}" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold bg-emerald-50 text-emerald-700 hover:bg-emerald-100 dark:bg-emerald-950 dark:text-emerald-300 dark:hover:bg-emerald-900 transition-colors">
-            <span>瀏覽店家</span>
-            <i data-lucide="arrow-up-right" class="w-3.5 h-3.5"></i>
-          </a>
+        <div class="mt-2 space-y-1 text-xs text-slate-500 dark:text-slate-400">
+          <div class="flex items-center gap-1.5 truncate">
+            <i data-lucide="map-pin" class="w-3.5 h-3.5 text-slate-400 shrink-0"></i>
+            <span>${escapeHtml(store.locality || '')} ${escapeHtml(store.street_address || '')}</span>
+          </div>
+          <div class="flex items-center gap-1.5 truncate">
+            <i data-lucide="utensils-crossed" class="w-3.5 h-3.5 text-slate-400 shrink-0"></i>
+            <span>${escapeHtml(store.cuisines || '特色餐飲')}</span>
+          </div>
+          <div class="flex items-center gap-1.5">
+            <i data-lucide="calendar-days" class="w-3.5 h-3.5 text-slate-400 shrink-0"></i>
+            <span>首次發現日期：<strong class="font-semibold text-slate-700 dark:text-slate-200">${escapeHtml(formatListingDate(store.first_seen))}</strong></span>
+          </div>
         </div>
       </div>
-    `;
-  }).join('');
 
-  renderPaginationComponent({
-    containerId: 'new-stores-pagination',
-    currentPage: page,
-    totalPages,
-    totalItems: unknownTotal ? null : total,
-    hasNextPage: APP_STATE.storesHasNext || false,
-    pageSize: PAGE_SIZE,
-    onPageChange: 'changeStoresPage'
+      <div class="pt-4 mt-3 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between">
+        <span class="text-xs font-medium text-slate-600 dark:text-slate-300">
+          ${store.total_menu_items == null ? '菜單品項待查詢' : `菜單共 <strong>${store.total_menu_items}</strong> 道菜品`}
+        </span>
+
+        <a href="${escapeHtml(safeOrderUrl(store.order_action_url || store.store_url || '#'))}" target="_blank" rel="noopener noreferrer" data-action="order" data-args="${escapeHtml(JSON.stringify([store.order_action_url || store.store_url || '', '', store.store_name]))}" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold bg-emerald-50 text-emerald-700 hover:bg-emerald-100 dark:bg-emerald-950 dark:text-emerald-300 dark:hover:bg-emerald-900 transition-colors">
+          <span>瀏覽店家</span>
+          <i data-lucide="arrow-up-right" class="w-3.5 h-3.5"></i>
+        </a>
+      </div>
+    </div>
+  `;
+}
+
+function renderNewStores() {
+  renderPagedSection({
+    gridId: 'new-stores-grid',
+    emptyId: 'new-stores-empty',
+    paginationId: 'new-stores-pagination',
+    counterId: 'new-stores-counter',
+    counterUnit: '間店家',
+    items: APP_STATE.filteredStores || [],
+    page: APP_STATE.storesPage || 1,
+    rawTotal: APP_STATE.storesTotal,
+    hasNext: APP_STATE.storesHasNext,
+    onPageChange: 'changeStoresPage',
+    renderCard: renderStoreCard
   });
-
-  lucide.createIcons();
 }
 
 // -----------------------------------------------------------------------------
@@ -553,111 +559,83 @@ function changeProductsPage(page) {
   smoothScrollToTab('tab-products');
 }
 
-function renderNewProducts() {
-  const container = document.getElementById('new-products-grid');
-  const emptyView = document.getElementById('new-products-empty');
-  const items = APP_STATE.filteredProducts || [];
-  const page = APP_STATE.productsPage || 1;
-  const unknownTotal = APP_STATE.productsTotal == null;
-  const total = APP_STATE.productsTotal ?? items.length;
-  const totalPages = unknownTotal ? page + (APP_STATE.productsHasNext ? 1 : 0) : (Math.ceil(total / PAGE_SIZE) || 1);
+function renderNewProductCard(prod) {
+  const promoInfo = productPromo(prod);
+  const hasPromo = promoInfo.isPromo;
+  const hasQtyPromo = promoInfo.totalQty > 1;
+  const unitPrice = promoInfo.displayPrice;
+  const discountLabel = promoInfo.discountText ? `折合 ${promoInfo.discountText}` : '';
 
-  const counterEl = document.getElementById('new-products-counter');
-  if (counterEl) {
-    counterEl.textContent = unknownTotal
-      ? `至少 ${((page - 1) * PAGE_SIZE + items.length).toLocaleString()} 道新品`
-      : `${total.toLocaleString()} 道新品`;
-  }
-
-  if (total === 0) {
-    container.innerHTML = '';
-    emptyView.classList.remove('hidden');
-    renderPaginationComponent({
-      containerId: 'new-products-pagination',
-      currentPage: 1,
-      totalPages: 0,
-      totalItems: 0,
-      pageSize: PAGE_SIZE,
-      onPageChange: 'changeProductsPage'
-    });
-    return;
-  }
-
-  emptyView.classList.add('hidden');
-  container.innerHTML = items.map(prod => {
-    const promoInfo = productPromo(prod);
-    const hasPromo = promoInfo.isPromo;
-    const hasQtyPromo = promoInfo.totalQty > 1;
-    const unitPrice = promoInfo.displayPrice;
-    const discountLabel = promoInfo.discountText ? `折合 ${promoInfo.discountText}` : '';
-
-    return `
-      <div class="radar-card bg-white dark:bg-slate-900 rounded-2xl p-5 border border-blue-100 dark:border-blue-950/60 shadow-sm flex flex-col justify-between group">
-        <div>
-          <div class="flex items-center justify-between gap-2 mb-2">
-            <div class="flex items-center gap-1.5 flex-wrap">
-              ${hasPromo ? `
-                <span class="inline-flex items-center gap-0.5 text-[11px] font-bold px-1.5 py-0.5 rounded-md bg-purple-50 text-purple-700 dark:bg-purple-950/80 dark:text-purple-300 border border-purple-200 dark:border-purple-800">
-                  <i data-lucide="gift" class="w-3 h-3"></i>${escapeHtml(prod.promo_type)}
-                </span>
-              ` : ''}
-              ${discountLabel ? `
-                <span class="inline-block text-[11px] font-bold px-1.5 py-0.5 rounded-md bg-red-50 text-red-600 dark:bg-red-950/80 dark:text-red-300 border border-red-200 dark:border-red-800">
-                  ${escapeHtml(discountLabel)}
-                </span>
-              ` : ''}
-            </div>
-            <div class="flex items-baseline gap-0.5">
-              <span class="text-xs font-mono font-bold text-slate-900 dark:text-white bg-slate-100 dark:bg-slate-800 px-2 py-0.5 rounded-md">
-                ${window.UBER_DATA_CONTRACT.money(unitPrice)}
+  return `
+    <div class="radar-card bg-white dark:bg-slate-900 rounded-2xl p-5 border border-blue-100 dark:border-blue-950/60 shadow-sm flex flex-col justify-between group">
+      <div>
+        <div class="flex items-center justify-between gap-2 mb-2">
+          <div class="flex items-center gap-1.5 flex-wrap">
+            ${hasPromo ? `
+              <span class="inline-flex items-center gap-0.5 text-[11px] font-bold px-1.5 py-0.5 rounded-md bg-purple-50 text-purple-700 dark:bg-purple-950/80 dark:text-purple-300 border border-purple-200 dark:border-purple-800">
+                <i data-lucide="gift" class="w-3 h-3"></i>${escapeHtml(prod.promo_type)}
               </span>
-              ${hasQtyPromo ? `<span class="text-[10px] text-slate-400">/件</span>` : ''}
-            </div>
+            ` : ''}
+            ${discountLabel ? `
+              <span class="inline-block text-[11px] font-bold px-1.5 py-0.5 rounded-md bg-red-50 text-red-600 dark:bg-red-950/80 dark:text-red-300 border border-red-200 dark:border-red-800">
+                ${escapeHtml(discountLabel)}
+              </span>
+            ` : ''}
           </div>
-
-          <h4 class="text-base font-bold text-slate-900 dark:text-white group-hover:text-blue-600 dark:group-hover:text-blue-400 transition-colors">
-            ${escapeHtml(prod.product_name)}
-          </h4>
-
-          <div class="mt-2 space-y-1.5 text-xs font-normal leading-5 text-slate-500 dark:text-slate-400">
-            <div class="flex items-center gap-1.5">
-              <i data-lucide="store" class="w-3.5 h-3.5 shrink-0"></i>
-              <span class="truncate">${escapeHtml(prod.store_name)}</span>
-            </div>
-            <div class="flex items-center gap-1.5">
-              <i data-lucide="calendar-days" class="w-3.5 h-3.5 shrink-0"></i>
-              <span>商品上架日期：${escapeHtml(formatListingDate(prod.listing_started_at || prod.first_seen))}</span>
-            </div>
-            <div class="flex items-center gap-1.5">
-              <i data-lucide="calendar-days" class="w-3.5 h-3.5 shrink-0"></i>
-              <span>店家首次發現日期：${escapeHtml(formatListingDate(prod.store_first_seen))}</span>
-            </div>
+          <div class="flex items-baseline gap-0.5">
+            <span class="text-xs font-mono font-bold text-slate-900 dark:text-white bg-slate-100 dark:bg-slate-800 px-2 py-0.5 rounded-md">
+              ${window.UBER_DATA_CONTRACT.money(unitPrice)}
+            </span>
+            ${hasQtyPromo ? `<span class="text-[10px] text-slate-400">/件</span>` : ''}
           </div>
-
-          ${prod.description ? `<p class="text-xs text-slate-500 dark:text-slate-400 line-clamp-2 mt-2">${escapeHtml(prod.description)}</p>` : ''}
         </div>
 
-        <div class="pt-3 mt-3 border-t border-slate-100 dark:border-slate-800 flex items-center justify-end">
-          <a href="${escapeHtml(safeOrderUrl(prod.order_action_url || '#'))}" target="_blank" rel="noopener noreferrer" data-action="order" data-args="${escapeHtml(JSON.stringify([prod.order_action_url || '', prod.product_name, prod.store_name]))}" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold bg-blue-600 hover:bg-blue-700 text-white shadow-md shadow-blue-600/20 transition-all active:scale-95">
-            <span>前往點餐</span>
-            <i data-lucide="external-link" class="w-3.5 h-3.5"></i>
-          </a>
+        <h4 class="text-base font-bold text-slate-900 dark:text-white group-hover:text-blue-600 dark:group-hover:text-blue-400 transition-colors">
+          ${escapeHtml(prod.product_name)}
+        </h4>
+
+        <div class="mt-2 space-y-1.5 text-xs font-normal leading-5 text-slate-500 dark:text-slate-400">
+          <div class="flex items-center gap-1.5">
+            <i data-lucide="store" class="w-3.5 h-3.5 shrink-0"></i>
+            <span class="truncate">${escapeHtml(prod.store_name)}</span>
+          </div>
+          <div class="flex items-center gap-1.5">
+            <i data-lucide="calendar-days" class="w-3.5 h-3.5 shrink-0"></i>
+            <span>商品上架日期：${escapeHtml(formatListingDate(prod.listing_started_at || prod.first_seen))}</span>
+          </div>
+          <div class="flex items-center gap-1.5">
+            <i data-lucide="calendar-days" class="w-3.5 h-3.5 shrink-0"></i>
+            <span>店家首次發現日期：${escapeHtml(formatListingDate(prod.store_first_seen))}</span>
+          </div>
         </div>
+
+        ${prod.description ? `<p class="text-xs text-slate-500 dark:text-slate-400 line-clamp-2 mt-2">${escapeHtml(prod.description)}</p>` : ''}
       </div>
-    `;
-  }).join('');
 
-  renderPaginationComponent({
-    containerId: 'new-products-pagination',
-    currentPage: page,
-    totalPages,
-    totalItems: unknownTotal ? null : total,
-    hasNextPage: APP_STATE.productsHasNext || false,
-    pageSize: PAGE_SIZE,
-    onPageChange: 'changeProductsPage'
+      <div class="pt-3 mt-3 border-t border-slate-100 dark:border-slate-800 flex items-center justify-end">
+        <a href="${escapeHtml(safeOrderUrl(prod.order_action_url || '#'))}" target="_blank" rel="noopener noreferrer" data-action="order" data-args="${escapeHtml(JSON.stringify([prod.order_action_url || '', prod.product_name, prod.store_name]))}" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold bg-blue-600 hover:bg-blue-700 text-white shadow-md shadow-blue-600/20 transition-all active:scale-95">
+          <span>前往點餐</span>
+          <i data-lucide="external-link" class="w-3.5 h-3.5"></i>
+        </a>
+      </div>
+    </div>
+  `;
+}
+
+function renderNewProducts() {
+  renderPagedSection({
+    gridId: 'new-products-grid',
+    emptyId: 'new-products-empty',
+    paginationId: 'new-products-pagination',
+    counterId: 'new-products-counter',
+    counterUnit: '道新品',
+    items: APP_STATE.filteredProducts || [],
+    page: APP_STATE.productsPage || 1,
+    rawTotal: APP_STATE.productsTotal,
+    hasNext: APP_STATE.productsHasNext,
+    onPageChange: 'changeProductsPage',
+    renderCard: renderNewProductCard
   });
-
-  lucide.createIcons();
 }
 
 // -----------------------------------------------------------------------------
@@ -702,105 +680,77 @@ function changePromosPage(page) {
   smoothScrollToTab('tab-promos');
 }
 
-function renderPromotions() {
-  const container = document.getElementById('promos-grid');
-  const emptyView = document.getElementById('promos-empty');
-  const items = APP_STATE.filteredPromotions || [];
-  const page = APP_STATE.promosPage || 1;
-  const unknownTotal = APP_STATE.promosTotal == null;
-  const total = APP_STATE.promosTotal ?? items.length;
-  const totalPages = unknownTotal ? page + (APP_STATE.promosHasNext ? 1 : 0) : (Math.ceil(total / PAGE_SIZE) || 1);
+function renderPromotionCard(p) {
+  const promoInfo = productPromo(p);
+  const eff = promoInfo.effPrice;
+  const discountLabel = promoInfo.totalQty > 1 && promoInfo.discountText ? `折合 ${promoInfo.discountText}` : '';
+  const multiUnit = promoInfo.totalQty > 1;
 
-  const counterEl = document.getElementById('promos-counter');
-  if (counterEl) {
-    counterEl.textContent = unknownTotal
-      ? `至少 ${((page - 1) * PAGE_SIZE + items.length).toLocaleString()} 筆特惠`
-      : `${total.toLocaleString()} 筆特惠`;
-  }
-
-  if (total === 0) {
-    container.innerHTML = '';
-    emptyView.classList.remove('hidden');
-    renderPaginationComponent({
-      containerId: 'promos-pagination',
-      currentPage: 1,
-      totalPages: 0,
-      totalItems: 0,
-      pageSize: PAGE_SIZE,
-      onPageChange: 'changePromosPage'
-    });
-    return;
-  }
-
-  emptyView.classList.add('hidden');
-  container.innerHTML = items.map(p => {
-    const promoInfo = productPromo(p);
-    const eff = promoInfo.effPrice;
-    const discountLabel = promoInfo.totalQty > 1 && promoInfo.discountText ? `折合 ${promoInfo.discountText}` : '';
-    const multiUnit = promoInfo.totalQty > 1;
-
-    return `
-      <div class="radar-card bg-white dark:bg-slate-900 rounded-2xl p-5 border border-purple-100 dark:border-purple-950/60 shadow-sm flex flex-col justify-between group">
-        <div>
-          <div class="flex items-center justify-between gap-2 mb-2">
-            <span class="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-bold text-white badge-promo">
-              <i data-lucide="gift" class="w-3 h-3"></i>
-              ${escapeHtml(isPlatformPromotion(p) ? (p.promo_type && p.promo_type !== '無' ? p.promo_type : '多件優惠') : `FoodRadar 實質降價 ${Number(p.discount_pct).toFixed(1)}%`)}
-            </span>
-            ${isVerifiedPriceDeal(p) && isPlatformPromotion(p) ? `<span class="text-[11px] font-bold text-rose-600">另有實質降價 ${Number(p.discount_pct).toFixed(1)}%</span>` : ''}
-          </div>
-
-          <div class="flex items-center justify-between gap-1 mb-1">
-            <h3 class="text-sm font-semibold text-slate-600 dark:text-slate-400 flex items-center gap-1 truncate">
-              <i data-lucide="store" class="w-3.5 h-3.5 text-slate-400 shrink-0"></i>
-              <span class="truncate">${escapeHtml(p.store_name)}</span>
-            </h3>
-          </div>
-
-          <div class="flex items-center gap-3">
-            <h4 class="text-base font-bold text-slate-900 dark:text-white group-hover:text-purple-600 dark:group-hover:text-purple-400 transition-colors line-clamp-2">
-              ${escapeHtml(p.product_name)}
-            </h4>
-          </div>
-          ${p.cart_promo_label ? `<p class="mt-1 text-[11px] text-slate-500 dark:text-slate-400">另有滿額活動：${escapeHtml(p.cart_promo_label)}（不計入單品折扣）</p>` : ''}
+  return `
+    <div class="radar-card bg-white dark:bg-slate-900 rounded-2xl p-5 border border-purple-100 dark:border-purple-950/60 shadow-sm flex flex-col justify-between group">
+      <div>
+        <div class="flex items-center justify-between gap-2 mb-2">
+          <span class="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-bold text-white badge-promo">
+            <i data-lucide="gift" class="w-3 h-3"></i>
+            ${escapeHtml(isPlatformPromotion(p) ? (p.promo_type && p.promo_type !== '無' ? p.promo_type : '多件優惠') : `FoodRadar 實質降價 ${Number(p.discount_pct).toFixed(1)}%`)}
+          </span>
+          ${isVerifiedPriceDeal(p) && isPlatformPromotion(p) ? `<span class="text-[11px] font-bold text-rose-600">另有實質降價 ${Number(p.discount_pct).toFixed(1)}%</span>` : ''}
         </div>
 
-        <div class="pt-3 mt-3 border-t border-slate-100 dark:border-slate-800">
-          <div class="flex items-baseline justify-between mb-3">
-            <div>
-              <div class="text-xs text-slate-400">平台售價 ${window.UBER_DATA_CONTRACT.money(p.price)}${multiUnit ? `（活動共 ${promoInfo.totalQty} 件）` : ''}</div>
-              ${p.display_original_price > p.price ? `<div class="text-xs text-slate-500">平台刪除線參考價 <s>${window.UBER_DATA_CONTRACT.money(p.display_original_price)}</s>（非七日歷史價）</div>` : ''}
-              <div class="text-xl font-black text-purple-600 dark:text-purple-400 font-mono">
-                ${multiUnit ? '平均單件成本' : '優惠售價'} ${window.UBER_DATA_CONTRACT.money(multiUnit ? eff : p.price)}
-              </div>
-            </div>
-            ${discountLabel ? `
-              <span class="text-xs font-bold px-2.5 py-1 rounded-lg bg-purple-50 text-purple-700 dark:bg-purple-950 dark:text-purple-300 border border-purple-200 dark:border-purple-800">
-                ${escapeHtml(discountLabel)}
-              </span>
-            ` : ''}
-          </div>
-
-          <a href="${escapeHtml(safeOrderUrl(p.order_action_url || '#'))}" target="_blank" rel="noopener noreferrer" data-action="order" data-args="${escapeHtml(JSON.stringify([p.order_action_url || '', p.product_name, p.store_name]))}" class="w-full py-2 rounded-xl text-xs font-semibold bg-purple-600 hover:bg-purple-700 text-white shadow-md shadow-purple-600/20 transition-all flex items-center justify-center gap-1.5 active:scale-95">
-            <span>前往搶購</span>
-            <i data-lucide="external-link" class="w-3.5 h-3.5"></i>
-          </a>
+        <div class="flex items-center justify-between gap-1 mb-1">
+          <h3 class="text-sm font-semibold text-slate-600 dark:text-slate-400 flex items-center gap-1 truncate">
+            <i data-lucide="store" class="w-3.5 h-3.5 text-slate-400 shrink-0"></i>
+            <span class="truncate">${escapeHtml(p.store_name)}</span>
+          </h3>
         </div>
+
+        <div class="flex items-center gap-3">
+          <h4 class="text-base font-bold text-slate-900 dark:text-white group-hover:text-purple-600 dark:group-hover:text-purple-400 transition-colors line-clamp-2">
+            ${escapeHtml(p.product_name)}
+          </h4>
+        </div>
+        ${p.cart_promo_label ? `<p class="mt-1 text-[11px] text-slate-500 dark:text-slate-400">另有滿額活動：${escapeHtml(p.cart_promo_label)}（不計入單品折扣）</p>` : ''}
       </div>
-    `;
-  }).join('');
 
-  renderPaginationComponent({
-    containerId: 'promos-pagination',
-    currentPage: page,
-    totalPages,
-    totalItems: unknownTotal ? null : total,
-    hasNextPage: APP_STATE.promosHasNext || false,
-    pageSize: PAGE_SIZE,
-    onPageChange: 'changePromosPage'
+      <div class="pt-3 mt-3 border-t border-slate-100 dark:border-slate-800">
+        <div class="flex items-baseline justify-between mb-3">
+          <div>
+            <div class="text-xs text-slate-400">平台售價 ${window.UBER_DATA_CONTRACT.money(p.price)}${multiUnit ? `（活動共 ${promoInfo.totalQty} 件）` : ''}</div>
+            ${p.display_original_price > p.price ? `<div class="text-xs text-slate-500">平台刪除線參考價 <s>${window.UBER_DATA_CONTRACT.money(p.display_original_price)}</s>（非七日歷史價）</div>` : ''}
+            <div class="text-xl font-black text-purple-600 dark:text-purple-400 font-mono">
+              ${multiUnit ? '平均單件成本' : '優惠售價'} ${window.UBER_DATA_CONTRACT.money(multiUnit ? eff : p.price)}
+            </div>
+          </div>
+          ${discountLabel ? `
+            <span class="text-xs font-bold px-2.5 py-1 rounded-lg bg-purple-50 text-purple-700 dark:bg-purple-950 dark:text-purple-300 border border-purple-200 dark:border-purple-800">
+              ${escapeHtml(discountLabel)}
+            </span>
+          ` : ''}
+        </div>
+
+        <a href="${escapeHtml(safeOrderUrl(p.order_action_url || '#'))}" target="_blank" rel="noopener noreferrer" data-action="order" data-args="${escapeHtml(JSON.stringify([p.order_action_url || '', p.product_name, p.store_name]))}" class="w-full py-2 rounded-xl text-xs font-semibold bg-purple-600 hover:bg-purple-700 text-white shadow-md shadow-purple-600/20 transition-all flex items-center justify-center gap-1.5 active:scale-95">
+          <span>前往搶購</span>
+          <i data-lucide="external-link" class="w-3.5 h-3.5"></i>
+        </a>
+      </div>
+    </div>
+  `;
+}
+
+function renderPromotions() {
+  renderPagedSection({
+    gridId: 'promos-grid',
+    emptyId: 'promos-empty',
+    paginationId: 'promos-pagination',
+    counterId: 'promos-counter',
+    counterUnit: '筆特惠',
+    items: APP_STATE.filteredPromotions || [],
+    page: APP_STATE.promosPage || 1,
+    rawTotal: APP_STATE.promosTotal,
+    hasNext: APP_STATE.promosHasNext,
+    onPageChange: 'changePromosPage',
+    renderCard: renderPromotionCard
   });
-
-  lucide.createIcons();
 }
 
 // -----------------------------------------------------------------------------
