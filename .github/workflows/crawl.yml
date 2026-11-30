@@ -45,8 +45,7 @@ jobs:
           python -m unittest discover -s tests -p 'test_db_stage_source.py' -v
           python -m unittest discover -s tests -p 'test_db_stage_integration.py' -v
           python -m unittest discover -s tests -p 'test_relational_overlay_v9.py' -v
-          python -m unittest discover -s tests -p 'test_adaptive_threads.py' -v
-          python -m unittest discover -s tests -p 'test_save_crawl_settings.py' -v
+          python -m unittest discover -s tests -p 'test_fixed_threads.py' -v
           python -m unittest discover -s tests -p 'test_parallel_worker_slots.py' -v
           python -m unittest discover -s tests -p 'test_batch_crawl.py' -v
           python -m unittest discover -s tests -p 'test_catalog_complete.py' -v
@@ -67,7 +66,6 @@ jobs:
     outputs:
       batch_count: ${{ steps.plan.outputs.batch_count }}
       matrix: ${{ steps.plan.outputs.matrix }}
-      initial_threads: ${{ steps.plan.outputs.initial_threads }}
       epoch: ${{ steps.plan.outputs.epoch }}
     steps:
       - name: 確認舊版執行已停止後才開始資料作業
@@ -122,10 +120,9 @@ jobs:
           set -euo pipefail
           count=$(jq -er '.owner_count | select(. == 15)' data/discovery/discovery.json)
           matrix=$(jq -cn --argjson count "$count" '{include:[range(0;$count) | {shard:.,worker:(.+1|tostring|if length==1 then "0"+. else . end)}]}')
-          value=$(python scripts/save_crawl_settings.py --read)
           epoch=$(sha256sum data/discovery/discovery.json | cut -c1-16)
-          printf 'batch_count=%s\nmatrix=%s\ninitial_threads=%s\nepoch=%s\n' "$count" "$matrix" "$value" "$epoch" >> "$GITHUB_OUTPUT"
-          echo "共用任務池由固定 $count 台工作機動態領取，每台持續執行及學習，初始執行緒 $value" >> "$GITHUB_STEP_SUMMARY"
+          printf 'batch_count=%s\nmatrix=%s\nepoch=%s\n' "$count" "$matrix" "$epoch" >> "$GITHUB_OUTPUT"
+          echo "共用任務池由固定 $count 台工作機動態領取，每台最多 8 個執行緒，不使用學習值" >> "$GITHUB_STEP_SUMMARY"
       - name: 上傳全機器共用店家清單
         uses: actions/upload-artifact@v4
         with:
@@ -168,7 +165,6 @@ jobs:
       - name: 動態爬取、本機保存全部原始資料
         env:
           FR_CRAWL_WAVE: '0'
-          FOODRADAR_INITIAL_THREADS: ${{ needs.discover_once.outputs.initial_threads }}
           FOODRADAR_CATALOG_429_RETRIES: '10'
           FOODRADAR_STORE_RETRIES: '9'
         run: python src/batch_crawl.py worker --index ${{ matrix.shard }}
@@ -240,16 +236,9 @@ jobs:
         with:
           name: foodradar-shared-feed-${{ needs.discover_once.outputs.epoch }}
           path: data/discovery
-      - name: 讀取同次 RUN 本工作機既有學習成果（如有）
-        uses: actions/download-artifact@v4
-        continue-on-error: true
-        with:
-          name: fr-worker-${{ needs.discover_once.outputs.epoch }}-${{ matrix.shard }}-w00
-          path: data/previous-worker-learning
       - name: 動態爬取、本機保存全部原始資料
         env:
           FR_CRAWL_WAVE: '1'
-          FOODRADAR_INITIAL_THREADS: ${{ needs.discover_once.outputs.initial_threads }}
           FOODRADAR_CATALOG_429_RETRIES: '10'
           FOODRADAR_STORE_RETRIES: '9'
         run: python src/batch_crawl.py worker --index ${{ matrix.shard }}

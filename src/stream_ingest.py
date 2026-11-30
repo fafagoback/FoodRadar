@@ -259,7 +259,7 @@ def run(source_run_id=None):
         shutil.rmtree(discovery / "raw")
         for a in workers:
             with gh.zip(a, stage) as (z, names):
-                # Empty artifacts still carry real timing / API / learning evidence.
+                # Empty artifacts still carry real timing and API evidence.
                 # Ignore stale recovery artifacts with unaccepted nonempty leases.
                 if not reuse and a["name"] not in accepted:
                     if json.loads(z.read("batch.json")).get("records") != {}:
@@ -294,19 +294,12 @@ def run(source_run_id=None):
             "public_ip": summary.get("public_ip"), "feed_pages": shared["feed_pages"],
             "shared_discovery_digest": digest, "shared_owners": owners,
             "discovered_store_uuids": ids, "assigned_store_uuids": sorted(s["store_uuid"] for s in stores),
-            "stores": stores, "thread_learning": summary.get("thread_learning", {}),
+            "stores": stores, "thread_limit": summary.get("thread_limit", 8),
             "api": summary.get("api", {}), "responses": checks_by_worker[index],
             "worker_waves": summary.get("wave_count", 0), "worker_ips": summary.get("worker_ips", []),
             "artifact_uploads": summary.get("artifact_uploads", 0), "timing": summary.get("timing", {}),
             "sb_queue": summary.get("sb_queue", {})}
         (folder / "shard.json").write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
-    # Persist the verified 15-worker learning BEFORE the HF upload.
-    # Replaying old artifacts must not rewrite the current setting.
-    if not reuse and source_run == os.environ.get("GITHUB_RUN_ID"):
-        import subprocess
-        import sys
-        subprocess.run([sys.executable, str(ROOT / "scripts" / "save_crawl_settings.py")],
-                       check=True)
     verified=merge_shards(config, parts, count=15, discovery_file=discovery_file, upload_raw=True,
                  prepared_archive=archive_path, verified_checks=checks_by_worker,
                  batch_override=batch)

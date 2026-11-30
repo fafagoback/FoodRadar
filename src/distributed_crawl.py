@@ -26,7 +26,7 @@ from discovery_coverage import get_points,validate_points,merge_store_points,COU
 from menu_core import canonical_store_uuid, global_limiter
 from raw_capture import archive_and_upload, fetch_store_raw
 from release_policy import failure_budget_allows
-from adaptive_threads import run_adaptive, valid_threads, DEFAULT_THREADS, mean_best
+from worker_threads import MAX_WORKER_THREADS, run_fixed
 from crawl_batches import plan_batches, MAX_BATCHES, MAX_PARALLEL
 from crawl_transport import TransportPool
 
@@ -398,15 +398,12 @@ def capture_shard(config: dict, index: int, count: int, root: Path = ROOT,
                 "failed": sum(s.get("success") is not True for s in captured),
                 "api": global_limiter.snapshot(),
             }, ensure_ascii=False), flush=True)
-    initial = int(os.getenv("FOODRADAR_INITIAL_THREADS", str(DEFAULT_THREADS)))
-    if not valid_threads(initial):
-        raise ValueError("Invalid FOODRADAR_INITIAL_THREADS")
     try:
-        thread_learning = run_adaptive(assigned, capture_one, global_limiter, initial, completed_one)
+        run_fixed(assigned, capture_one, completed_one)
     finally:
         transport.close()
     captured.sort(key=lambda row: row["store_uuid"])
-    print("FOODRADAR_THREAD_LEARNING=" + json.dumps(thread_learning), flush=True)
+    print("FOODRADAR_WORKER_THREADS=" + str(MAX_WORKER_THREADS), flush=True)
     checksums = {
         p.relative_to(raw).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
         for p in sorted(raw.rglob("*.body"))
@@ -424,7 +421,7 @@ def capture_shard(config: dict, index: int, count: int, root: Path = ROOT,
         "discovered_store_uuids": sorted(discovered),
         "assigned_store_uuids": sorted(assigned),
         "stores": captured,
-        "thread_learning": thread_learning,
+        "thread_limit": MAX_WORKER_THREADS,
         "responses": checksums,
         "api": global_limiter.snapshot(),
     }
@@ -693,12 +690,7 @@ def merge_shards(config: dict, input_dir: Path, count: int = 15,
     complete = not failures
     report = {
         "batch": batch, "runners": count, "max_parallel_runners": min(count, MAX_PARALLEL),
-        "learned_initial_threads": mean_best([m.get("thread_learning") or {} for m in metadata]),
-        "learning_samples": sum((m.get("thread_learning") or {}).get("optimal_threads") is not None for m in metadata),
-        "worker_learning": [{"worker": m["shard_index"]+1,
-            **{k: (m.get("thread_learning") or {}).get(k) for k in
-               ("initial_threads","optimal_threads","target","lower","upper","events")}}
-            for m in metadata],
+        "thread_limit_per_runner": MAX_WORKER_THREADS,
         "feed_union": len(all_discovered),
         "captured_stores": len(stores), "verified_stores": len(successes),
         "owner_discovery_gap": len(owner_missing),

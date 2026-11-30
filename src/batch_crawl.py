@@ -10,7 +10,7 @@ import re
 import threading
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from pathlib import Path
-from adaptive_threads import AdaptiveThreads, DEFAULT_THREADS, valid_threads
+from worker_threads import MAX_WORKER_THREADS
 from crawl_queue import artifact_name
 from crawl_transport import TransportPool
 from distributed_crawl import ROOT, load_shared_discovery, public_ip
@@ -80,27 +80,8 @@ def capture_worker(config, index, discovery_file, queue=None, root=ROOT,
         raise ValueError("Static ownership is not allowed")
     wave = int(os.getenv("FR_CRAWL_WAVE", "0"))
     owner = f"{index}-{uuid.uuid4().hex}"
-    # Every store slot is independent. Finished slots immediately take new stores.
-    # Production must use the run's value fetched from Supabase.
-    if os.getenv("FR_QUEUE_BACKEND") == "sb":
-        initial = int(os.environ["FOODRADAR_INITIAL_THREADS"])
-    else:
-        initial = int(os.getenv("FOODRADAR_INITIAL_THREADS", str(DEFAULT_THREADS)))
-    if not valid_threads(initial):
-        raise ValueError("Invalid initial thread count")
-    ctrl = AdaptiveThreads(initial)
-    current_snapshot = {**global_limiter.snapshot(), "completed_stores": 0}
-    prior_path = root / "data" / "previous-worker-learning" / "summary.json"
-    if wave > 0 and prior_path.is_file():
-        from dynamic_crawl import validate_learning_summary
-        prior_doc = json.loads(prior_path.read_text(encoding="utf-8"))
-        ctrl.resume(validate_learning_summary(prior_doc, state, index, wave - 1),
-                    time.monotonic(), current_snapshot)
-        print("FOODRADAR_THREAD_LEARNING_RESUMED=" + json.dumps({
-            "worker": index + 1, "wave": wave, "target": ctrl.target,
-            "best": ctrl.best}), flush=True)
-    else:
-        ctrl.reset(time.monotonic(), current_snapshot)
+    # Fixed maximum, never read from Supabase or a prior run.
+    worker_threads = MAX_WORKER_THREADS
     transport = TransportPool()
     active, finished, uncommitted = {}, {}, {}
     reserved = deque()
@@ -151,11 +132,10 @@ def capture_worker(config, index, discovery_file, queue=None, root=ROOT,
             next_probe=0.0
             empty_delay=0.6
             drained=False
-            with ThreadPoolExecutor(max_workers=max(1, len(ids))) as pool, ThreadPoolExecutor(max_workers=1) as coordinator:
+            with ThreadPoolExecutor(max_workers=worker_threads) as pool, ThreadPoolExecutor(max_workers=1) as coordinator:
                 while True:
                     now=time.monotonic()
                     snap=global_limiter.snapshot()
-                    ctrl.observe(now, {**snap, "completed_stores": len(finished)}, len(active) >= ctrl.target, len(active))
                     if pending_exchange is not None and pending_exchange.done():
                         jobs,drained,elapsed=pending_exchange.result()
                         claim_seconds+=elapsed
@@ -170,7 +150,7 @@ def capture_worker(config, index, discovery_file, queue=None, root=ROOT,
                             next_probe=now+empty_delay
                             empty_delay=min(2.5,empty_delay*1.4)
                     if snap["cooldown_remaining_seconds"]<=0:
-                        while reserved and len(active) < ctrl.target:
+                        while reserved and len(active) < worker_threads:
                             kind,sid,key,lease=reserved.popleft()
                             active[pool.submit(one,kind,sid,key,lease)]=(kind,sid,key)
                     if not active and not reserved and not uncommitted and not uncommitted_sections and pending_exchange is None:
@@ -183,7 +163,7 @@ def capture_worker(config, index, discovery_file, queue=None, root=ROOT,
                     # Report completed stores and refill every available slot independently.
                     # Each row is an independent whole-store lease. Fill every free
                     # slot in one atomic RPC; never reserve beyond live capacity.
-                    free=max(0, ctrl.target-len(active)-len(reserved))
+                    free=max(0, worker_threads-len(active)-len(reserved))
                     if snap["cooldown_remaining_seconds"]>0:
                         free=0
                     done_count=len(uncommitted)+sum(map(len,uncommitted_sections.values()))
@@ -203,7 +183,6 @@ def capture_worker(config, index, discovery_file, queue=None, root=ROOT,
                             jobs,done=queue.exchange(owner,index,slots,stores,sections)
                             return jobs,done,time.monotonic()-begin
                         pending_exchange=coordinator.submit(do_exchange)
-                    ctrl.observe(time.monotonic(), {**global_limiter.snapshot(), "completed_stores": len(finished)}, len(active) >= ctrl.target, len(active))
                     waiting=set(active)
                     if pending_exchange is not None:
                         waiting.add(pending_exchange)
@@ -215,7 +194,6 @@ def capture_worker(config, index, discovery_file, queue=None, root=ROOT,
                         done=set()
                     if idle_start is not None:
                         idle_seconds+=time.monotonic()-idle_start
-                    ctrl.observe(time.monotonic(), {**global_limiter.snapshot(), "completed_stores": len(finished)}, len(active) >= ctrl.target, len(active))
                     for future in done:
                         if future not in active:
                             continue
@@ -236,11 +214,10 @@ def capture_worker(config, index, discovery_file, queue=None, root=ROOT,
         else:
             # Claim no more than the available execution slots. Store bodies remain
             # local until a single final worker artifact upload.
-            with ThreadPoolExecutor(max_workers=max(1, len(ids))) as pool, ThreadPoolExecutor(max_workers=1) as coordinator:
+            with ThreadPoolExecutor(max_workers=worker_threads) as pool, ThreadPoolExecutor(max_workers=1) as coordinator:
                 while True:
                     now = time.monotonic()
                     snap = global_limiter.snapshot()
-                    ctrl.observe(now, {**snap, "completed_stores": len(finished)}, len(active) >= ctrl.target, len(active))
                     if claim_future is not None and claim_future.done():
                         rows, elapsed = claim_future.result()
                         claim_seconds += elapsed
@@ -253,7 +230,7 @@ def capture_worker(config, index, discovery_file, queue=None, root=ROOT,
                         local_commit_seconds += elapsed
                         sync_future = None
                     if snap["cooldown_remaining_seconds"] <= 0:
-                        while reserved and len(active) < ctrl.target:
+                        while reserved and len(active) < worker_threads:
                             kind, sid, key, lease = reserved.popleft()
                             active[pool.submit(one, kind, sid, key, lease)] = (kind, sid, key)
                     if status_future is not None and status_future.done():
@@ -290,7 +267,7 @@ def capture_worker(config, index, discovery_file, queue=None, root=ROOT,
                         sync_future = coordinator.submit(sync)
                     if (snap["cooldown_remaining_seconds"] <= 0
                             and claim_future is None and now >= next_claim_at):
-                        free_slots = max(0, ctrl.target - len(active) - len(reserved))
+                        free_slots = max(0, worker_threads - len(active) - len(reserved))
                         if free_slots and not reserved and not uncommitted and not uncommitted_sections and sync_future is None:
                             claim_future = coordinator.submit(claim, free_slots)
                     if (not active and not reserved and not uncommitted and not uncommitted_sections and claim_future is None
@@ -309,7 +286,6 @@ def capture_worker(config, index, discovery_file, queue=None, root=ROOT,
                     done, _ = wait(waiting, timeout=.25, return_when=FIRST_COMPLETED)
                     if idle_start is not None:
                         idle_seconds += time.monotonic() - idle_start
-                    ctrl.observe(time.monotonic(), {**global_limiter.snapshot(), "completed_stores": len(finished)}, len(active) >= ctrl.target, len(active))
                     for future in done:
                         if future not in active:
                             continue
@@ -337,7 +313,7 @@ def capture_worker(config, index, discovery_file, queue=None, root=ROOT,
     recorded = sum(v for k, v in counts.items() if k != "retry_response")
     summary = {"run_id": state["run_id"], "source_sha": state["source_sha"],
                "epoch": state["epoch"], "shard_index": index, "public_ip": public_ip(),
-               "thread_learning": ctrl.report(), "api": global_limiter.snapshot(),
+               "thread_limit": worker_threads, "api": global_limiter.snapshot(),
                "captured_raw_http_responses": recorded,
                "captured_raw_http_by_type": counts,
                "completed": len(finished), "sections_completed": sum(len(x) for x in section_finished.values()),

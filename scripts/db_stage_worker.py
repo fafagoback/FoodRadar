@@ -26,6 +26,7 @@ sys.path.insert(0,str(ROOT/"src"))
 from db_task_pool import DBTaskPool
 from raw_capture import _decode_verified_store
 from menu_core import canonical_store_uuid
+from worker_threads import db_threads
 
 
 def verified_response(raw_dir, relative, expected):
@@ -144,8 +145,8 @@ def work(index,source_run,batch,plan,pool=None):
     pulse=threading.Thread(target=heartbeat,daemon=True)
     pulse.start()
     out_path=output/"documents.jsonl.zst"
-    # Use the runner's available CPU capacity rather than an invented thread cap.
-    parallel=max(1,len(os.sched_getaffinity(0)) if hasattr(os,"sched_getaffinity") else (os.cpu_count() or 1))
+    # Fixed maximum eight DB decoding slots (also bounded by CPU availability).
+    parallel=db_threads()
     active={}
     def decode(claim,folder):
         source=claim["source"]

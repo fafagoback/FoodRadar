@@ -78,7 +78,7 @@ class ParallelWorkerSlotTests(unittest.TestCase):
              patch("batch_crawl.public_ip", return_value="test"), \
              patch("batch_crawl.TransportPool"), \
              patch("batch_crawl.global_limiter") as limiter, \
-             patch.dict("os.environ", {"FOODRADAR_INITIAL_THREADS": str(parallel)}):
+             patch.dict("os.environ", {"FOODRADAR_INITIAL_THREADS": "128"}):
             limiter.snapshot.return_value = snapshot
             summary = capture_worker({}, 0, Path(tmp)/"discovery.json", queue=q,
                                      root=Path(tmp), capture=capture)
@@ -90,19 +90,17 @@ class ParallelWorkerSlotTests(unittest.TestCase):
         self.assertEqual(len(started), len(ids))
         self.assertEqual(set(saved["records"]), set(ids))
         self.assertEqual(summary["completed"], len(ids))
-        self.assertEqual(summary["thread_learning"]["initial_threads"], parallel)
+        self.assertEqual(summary["thread_limit"], 8)
         self.assertEqual(q.max_claim_slots, parallel)
 
     def test_independent_refill_for_dynamic_worker_counts(self):
-        for parallel in (4, 8, 16, 32, 64, 96):
+        for parallel in (8,):
             with self.subTest(worker_threads=parallel):
                 self.run_slots(parallel)
 
-    def test_reject_invalid_worker_thread_limit(self):
-        from adaptive_threads import valid_threads
-        self.assertFalse(valid_threads(0))
-        self.assertTrue(valid_threads(65))
-        self.assertTrue(valid_threads(128))
+    def test_fixed_worker_thread_limit(self):
+        from worker_threads import MAX_WORKER_THREADS
+        self.assertEqual(MAX_WORKER_THREADS,8)
 
 
 if __name__ == "__main__":

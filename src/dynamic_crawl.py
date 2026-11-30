@@ -15,7 +15,7 @@ import uuid
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from pathlib import Path
 
-from adaptive_threads import AdaptiveThreads, DEFAULT_THREADS, valid_threads
+from worker_threads import MAX_WORKER_THREADS
 from crawl_queue import SharedGitQueue, HEARTBEAT_SECONDS, initial_state, artifact_name, validate_batch_group
 from crawl_transport import TransportPool
 from distributed_crawl import ROOT, load_shared_discovery, public_ip, _validate_references
@@ -110,24 +110,6 @@ def validate_task_document(doc, state, sid, lease, actual_checks):
     return doc
 
 
-def validate_learning_summary(doc,state,index,wave):
-    for k,v in (("run_id",state["run_id"]),("source_sha",state["source_sha"]),
-                ("epoch",state["epoch"]),("shard_index",index),("wave",wave)):
-        if doc.get(k)!=v:raise ValueError("Saved thread learning identity mismatch")
-    return doc["thread_learning"]
-
-def restore_worker_learning(storage,state,index,wave):
-    if wave==0:return None
-    for previous in range(wave-1,-1,-1):
-        name=f"fr-worker-{state['epoch']}-{index}-w{previous:02d}"
-        with tempfile.TemporaryDirectory() as folder:
-            found=storage("recover",name,folder)
-            if found is None:continue
-            doc=json.loads((Path(folder)/"summary.json").read_text())
-            return validate_learning_summary(doc,state,index,previous)
-    return None
-
-
 def capture_worker(config, index, discovery_file, queue=None, storage=artifact,
                    root=ROOT, capture=fetch_store_raw):
     shared, digest, ids = shared_identity(discovery_file)
@@ -140,17 +122,7 @@ def capture_worker(config, index, discovery_file, queue=None, storage=artifact,
     if owners is not None:
         raise ValueError("Preassigned stores are forbidden in dynamic worker")
     owner = f"{index}-{uuid.uuid4().hex}"
-    initial = int(os.getenv("FOODRADAR_INITIAL_THREADS", str(DEFAULT_THREADS)))
-    if not valid_threads(initial):
-        raise ValueError("Invalid initial threads")
-    ctrl = AdaptiveThreads(initial)
-    ctrl.reset(time.monotonic(), {**global_limiter.snapshot(), "completed_stores": 0})
     wave=int(os.getenv("FR_CRAWL_WAVE","0"))
-    prior=restore_worker_learning(storage,state,index,wave)
-    if prior is not None:
-        ctrl.resume(prior,time.monotonic(),global_limiter.snapshot())
-        print("FOODRADAR_THREADS_RESUMED="+json.dumps({"worker":index,"wave":wave,
-            "target":ctrl.target,"optimal_threads":ctrl.best}),flush=True)
     transport = TransportPool()
     storage=ArtifactBudget(storage,int(os.getenv('FOODRADAR_ARTIFACT_BUDGET','450')))
     broker = (CatalogBroker(queue,state,discovered,owner,index,storage,transport.session)
@@ -219,15 +191,13 @@ def capture_worker(config, index, discovery_file, queue=None, storage=artifact,
     next_poll = 0.0
     has_pending = True
     try:
-        with ThreadPoolExecutor(max_workers=max(1, len(ids))) as pool:
+        with ThreadPoolExecutor(max_workers=MAX_WORKER_THREADS) as pool:
             while True:
                 if heartbeat_errors:
                     raise RuntimeError("Lease heartbeat failed") from heartbeat_errors[0]
                 now = time.monotonic()
                 snap = global_limiter.snapshot()
-                if snap["rate_limit_events"] > ctrl.baseline["rate_limit_events"]:
-                    ctrl.observe(now, {**snap, "completed_stores": captured_count}, False)
-                free = ctrl.target - len(active)
+                free = MAX_WORKER_THREADS - len(active)
                 if storage.exhausted and not active:
                     break
                 if not storage.exhausted and free > 0 and snap["cooldown_remaining_seconds"] <= 0 and now >= next_poll:
@@ -255,8 +225,6 @@ def capture_worker(config, index, discovery_file, queue=None, storage=artifact,
                         next_poll = 0
                 if active:
                     done, _ = wait(active, timeout=.25, return_when=FIRST_COMPLETED)
-                    ctrl.observe(time.monotonic(), {**global_limiter.snapshot(), "completed_stores": captured_count},
-                                 len(active) >= ctrl.target and has_pending)
                     for future in done:
                         task = active.pop(future)
                         try:
@@ -288,7 +256,7 @@ def capture_worker(config, index, discovery_file, queue=None, storage=artifact,
             queue.expire_owner(owner)
     summary = {"run_id": state["run_id"], "source_sha": state["source_sha"],
                "epoch": state["epoch"], "shard_index": index, "public_ip": public_ip(),
-               "thread_learning": ctrl.report(), "api": global_limiter.snapshot(),
+               "thread_limit": MAX_WORKER_THREADS, "api": global_limiter.snapshot(),
                "completed": captured_count, "wave":int(os.getenv("FR_CRAWL_WAVE","0")),
                "artifact_uploads":storage.used,"budget_exhausted":storage.exhausted,
                "catalog_helpers": broker.metrics if broker else {}}
@@ -315,11 +283,7 @@ def worker_reports(summary_dir,state,index):
     if len({r.get("wave",0) for r in reports})!=len(reports):
         raise ValueError("Duplicate logical worker wave")
     final=dict(reports[-1])
-    learning=[r.get("thread_learning") or {} for r in reports]
-    # A later 429 may have invalidated earlier learning.
-    chosen=learning[-1]
-    final["thread_learning"]={**chosen,"samples":sum((r.get("samples",[]) for r in learning),[]),
-                              "events":sum((r.get("events",[]) for r in learning),[])}
+    final["thread_limit"]=MAX_WORKER_THREADS
     api=dict(final.get("api") or {})
     for k in ("requests","successes","rate_limit_events"):
         api[k]=sum(r.get("api",{}).get(k,0) for r in reports)
@@ -488,7 +452,7 @@ def assemble(config, discovery_file, task_dir, summary_dir, output, queue=None):
                 "shared_discovery_digest": digest, "shared_owners": owners,
                 "discovered_store_uuids": ids,
                 "assigned_store_uuids": [s["store_uuid"] for s in stores],
-                "stores": stores, "thread_learning": summary.get("thread_learning", {}),
+                "stores": stores, "thread_limit": MAX_WORKER_THREADS,
                 "api": summary.get("api", {}), "responses": checks_by_worker[index],
                 "worker_waves":summary.get("wave_count",0),"worker_ips":summary.get("worker_ips",[]),
                  "artifact_uploads":summary.get("artifact_uploads",0),"timing":summary.get("timing",{})}

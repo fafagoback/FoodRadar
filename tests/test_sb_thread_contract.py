@@ -4,10 +4,13 @@ from pathlib import Path
 ROOT=Path(__file__).resolve().parents[1]
 
 class SupabaseThreadContract(unittest.TestCase):
-    def test_no_hardcoded_production_initial(self):
+    def test_eight_fixed_threads_and_no_sb_setting(self):
         src=(ROOT/"src"/"batch_crawl.py").read_text()
-        self.assertIn('initial = int(os.environ["FOODRADAR_INITIAL_THREADS"])',src)
-        self.assertIn('os.getenv("FR_QUEUE_BACKEND") == "sb"',src)
+        workflow=(ROOT/".github/workflows/crawl.yml").read_text()
+        self.assertIn('worker_threads = MAX_WORKER_THREADS',src)
+        self.assertNotIn('FOODRADAR_INITIAL_THREADS',src)
+        self.assertNotIn('save_crawl_settings.py',workflow)
+        self.assertNotIn('initial_threads:',workflow)
 
     def test_no_legacy_git_queue_fallback(self):
         import os,sys
