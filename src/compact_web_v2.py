@@ -127,6 +127,25 @@ class _TokenPools:
         return -1 if val is None else mapping[str(val)]
 
 
+def _read_compact_state_tables(
+    db: sqlite3.Connection, dec: zstd.ZstdDecompressor
+) -> tuple[dict, dict[bytes, tuple[list, list]], dict[bytes, dict]]:
+    raw_dicts = dict(db.execute("SELECT key, payload FROM dictionary").fetchall())
+    trained_raw = _unpack(dec.decompress(raw_dicts[PAYLOAD_KEY])) if PAYLOAD_KEY in raw_dicts else None
+    codec = PayloadCodec(trained_raw)
+    dicts = {k: _unpack(dec.decompress(v)) for k, v in raw_dicts.items() if k != PAYLOAD_KEY}
+    templates = Templates(dicts)
+    raw_stores = {}
+    for sid, blob in db.execute("SELECT store, payload FROM shop_state"):
+        header, rows = codec.unpack(blob)
+        raw_stores[bytes(sid)] = (header, templates.rows(rows))
+    raw_ph = {
+        bytes(sid): dict(codec.unpack(blob))
+        for sid, blob in db.execute("SELECT store, payload FROM price_history")
+    }
+    return dicts, raw_stores, raw_ph
+
+
 def _load_overlay_source(file: Path, dec: zstd.ZstdDecompressor) -> _OverlaySource | dict:
     with contextlib.closing(sqlite3.connect(file)) as db:
         meta_rows = {k: json.loads(v) for k, v in db.execute("SELECT key, value FROM relational_meta")}
@@ -141,12 +160,7 @@ def _load_overlay_source(file: Path, dec: zstd.ZstdDecompressor) -> _OverlaySour
                 "product_links": meta_rows["counts"]["links"],
             }
 
-        raw_dicts = dict(db.execute("SELECT key, payload FROM dictionary").fetchall())
-        trained_raw = _unpack(dec.decompress(raw_dicts[PAYLOAD_KEY])) if PAYLOAD_KEY in raw_dicts else None
-        codec = PayloadCodec(trained_raw)
-        dicts = {k: _unpack(dec.decompress(v)) for k, v in raw_dicts.items() if k != PAYLOAD_KEY}
-        templates = Templates(dicts)
-
+        dicts, raw_stores, raw_ph = _read_compact_state_tables(db, dec)
         f_blob = db.execute("SELECT payload FROM relational_frontend_index WHERE key='shops'").fetchone()
         if not f_blob:
             raise ValueError("Missing relational_frontend_index shops")
@@ -155,14 +169,6 @@ def _load_overlay_source(file: Path, dec: zstd.ZstdDecompressor) -> _OverlaySour
         price_rows = {
             int(r[0]): (int(r[1]), int(r[2]), int(r[3]), str(r[4]))
             for r in db.execute("SELECT id, original_cents, effective_cents, quantity, promotion FROM relational_prices")
-        }
-        raw_stores = {}
-        for sid, blob in db.execute("SELECT store, payload FROM shop_state"):
-            header, rows = codec.unpack(blob)
-            raw_stores[bytes(sid)] = (header, templates.rows(rows))
-        raw_ph = {
-            bytes(sid): dict(codec.unpack(blob))
-            for sid, blob in db.execute("SELECT store, payload FROM price_history")
         }
 
     return _OverlaySource(
@@ -177,6 +183,44 @@ def _load_overlay_source(file: Path, dec: zstd.ZstdDecompressor) -> _OverlaySour
         s_idx={c: i for i, c in enumerate(dicts["__store_columns"])},
         ck_names=dicts.get("catalog_key", []),
     )
+
+
+def _load_checkpoint_source(collection, dec: zstd.ZstdDecompressor) -> tuple[_OverlaySource, list[tuple]]:
+    from relational_overlay_v9 import project_overlay_inventory
+
+    if len(collection.parts) != 1:
+        raise ValueError("Only a single verified FR checkpoint shard is supported")
+    source_path = collection.parts[0].path
+    original_size = source_path.stat().st_size
+    projected = project_overlay_inventory(collection, include_sql_links=False)
+    with contextlib.closing(sqlite3.connect(f"file:{source_path.resolve()}?mode=ro", uri=True)) as db:
+        dicts, raw_stores, raw_ph = _read_compact_state_tables(db, dec)
+
+    store_full_rows = projected["store_full_rows"]
+    store_rows = {int(r[0]): bytes(r[1]) for r in store_full_rows}
+    counts = dict(projected["counts"])
+    meta_rows = {
+        "format": "foodradar-relational-overlay-v9",
+        "counts": counts,
+        "batch": collection.meta["latest_batch"],
+        "original_bytes": original_size,
+        "source_codec": "compact-original-v3",
+        "inventory_materialized": False,
+        "inventory_source": "canonical-compact-product-rows",
+    }
+    overlay = _OverlaySource(
+        meta_rows=meta_rows,
+        dicts=dicts,
+        f_shops=projected["fast_shops"],
+        store_rows=store_rows,
+        price_rows=projected["price_by_id"],
+        raw_stores=raw_stores,
+        raw_ph=raw_ph,
+        p_idx={c: i for i, c in enumerate(dicts["__product_columns"])},
+        s_idx={c: i for i, c in enumerate(dicts["__store_columns"])},
+        ck_names=dicts.get("catalog_key", []),
+    )
+    return overlay, store_full_rows
 
 
 def _sorted_with_map(values: set[str]) -> tuple[list[str], dict[str, int]]:
@@ -519,9 +563,12 @@ def _write_compacted_sqlite(
     shop_chunk_blobs: list[bytes],
     hist_chunk_blobs: list[bytes],
     meta_rows: dict,
+    *,
+    store_full_rows: list[tuple] | None = None,
 ) -> None:
     temp_file = file.with_suffix(file.suffix + ".compacting")
     temp_file.unlink(missing_ok=True)
+    file.parent.mkdir(parents=True, exist_ok=True)
     try:
         out = sqlite3.connect(temp_file)
         try:
@@ -555,10 +602,11 @@ def _write_compacted_sqlite(
                 CREATE TABLE shop_chunks(id INTEGER PRIMARY KEY, payload BLOB NOT NULL);
                 CREATE TABLE history_chunks(id INTEGER PRIMARY KEY, payload BLOB NOT NULL);
             """)
-            with contextlib.closing(sqlite3.connect(f"file:{file.resolve()}?mode=ro", uri=True)) as old_ro:
-                store_full_rows = old_ro.execute(
-                    "SELECT id, uuid, name, city, locality, lat, lon, rating, review_count, active FROM relational_stores ORDER BY id"
-                ).fetchall()
+            if store_full_rows is None:
+                with contextlib.closing(sqlite3.connect(f"file:{file.resolve()}?mode=ro", uri=True)) as old_ro:
+                    store_full_rows = old_ro.execute(
+                        "SELECT id, uuid, name, city, locality, lat, lon, rating, review_count, active FROM relational_stores ORDER BY id"
+                    ).fetchall()
             out.executemany(
                 "INSERT INTO relational_stores VALUES(?,?,?,?,?,?,?,?,?,?)",
                 store_full_rows,
@@ -592,16 +640,13 @@ def _write_compacted_sqlite(
         raise
 
 
-def pack_serving_sqlite(path: str | Path, *, zstd_level: int = 22) -> dict:
-    """Compact an overlay-v9 SQLite candidate in-place into compact-web-v2."""
-    file = Path(path)
-    dec = zstd.ZstdDecompressor()
-    enc = zstd.ZstdCompressor(level=zstd_level, write_content_size=True)
-
-    loaded = _load_overlay_source(file, dec)
-    if isinstance(loaded, dict):
-        return loaded
-
+def _compact_from_source(
+    file: Path,
+    loaded: _OverlaySource,
+    enc: zstd.ZstdCompressor,
+    *,
+    store_full_rows: list[tuple] | None = None,
+) -> dict:
     pools = _build_token_pools(loaded)
     shop_records, hist_records, shop_chunk_coords, hist_chunk_coords = _pack_shop_and_history_records(loaded, pools)
     index_shops, searchable_total = _build_frontend_index_shops(loaded, pools, shop_chunk_coords, hist_chunk_coords)
@@ -655,16 +700,48 @@ def pack_serving_sqlite(path: str | Path, *, zstd_level: int = 22) -> dict:
         shop_chunk_blobs,
         hist_chunk_blobs,
         meta_rows,
+        store_full_rows=store_full_rows,
     )
 
     return {
         "inventory_source": INVENTORY_SOURCE,
         "bytes": file.stat().st_size,
+        "original_bytes": meta_rows.get("original_bytes"),
         "product_links": counts["links"],
         "searchable_links": searchable_total,
+        "stores": counts["stores"],
+        "prices": counts["prices"],
+        "definitions": counts.get("definitions"),
+        "observations": counts.get("observations"),
+        "frontend_index_bytes": len(index_payload),
         "shop_chunks": len(shop_chunk_blobs),
         "history_chunks": len(hist_chunk_blobs),
     }
+
+
+def pack_serving_sqlite(path: str | Path, *, zstd_level: int = 22) -> dict:
+    """Compact an overlay-v9 SQLite candidate in-place into compact-web-v2."""
+    file = Path(path)
+    dec = zstd.ZstdDecompressor()
+    enc = zstd.ZstdCompressor(level=zstd_level, write_content_size=True)
+
+    loaded = _load_overlay_source(file, dec)
+    if isinstance(loaded, dict):
+        return loaded
+    return _compact_from_source(file, loaded, enc)
+
+
+def build_direct_compact_web_v2(
+    collection, target: str | Path, *, zstd_level: int = 22
+) -> dict:
+    """Build compact-web-v2 SQLite directly from a verified compact checkpoint."""
+    file = Path(target)
+    if file.exists():
+        raise FileExistsError("Refusing to overwrite an existing serving candidate")
+    dec = zstd.ZstdDecompressor()
+    enc = zstd.ZstdCompressor(level=zstd_level, write_content_size=True)
+    loaded, store_full_rows = _load_checkpoint_source(collection, dec)
+    return _compact_from_source(file, loaded, enc, store_full_rows=store_full_rows)
 
 
 def validate_compact_web_v2(db: sqlite3.Connection, meta_data: dict) -> None:

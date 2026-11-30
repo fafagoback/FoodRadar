@@ -686,6 +686,66 @@ class CatalogCompleteness(unittest.TestCase):
         self.assertEqual(session.calls, [(0, False), (60, False)])
         self.assertEqual(result["catalog_unique_skus"], 1)
 
+    def test_leaf_boundary_1000_inclusive_recovers_without_subsections(self):
+        """Real Watsons leaf: offset 960 -> next 1020, while offset 1000 is terminal."""
+        base = {"aisles": {"s": [{"catalogSectionUUID": "leaf"}]}}
+        class Leaf1000Session:
+            def __init__(self):
+                self.offsets = []
+            def post(self, url, json, headers, timeout):
+                off = json["pagingInfo"]["offset"]
+                self.offsets.append(off)
+                if off > 1000:
+                    raise AssertionError("Must never request offset > 1000")
+                if off == 0:
+                    return Response({"status": "success", "data": {
+                        "catalog": [{"payload": {"standardItemsPayload": {
+                            "catalogItems": [sample_item("sku-0", "Item 0", 10000)]}}}],
+                        "pagingInfo": {"hasMore": True, "offset": 960}}})
+                if off == 960:
+                    return Response({"status": "success", "data": {
+                        "catalog": [{"payload": {"standardItemsPayload": {
+                            "catalogItems": [sample_item("sku-960", "Item 960", 10000)]}}}],
+                        "pagingInfo": {"hasMore": True, "offset": 1020}}})
+                if off == 1000:
+                    return Response({"status": "success", "data": {
+                        "catalog": [{"payload": {"standardItemsPayload": {
+                            "catalogItems": [sample_item("sku-1000", "Item 1000", 10000)]}}}],
+                        "pagingInfo": {"hasMore": False}}})
+                raise AssertionError(f"Unexpected offset {off}")
+        session = Leaf1000Session()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            def save(directory, name, response):
+                p = directory / name
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_bytes(response.content)
+            result = capture_catalog(session, "store", base, root, {}, save)
+            self.assertTrue(result["catalog_complete"])
+            self.assertEqual(session.offsets, [0, 960, 1000])
+            self.assertEqual(result["catalog_unique_skus"], 3)
+            self.assertEqual(result["catalog_section_reports"][0]["mode"], "section_boundary_1000")
+
+    def test_leaf_boundary_1000_still_truncated_fails_closed(self):
+        base = {"aisles": {"s": [{"catalogSectionUUID": "leaf"}]}}
+        class TruncatedAt1000Session:
+            def __init__(self):
+                self.offsets = []
+            def post(self, url, json, headers, timeout):
+                off = json["pagingInfo"]["offset"]
+                self.offsets.append(off)
+                if off > 1000:
+                    raise AssertionError("Must never request offset > 1000")
+                return Response({"status": "success", "data": {
+                    "catalog": [{"payload": {"standardItemsPayload": {
+                        "catalogItems": [sample_item(f"sku-{off}", "Item", 10000)]}}}],
+                    "pagingInfo": {"hasMore": True, "offset": 1020 if off < 1000 else 1060}}})
+        session = TruncatedAt1000Session()
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaisesRegex(RuntimeError, "native subsection UUIDs unavailable"):
+                capture_catalog(session, "store", base, Path(tmp), {}, lambda a, b, c: None)
+        self.assertEqual(session.offsets, [0, 1000])
+
 
 def _item_ids(native):
     ids=set()

@@ -2,10 +2,13 @@
 import json
 import os
 import sys
-import urllib.parse
-import urllib.request
-import urllib.error
 import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+from oidc_rpc import fetch_oidc_token
 
 ENDPOINT = "https://unapiwajmgqqtdkixaab.supabase.co/functions/v1/fr-task-pool-clear"
 AUDIENCE = "foodradar:task-pool-clear"
@@ -25,12 +28,7 @@ def request_json(url, headers, body=None):
         time.sleep(2 ** attempt)
 
 def main():
-    oidc_url = os.environ["ACTIONS_ID_TOKEN_REQUEST_URL"]
-    separator = "&" if "?" in oidc_url else "?"
-    token_url = oidc_url + separator + urllib.parse.urlencode({"audience": AUDIENCE})
-    token = request_json(token_url, {
-        "Authorization": "Bearer " + os.environ["ACTIONS_ID_TOKEN_REQUEST_TOKEN"]
-    })["value"]
+    token = fetch_oidc_token(AUDIENCE, timeout=30)
     result = request_json(ENDPOINT, {
         "X-FR-Workflow-Token": token,
         "Content-Type": "application/json",

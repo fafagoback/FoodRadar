@@ -203,3 +203,48 @@ class BatchCrawlTests(unittest.TestCase):
             self.assertEqual(summary["completed"],2)
             self.assertCountEqual(q.reported,["a","b"])
 
+    def test_drained_worker_does_not_spam_exchange_while_long_store_finishes(self):
+        import threading
+        import time
+        import tempfile
+        from batch_crawl import capture_worker
+        state = initial_state("r", "epoch", "sha", ["fast", "slow"])
+        class Queue:
+            def __init__(self):
+                self.calls = 0
+                self.claimed = False
+            def read(self):
+                return state
+            def exchange(self, owner, worker, slots, stores, sections):
+                self.calls += 1
+                if not self.claimed:
+                    self.claimed = True
+                    return [
+                        ("store", "fast", None, {"token": "f" * 32, "worker": 0}),
+                        ("store", "slow", None, {"token": "s" * 32, "worker": 0}),
+                    ], True
+                return [], True
+        q = Queue()
+        slow_release = threading.Event()
+        def capture(item, raw, session_factory=None):
+            if item["store_uuid"] == "slow":
+                slow_release.wait(1.2)
+            return {"store_uuid": item["store_uuid"]}
+        def release_soon():
+            time.sleep(0.8)
+            slow_release.set()
+        threading.Thread(target=release_soon, daemon=True).start()
+        with tempfile.TemporaryDirectory() as tmp, \
+             patch("batch_crawl.shared_identity", return_value=({"run_id":"r","source_sha":"sha"}, "epoch", ["fast","slow"])), \
+             patch("batch_crawl.verify_queue"), \
+             patch("batch_crawl.load_shared_discovery", return_value=({"fast":{"store_uuid":"fast"},"slow":{"store_uuid":"slow"}},1,"epoch",None)), \
+             patch("batch_crawl.validate_task"), \
+             patch("batch_crawl.public_ip", return_value="local"), \
+             patch("batch_crawl.TransportPool"), \
+             patch("batch_crawl.global_limiter") as limiter:
+            limiter.snapshot.return_value = {"successes":0,"rate_limit_events":0,"cooldown_remaining_seconds":0,"interval_seconds":0.18}
+            summary = capture_worker({}, 0, Path(tmp)/"discovery.json", queue=q, root=Path(tmp), capture=capture)
+        self.assertEqual(summary["completed"], 2)
+        # 1 initial claim + 1 commit for fast + 1 commit for slow (no empty polling in between)
+        self.assertLessEqual(q.calls, 3)
+

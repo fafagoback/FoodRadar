@@ -88,16 +88,18 @@ class PipelineWiringTests(unittest.TestCase):
     def test_workflows_have_exclusive_responsibilities(self):
         jobs=self.crawl["jobs"]
         command="\n".join(s.get("run","") for s in jobs["db_merge"]["steps"])
-        for needle in ("hf_retention.py restore","db_stage_merge.py","build_relational_overlay_v9.py",
-                       "slim_relational_sqlite.py","publish_relational_overlay_v9.py"):
+        for needle in ("hf_retention.py restore","db_stage_merge.py","build_compact_web_db.py",
+                       "publish_relational_overlay_v9.py"):
             self.assertEqual(command.count(needle),1,needle)
+        self.assertNotIn("build_relational_overlay_v9.py",command)
+        self.assertNotIn("slim_relational_sqlite.py",command)
         self.assertNotIn("--verify-only",command)
         self.assertIn('--activate --expected-batch "$BATCH"',command)
         self.assertEqual(jobs["publish"]["with"]["expected_batch"],
                          "${{ needs.db_merge.outputs.published_batch }}")
         self.assertNotIn("secrets",jobs["publish"])
         page="\n".join(s.get("run","") for s in self.pages["jobs"]["release"]["steps"])
-        for needle in ("hf_retention.py","db_stage_merge.py","build_relational_overlay_v9.py",
+        for needle in ("hf_retention.py","db_stage_merge.py","build_compact_web_db.py","build_relational_overlay_v9.py",
                        "slim_relational_sqlite.py","publish_relational_overlay_v9.py","activate_relational_sqlite.py","DB/preview.json"):
             self.assertNotIn(needle,page)
         self.assertNotIn("HF_TOKEN",str(self.pages))
@@ -105,7 +107,7 @@ class PipelineWiringTests(unittest.TestCase):
         self.assertNotIn("test_pages_live_smoke.cjs",page)
         self.assertIn("DB/current.json",page)
         cleanup="\n".join(s.get("run","") for s in self.clean["jobs"]["cleanup"]["steps"])
-        for needle in ("db_stage_merge.py","build_relational_overlay_v9.py","publish_relational_overlay_v9.py","test_relational_main_browser.cjs"):
+        for needle in ("db_stage_merge.py","build_compact_web_db.py","build_relational_overlay_v9.py","publish_relational_overlay_v9.py","test_relational_main_browser.cjs"):
             self.assertNotIn(needle,cleanup)
         self.assertIn("hf_retention.py cleanup --dry-run",cleanup)
         self.assertIn("done=cleanup(HfApi",cleanup)
