@@ -1,9 +1,6 @@
 name: FoodRadar 01｜資料爬取與更新
 run-name: 'FoodRadar 01｜資料爬取與更新｜#${{ github.run_number }}${{ inputs.mode == ''verify'' && ''（離線測試）'' || '''' }}'
 on:
-  push:
-    branches: [main]
-    paths: ['.github/workflows/crawl.yml']
   workflow_dispatch:
     inputs:
       mode:
@@ -34,12 +31,10 @@ env:
 jobs:
   offline_verify:
     name: 離線驗證｜15 台、16/17、SQLite及三步驟接線（不爬取）
-    if: ${{ inputs.mode == 'verify' || (github.event_name == 'push' && contains(github.event.head_commit.message, 'FR_509_OFFLINE_CHECK')) }}
+    if: ${{ inputs.mode == 'verify' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-        with:
-          ref: 49a29fbcfa0363b05d5ea415ca0025910491d360
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
