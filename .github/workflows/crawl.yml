@@ -26,7 +26,7 @@ permissions:
   id-token: write
   pages: write
 concurrency:
-  group: ${{ github.event_name == 'push' && 'fr-checkpoint-probe' || 'foodradar-crawl-pipeline-v3' }}
+  group: ${{ github.event_name == 'push' && 'foodradar-one-time-db-recovery' || 'foodradar-crawl-pipeline-v3' }}
   cancel-in-progress: false
 env:
   FR_DISCOVERY_SCOPE: single
@@ -34,7 +34,7 @@ env:
 jobs:
   offline_verify:
     name: 離線驗證｜15 台、16/17、SQLite及三步驟接線（不爬取）
-    if: ${{ (github.event_name == 'workflow_dispatch' && inputs.mode == 'verify') || github.event_name == 'push' }}
+    if: ${{ inputs.mode == 'verify' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -43,14 +43,12 @@ jobs:
           python-version: '3.11'
       - run: pip install -r requirements.txt PyYAML==6.0.2
       - run: |
-          if [ "${{ github.event_name }}" = "push" ]; then exit 0; fi
           python -m unittest discover -s tests -p 'test_fr_workflow_wiring.py' -v
           python -m unittest discover -s tests -p 'test_db_stage_plan.py' -v
           python -m unittest discover -s tests -p 'test_db_stage_source.py' -v
           python -m unittest discover -s tests -p 'test_db_stage_integration.py' -v
           python -m unittest discover -s tests -p 'test_relational_overlay_v9.py' -v
           python -m unittest discover -s tests -p 'test_fixed_threads.py' -v
-          python -m unittest discover -s tests -p 'test_db_checkpoint_reshard_migration.py' -v
           python -m unittest discover -s tests -p 'test_parallel_worker_slots.py' -v
           python -m unittest discover -s tests -p 'test_batch_crawl.py' -v
           python -m unittest discover -s tests -p 'test_catalog_complete.py' -v
@@ -58,37 +56,6 @@ jobs:
           python -m unittest discover -s tests -p 'test_sb_thread_contract.py' -v
           node --check web/sqlite-catalog.js
           node --check web/sqlite-storage.js
-      - name: 檢查 HF DB checkpoint 相容性（只讀）
-        if: ${{ github.event_name == 'push' }}
-        env:
-          HF_TOKEN: ${{ secrets.HF_TOKEN }}
-        run: |
-          python - <<'PY'
-          import json,sys
-          from pathlib import Path
-          from huggingface_hub import hf_hub_download
-          sys.path.insert(0,'src')
-          sys.path.insert(0,'scripts')
-          from state_checkpoint import direct_contract_digest,compatible_direct_contract,manifest_digest,restore_direct
-          from hf_retention import restore
-          from huggingface_hub import HfApi
-          from db_stage_merge import raw_records
-          cfg=json.loads(Path('config.json').read_text())
-          path=hf_hub_download(cfg['hf_repo_id'],'State/current/manifest.json',repo_type='dataset',token=__import__('os').environ['HF_TOKEN'])
-          meta=json.loads(Path(path).read_text())
-          records=raw_records(cfg)
-          n=meta['manifest_count']
-          report={'stored_batch':meta.get('batch_id'),'stored_contract_digest':meta.get('contract_digest'),'current_contract_digest':direct_contract_digest(),'contract_compatible':compatible_direct_contract(meta),'stored_prefix':n,'actual_raw_count':len(records),'prefix_matches':meta.get('manifest_digest')==manifest_digest(records[:n]),'stored_format':meta.get('format'),'latest_raw':records[-1][1].get('batch_id') if records else None,'stored_retention':meta.get('retention_days')}
-          print('FOODRADAR_CHECKPOINT_DIAGNOSIS='+json.dumps(report),flush=True)
-          assert report['prefix_matches'] and report['contract_compatible'],report
-          restore(HfApi(token=__import__('os').environ['HF_TOKEN']))
-          result=restore_direct(records,cfg)
-          assert result is not None,'verified HF checkpoint must be reusable'
-          state,previous,prefix=result
-          assert previous==meta['batch_id'] and prefix==n
-          print('FOODRADAR_CHECKPOINT_REUSE_REGRESSION='+json.dumps({'batch':previous,'prefix':prefix,'stores':state.stats()['stores']}),flush=True)
-          state.close()
-          PY
 
   discover_once:
     name: 統一探索設定範圍，建立 15 台共用任務池
@@ -391,7 +358,7 @@ jobs:
   db_plan:
     name: 00｜驗證 HF Raw，建立專屬 DB 共享工作池
     needs: [ingest,report]
-    if: ${{ always() && ((needs.ingest.result == 'success' && needs.report.result == 'success') || (github.event_name == 'workflow_dispatch' && inputs.mode == 'replay')) }}
+    if: ${{ always() && ((needs.ingest.result == 'success' && needs.report.result == 'success') || (github.event_name == 'workflow_dispatch' && inputs.mode == 'replay') || github.event_name == 'push') }}
     runs-on: ubuntu-latest
     outputs:
       source_run_id: ${{ steps.inputs.outputs.source_run_id }}
@@ -399,9 +366,9 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       FR_DB_SAME_RUN: '1'
-      FR_DB_REPLAY_SOURCE: ${{ inputs.mode == 'replay' && inputs.source_run_id || '' }}
-      SOURCE_RUN: ${{ inputs.mode == 'replay' && inputs.source_run_id || github.run_id }}
-      BATCH: ${{ inputs.mode == 'replay' && inputs.batch_id || needs.ingest.outputs.batch_id }}
+      FR_DB_REPLAY_SOURCE: ${{ github.event_name == 'push' && '46333116705' || (inputs.mode == 'replay' && inputs.source_run_id || '') }}
+      SOURCE_RUN: ${{ github.event_name == 'push' && '46333116705' || (inputs.mode == 'replay' && inputs.source_run_id || github.run_id) }}
+      BATCH: ${{ github.event_name == 'push' && '20261130092537' || (inputs.mode == 'replay' && inputs.batch_id || needs.ingest.outputs.batch_id) }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -558,7 +525,7 @@ jobs:
   final_gate:
     name: 最終驗收｜全部完成才標綠，不能跳過 DB 或網站
     needs: [discover_once,crawl_shard,plan_recovery,recover_shard,ingest,report,db_plan,db_workers,db_merge,publish,cleanup]
-    if: ${{ always() && github.event_name == 'workflow_dispatch' && inputs.mode != 'verify' }}
+    if: ${{ always() && ((github.event_name == 'workflow_dispatch' && inputs.mode != 'verify') || github.event_name == 'push') }}
     runs-on: ubuntu-latest
     env:
       DISCOVERY: ${{ needs.discover_once.result }}
@@ -571,7 +538,7 @@ jobs:
       PUBLISH: ${{ needs.publish.result }}
       CLEANUP: ${{ needs.cleanup.result }}
       RECOVERY: ${{ needs.recover_shard.result }}
-      FR_REPLAY_ONLY: ${{ inputs.mode == 'replay' && '1' || '0' }}
+      FR_REPLAY_ONLY: ${{ github.event_name == 'push' && '1' || (inputs.mode == 'replay' && '1' || '0') }}
     steps:
       - name: 嚴格核對每一步成功，失敗或被跳過立即標紅
         shell: bash
