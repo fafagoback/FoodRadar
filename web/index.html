@@ -269,16 +269,7 @@
     <!-- 4. TAB 2: 新進店家速報 (New Stores) -->
     <!-- ================================================================= -->
     <section id="tab-stores" class="tab-content hidden space-y-5">
-      <div class="flex items-center justify-between flex-wrap gap-2">
-        <div>
-          <h2 class="text-lg font-bold text-slate-900 dark:text-white flex items-center gap-2">
-            <i data-lucide="sparkles" class="w-5 h-5 text-emerald-500"></i>
-            店家搜尋與新店情報
-          </h2>
-          <p class="text-xs text-slate-500 dark:text-slate-400">搜尋店家，或查看最近七天的新店</p>
-        </div>
-        <span class="text-xs px-2.5 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/80 text-emerald-700 dark:text-emerald-300 font-mono font-bold" id="new-stores-counter">載入中...</span>
-      </div>
+      <span id="new-stores-counter" hidden style="display:none" aria-hidden="true"></span>
 
       <!-- 店家篩選工具列 -->
       <div class="bg-white dark:bg-slate-900 p-4 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm">
@@ -356,16 +347,7 @@
     <!-- 5. TAB 3: 老店新菜 (New Products) -->
     <!-- ================================================================= -->
     <section id="tab-products" class="tab-content hidden space-y-5">
-      <div class="flex items-center justify-between flex-wrap gap-2">
-        <div>
-          <h2 class="text-lg font-bold text-slate-900 dark:text-white flex items-center gap-2">
-            <i data-lucide="utensils" class="w-5 h-5 text-blue-500"></i>
-            既有店家全新菜色上架
-          </h2>
-          <p class="text-xs text-slate-500 dark:text-slate-400">老店最近七天新上架的商品</p>
-        </div>
-        <span class="text-xs px-2.5 py-1 rounded-lg bg-blue-50 dark:bg-blue-950/80 text-blue-700 dark:text-blue-300 font-mono font-bold" id="new-products-counter">0 道新品</span>
-      </div>
+      <span id="new-products-counter" hidden style="display:none" aria-hidden="true"></span>
       <div class="bg-white dark:bg-slate-900 p-4 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm">
         <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 swiss-list-filters">
           <div class="relative"><i data-lucide="search" class="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400"></i>
@@ -404,16 +386,7 @@
     <!-- 6. TAB 4: 折扣活動 (Promotions) -->
     <!-- ================================================================= -->
     <section id="tab-promos" class="tab-content hidden space-y-5">
-      <div class="flex items-center justify-between flex-wrap gap-2">
-        <div>
-          <h2 class="text-lg font-bold text-slate-900 dark:text-white flex items-center gap-2">
-            <i data-lucide="gift" class="w-5 h-5 text-purple-500"></i>
-            折扣活動
-          </h2>
-          <p class="text-xs text-slate-500 dark:text-slate-400">平台優惠及近期降價商品</p>
-        </div>
-        <span class="text-xs px-2.5 py-1 rounded-lg bg-purple-50 dark:bg-purple-950/80 text-purple-700 dark:text-purple-300 font-mono font-bold" id="promos-counter">載入中...</span>
-      </div>
+      <span id="promos-counter" hidden style="display:none" aria-hidden="true"></span>
 
       <!-- 促銷活動篩選工具列 -->
       <div class="bg-white dark:bg-slate-900 p-4 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm">
