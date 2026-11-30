@@ -28,7 +28,7 @@ export async function sqlite(){
     const worker=await createDbWorker([{from:"inline",config:{
       // Amortise Hugging Face round-trip latency across 16 SQLite pages.
       // Database remains the single canonical HF SQLite, not a Pages copy.
-      serverMode:"full",url,requestChunkSize:meta.page_size*16
+      serverMode:"full",url,requestChunkSize:Math.max(32768,meta.page_size*16)
     }}],new URL("./vendor/sqlite.worker.js",import.meta.url).href,
        new URL("./vendor/sql-wasm.wasm",import.meta.url).href);
     const [batch,counts]=await Promise.all([

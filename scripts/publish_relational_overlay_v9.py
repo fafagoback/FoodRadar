@@ -1,8 +1,11 @@
 """Publish verified immutable SQLite; only 01 activates production. No UE or Pages operations."""
 from __future__ import annotations
-import argparse,hashlib,json,os,sqlite3,tempfile
+import argparse,contextlib,hashlib,json,os,sqlite3,sys,tempfile
 import msgpack,zstandard as zstd
 from pathlib import Path
+
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"src"))
+from compact_web_v2 import INVENTORY_SOURCE,validate_compact_web_v2
 
 REPO="hub-google/FoodRadar"
 POINTER="DB/preview.json"
@@ -16,7 +19,7 @@ def digest(path):
 def validate(path):
     p=Path(path).resolve()
     if not p.is_file() or p.stat().st_size==0:raise ValueError("Missing candidate DB")
-    with sqlite3.connect(p.as_uri()+"?mode=ro",uri=True) as db:
+    with contextlib.closing(sqlite3.connect(p.as_uri()+"?mode=ro",uri=True)) as db:
         data={k:json.loads(v) for k,v in db.execute(
              "SELECT key,value FROM relational_meta")}
         if data.get("format")!="foodradar-relational-overlay-v9":
@@ -36,6 +39,12 @@ def validate(path):
                                 ("relational_store_products","links")]:
                 if db.execute("SELECT COUNT(*) FROM "+table).fetchone()[0]!=counts.get(label):
                     raise ValueError("SQLite SQL materialization mismatch: "+table)
+            if db.execute("SELECT COUNT(*) FROM price_history").fetchone()[0]!=counts["stores"]:
+                raise ValueError("Original compressed history was lost")
+            if db.execute("SELECT COUNT(*) FROM shop_state").fetchone()[0]!=counts["stores"]:
+                raise ValueError("Original compressed store records were lost")
+        elif data.get("inventory_source")==INVENTORY_SOURCE:
+            validate_compact_web_v2(db,data)
         else:
             for table in ("relational_products","relational_store_products"):
                 if db.execute("SELECT COUNT(*) FROM sqlite_master WHERE name=?",(table,)).fetchone()[0]:
@@ -55,10 +64,10 @@ def validate(path):
                     raise ValueError("Duplicated product ordinal in compressed inventory")
                 if any(int(p[3]) not in prices for p in s[11]):
                     raise ValueError("Missing SQL price referenced by product")
-        if db.execute("SELECT COUNT(*) FROM price_history").fetchone()[0]!=counts["stores"]:
-            raise ValueError("Original compressed history was lost")
-        if db.execute("SELECT COUNT(*) FROM shop_state").fetchone()[0]!=counts["stores"]:
-            raise ValueError("Original compressed store records were lost")
+            if db.execute("SELECT COUNT(*) FROM price_history").fetchone()[0]!=counts["stores"]:
+                raise ValueError("Original compressed history was lost")
+            if db.execute("SELECT COUNT(*) FROM shop_state").fetchone()[0]!=counts["stores"]:
+                raise ValueError("Original compressed store records were lost")
         page_size=db.execute("PRAGMA page_size").fetchone()[0]
         if page_size not in (1024,2048,4096,8192):
             raise ValueError("Unexpected SQLite page size")

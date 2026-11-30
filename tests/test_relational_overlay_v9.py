@@ -1,4 +1,5 @@
 """Independent tests for SQL overlay referential and byte-preserving behavior."""
+import contextlib
 import json
 import sqlite3
 import msgpack
@@ -33,12 +34,13 @@ class TestOverlay(unittest.TestCase):
         root=Path(temp.name)
         self.original=root/"original.db"
         self.dest=root/"overlay.db"
-        with sqlite3.connect(self.original) as db:
-            db.executescript("""CREATE TABLE dictionary(key TEXT PRIMARY KEY,payload BLOB);
-            CREATE TABLE shop_state(store BLOB PRIMARY KEY,payload BLOB);
-            CREATE TABLE price_history(store BLOB PRIMARY KEY,payload BLOB);""")
-            db.execute("INSERT INTO shop_state VALUES(?,?)",(b"A",b"original-unchanged"))
-            db.execute("INSERT INTO price_history VALUES(?,?)",(b"A",b"history-unchanged"))
+        with contextlib.closing(sqlite3.connect(self.original)) as db:
+            with db:
+                db.executescript("""CREATE TABLE dictionary(key TEXT PRIMARY KEY,payload BLOB);
+                CREATE TABLE shop_state(store BLOB PRIMARY KEY,payload BLOB);
+                CREATE TABLE price_history(store BLOB PRIMARY KEY,payload BLOB);""")
+                db.execute("INSERT INTO shop_state VALUES(?,?)",(b"A",b"original-unchanged"))
+                db.execute("INSERT INTO price_history VALUES(?,?)",(b"A",b"history-unchanged"))
         a=shop("A",["商品1","商品2","商品3"],[100,200,300])
         b=shop("B",["商品2","商品3"],[200,300])
         self.items=[a,b]
@@ -54,7 +56,7 @@ class TestOverlay(unittest.TestCase):
         self.assertEqual(result["definitions"],3)
         self.assertGreater(result["frontend_index_bytes"],0)
         self.assertEqual(result["links"],5)
-        with sqlite3.connect(self.dest) as db:
+        with contextlib.closing(sqlite3.connect(self.dest)) as db:
             self.assertEqual(db.execute("SELECT count(*) FROM relational_prices").fetchone()[0],3)
             blob=db.execute("SELECT payload FROM relational_frontend_index WHERE key='shops'").fetchone()[0]
             rows=msgpack.unpackb(zstd.ZstdDecompressor().decompress(blob),raw=False)
@@ -82,7 +84,7 @@ class TestOverlay(unittest.TestCase):
         report=build(self.state,sql,materialize_inventory=True)
         self.assertEqual(report["definitions"],3)
         self.assertEqual(report["links"],5)
-        with sqlite3.connect(sql) as db:
+        with contextlib.closing(sqlite3.connect(sql)) as db:
             refs=list(db.execute("""SELECT l.store_id,l.ordinal,p.name_token,l.price_id
                FROM relational_store_products AS l
                JOIN relational_products AS p ON p.id=l.product_id

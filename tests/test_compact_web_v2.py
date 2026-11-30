@@ -1,0 +1,180 @@
+"""Unit tests for compact-web-v2 lossless serving SQLite compaction."""
+import contextlib
+import json
+from pathlib import Path
+import sqlite3
+import sys
+import tempfile
+import unittest
+import uuid
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "src"))
+sys.path.insert(0, str(ROOT / "scripts"))
+
+from compact_checkpoint import create
+from compact_direct import open_collection
+from compact_web_v2 import (
+    INVENTORY_SOURCE,
+    col_decode,
+    col_encode,
+    front_decode_utf8,
+    front_encode_utf8,
+    num_dec,
+    num_enc,
+    short_url_dec,
+    short_url_enc,
+)
+from publish_relational_overlay_v9 import validate
+from relational_overlay_v9 import build as build_overlay
+from serving_state import ensure_schema_and_migrations
+from slim_relational_sqlite import slim
+
+
+class TestCompactWebV2(unittest.TestCase):
+    def test_front_coding_handles_unicode_emojis_and_long_prefixes(self):
+        words = sorted([
+            "",
+            "🔥招牌大雞排",
+            "🔥招牌大雞排（辣味）",
+            "🍱商業午餐A\x00特選",
+            "🍱商業午餐B",
+            "超長前綴" * 90 + "甲",
+            "超長前綴" * 90 + "乙",
+        ])
+        encoded = front_encode_utf8(words)
+        self.assertEqual(front_decode_utf8(encoded), words)
+
+    def test_column_and_number_codecs_are_lossless(self):
+        for sample in (
+            [],
+            [42] * 30,
+            [0, 1, 1, 0, 1, 0, 0, 1, 1],
+            [10, 12, 15, 19, 20, 25],
+            [0, 5, 255, 128, 64],
+            [-1, -1, -1, -1, [15000], -1, -2],
+        ):
+            self.assertEqual(col_decode(col_encode(sample), len(sample)), sample)
+
+        for v in (None, 0.0, 44.5, 120.0, 33.333333333333336):
+            self.assertEqual(num_dec(num_enc(v)), v)
+
+        for u in (
+            None,
+            "",
+            "https://www.ubereats.com/tw/store/demo/abc",
+            "https://www.ubereats.com/tw/store/!bang",
+            "https://example.com/other",
+        ):
+            self.assertEqual(short_url_dec(short_url_enc(u)), u)
+
+    def test_end_to_end_slim_and_publish_validation_preserves_counts_and_all_fields(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            src_db = root / "source.db"
+            compact_db = root / "compact.db"
+            serving_db = root / "serving.db"
+
+            s1 = str(uuid.uuid4())
+            s2 = str(uuid.uuid4())
+            p1 = str(uuid.uuid4())
+            p2 = str(uuid.uuid5(uuid.NAMESPACE_URL, "sku-2"))
+            p3 = str(uuid.uuid4())
+            sec1 = str(uuid.uuid4())
+            promo1 = str(uuid.uuid4())
+            batch = "20261130092537"
+            now = "2026-11-30T09:25:37+08:00"
+            prev = "2026-11-25T09:25:37+08:00"
+
+            with contextlib.closing(sqlite3.connect(src_db)) as db:
+                ensure_schema_and_migrations(db)
+                db.execute("INSERT INTO metadata VALUES('latest_batch', ?)", (batch,))
+                db.execute("INSERT INTO crawl_batches VALUES(?,?,?,?,0,0)", (batch, now, 2, 3))
+                db.execute(
+                    """INSERT INTO stores(store_uuid,name,address,city,locality,latitude,longitude,
+                       rating,review_count,order_url,first_seen,last_seen,status,missing_streak,state_hash,is_open)
+                       VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                    (s1, "好味雞排", "台北市信義區1號", "台北市", "信義區", 25.03, 121.56, 4.8, 120,
+                     "https://www.ubereats.com/tw/store/good/123", prev, now, "active", 0, "h1", 1),
+                )
+                db.execute(
+                    """INSERT INTO stores(store_uuid,name,address,city,locality,latitude,longitude,
+                       rating,review_count,order_url,first_seen,last_seen,status,missing_streak,state_hash,is_open)
+                       VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                    (s2, "打烊小館", "台北市大安區2號", "台北市", "大安區", 25.02, 121.54, 4.5, 50,
+                     "https://www.ubereats.com/tw/store/closed/456", prev, now, "active", 0, "h2", 0),
+                )
+                cw1 = json.dumps({
+                    "is_available": True,
+                    "is_sold_out": False,
+                    "availability_state": "AVAILABLE",
+                    "display_original_price_cents": 15000,
+                    "native_promo_type": "SAME_SKU_BXGY",
+                    "promotion_uuid": promo1,
+                    "section_uuids": [sec1],
+                    "subsection_uuids": [sec1],
+                })
+                db.execute(
+                    """INSERT INTO products(store_uuid,product_uuid,product_name,category,description,
+                       price,quantity,promo_type,effective_price,order_url,first_seen,last_seen,status,
+                       missing_streak,state_hash,recent_prices,price_novel_vs_previous_3,reference_price,
+                       discount_amount,discount_pct,is_price_deal,price_direction,is_price_drop,
+                       price_change_amount,price_change_percent,is_open,seven_day_reference_price,
+                       seven_day_discount_pct,seven_day_discount_amount,seven_day_is_price_deal,
+                       menu_quote_price,menu_quote_effective_price,menu_quote_promo_type,
+                       menu_quote_quantity,delivery_available,catalog_web,verified_discount_pct,
+                       price_evidence_status,listing_started_at)
+                       VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                    (s1, p1, "🔥脆皮雞排", "炸物", "現炸酥脆", 100.0, 2, "買1送1", 50.0,
+                     "https://www.ubereats.com/tw/store/good/123", prev, now, "active",
+                     0, "ph1", "[100.0]", 0, 100.0, 50.0, 50.0, 1, "down", 1, 50.0, 50.0, 1,
+                     100.0, 50.0, 50.0, 1, 100.0, 50.0, "買1送1", 2, 1, cw1, 50.0, "VERIFIED_MENU", now),
+                )
+                # Inactive product in s1 (counts toward total_menu_items & links, pruned from detail chunks)
+                db.execute(
+                    """INSERT INTO products(store_uuid,product_uuid,product_name,category,description,
+                       price,quantity,promo_type,effective_price,order_url,first_seen,last_seen,status,
+                       state_hash,is_open,price_evidence_status,listing_started_at)
+                       VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                    (s1, p2, "舊季節商品", "季節", "已下架", 80.0, 1, "無", 80.0,
+                     "https://www.ubereats.com/tw/store/good/123", prev, prev, "inactive", "ph2", 0, "VERIFIED_MENU", prev),
+                )
+                # Closed-store product in s2
+                db.execute(
+                    """INSERT INTO products(store_uuid,product_uuid,product_name,category,description,
+                       price,quantity,promo_type,effective_price,order_url,first_seen,last_seen,status,
+                       state_hash,is_open,price_evidence_status,listing_started_at)
+                       VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                    (s2, p3, "宵夜炒飯", "主食", "晚間供應", 120.0, 1, "無", 120.0,
+                     "https://www.ubereats.com/tw/store/closed/456", prev, now, "active", "ph3", 1, "VERIFIED_MENU", prev),
+                )
+                db.execute(
+                    """INSERT INTO product_price_observations
+                       (batch_id,store_uuid,product_uuid,observed_at,menu_price_cents,promotion_type,
+                        buy_quantity,free_quantity,received_quantity,original_total_cents,payable_total_cents,source_hash)
+                       VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
+                    (batch, s1, p1, now, 10000, "SAME_SKU_BXGY", 1, 1, 2, 20000, 10000, "sh1"),
+                )
+                db.commit()
+
+            create(src_db, compact_db)
+            col = open_collection([compact_db])
+            try:
+                build_overlay(col, serving_db)
+            finally:
+                col.close()
+
+            slim_report = slim(serving_db, defer_final_validation=False)
+            self.assertEqual(slim_report["inventory_source"], INVENTORY_SOURCE)
+            self.assertEqual(slim_report["product_links"], 3)
+            self.assertEqual(slim_report["searchable_links"], 1)
+
+            pub_meta = validate(serving_db)
+            self.assertEqual(pub_meta["format"], "foodradar-relational-overlay-v9")
+            self.assertEqual(pub_meta["counts"]["stores"], 2)
+            self.assertEqual(pub_meta["counts"]["links"], 3)
+            self.assertEqual(pub_meta["counts"]["searchable_links"], 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

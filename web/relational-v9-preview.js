@@ -12,6 +12,50 @@ let loaded=null,loading=null,searching=false;
 const el=id=>document.getElementById(id);
 const say=s=>{el("state").textContent=s;};
 const norm=s=>String(s||"").normalize("NFKC").toLocaleLowerCase().replace(/\s+/g,"");
+const utf8Dec=new TextDecoder("utf-8");
+function colDec(col,count){
+  const [kind,payload]=col;
+  if(kind===0)return payload;
+  if(kind===1){const a=new Array(count);a.fill(payload);return a;}
+  if(kind===2){const out=new Array(count);let acc=0;for(let i=0;i<count;i++){acc+=payload[i];out[i]=acc;}return out;}
+  if(kind===3){const raw=new Uint8Array(payload),out=new Array(count);for(let i=0;i<count;i++)out[i]=(raw[i>>3]>>(i&7))&1;return out;}
+  if(kind===4){const [def,ex]=payload,out=new Array(count);out.fill(def);for(const [idx,val] of ex)out[idx]=val;return out;}
+  if(kind===5){const raw=new Uint8Array(payload),out=new Array(count);for(let i=0;i<count;i++)out[i]=raw[i];return out;}
+  throw Error("Unknown column kind "+kind);
+}
+function unpackNames(raw){
+  if(!(Array.isArray(raw)&&raw.length===2&&raw[0]===1&&Array.isArray(raw[1])))return raw;
+  const [pArr,big,lenCol,sufArr]=raw[1],prefixes=new Uint8Array(pArr),suffix=new Uint8Array(sufArr);
+  const count=prefixes.length,lengths=colDec(lenCol,count),out=new Array(count);
+  let prev=new Uint8Array(0),bigIdx=0,offset=0;
+  for(let i=0;i<count;i++){
+    let p=prefixes[i];if(p===255)p=big[bigIdx++];
+    const slen=lengths[i],cur=new Uint8Array(p+slen);
+    if(p>0)cur.set(prev.subarray(0,p),0);
+    if(slen>0)cur.set(suffix.subarray(offset,offset+slen),p);
+    offset+=slen;out[i]=utf8Dec.decode(cur);prev=cur;
+  }
+  return out;
+}
+function unpackShops(raw){
+  if(Array.isArray(raw))return raw;
+  const {ts,ptype,shops}=raw,tok=(a,i)=>i==null||i<0?null:a[i];
+  const num=v=>v===null||v===undefined?null:Array.isArray(v)?Number(v[0]):Number(v)/100;
+  return shops.map(([h,pPack])=>{
+    const n=Number(pPack[0])||0,items=new Array(n);
+    if(n>0){
+      const names=colDec(pPack[1],n),cats=colDec(pPack[2],n),pids=colDec(pPack[3],n),
+        flags=colDec(pPack[4],n),dpct=colDec(pPack[5],n),dsav=colDec(pPack[6],n),
+        listed=colDec(pPack[7],n),pt=colDec(pPack[8],n);
+      for(let i=0;i<n;i++){
+        const f=flags[i];
+        items[i]=[i,names[i],cats[i],pids[i],f&15,num(dpct[i])||0,num(dsav[i])||0,
+          tok(ts,listed[i])||"",(f>>4)&1,(f>>5)&1,(f>>6)&1,tok(ptype,pt[i])||""];
+      }
+    }
+    return [h[0],h[1],h[2],h[3],h[4],h[5],h[6],h[7],h[8],tok(ts,h[9]),tok(ts,h[10]),items,h[12],h[13],h[11]];
+  });
+}
 function distance(lat1,lon1,lat2,lon2){
   const r=Math.PI/180,dlat=(lat2-lat1)*r,dlon=(lon2-lon1)*r;
   const h=Math.sin(dlat/2)**2+Math.cos(lat1*r)*Math.cos(lat2*r)*Math.sin(dlon/2)**2;
@@ -48,10 +92,10 @@ async function readIndex(){
     ]);
     if(index.length!==1||nameDict.length!==1||!prices.length)
       throw Error("Invalid product reference or price dictionary");
-    const shops=decode(decompress(index[0].payload));
-    const names=decode(decompress(nameDict[0].payload));
+    const shops=unpackShops(decode(decompress(index[0].payload)));
+    const names=unpackNames(decode(decompress(nameDict[0].payload)));
     const priceMap=new Map(prices.map(p=>[Number(p.id),p]));
-    const links=shops.reduce((n,s)=>n+s[11].length,0);
+    const links=shops.reduce((n,s)=>n+(s[14]??s[11].length),0);
     if(links!==meta.counts.links||shops.length!==meta.counts.stores)
       throw Error("Incomplete product link inventory");
     loaded={shops,names,priceMap,meta};

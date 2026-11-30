@@ -11,6 +11,7 @@ from collections import Counter, defaultdict
 from datetime import datetime,timedelta,timezone
 from decimal import Decimal, ROUND_HALF_UP
 from pathlib import Path
+import contextlib
 import json
 import hashlib
 import re
@@ -115,7 +116,7 @@ def build(collection, target, *, source_bytes=None, materialize_inventory=False)
     counts=Counter()
     # Copy the original 18MB compact state and keep its exact original rows.
     try:
-        with sqlite3.connect(f"file:{source_path.resolve()}?mode=ro",uri=True) as old:
+        with contextlib.closing(sqlite3.connect(f"file:{source_path.resolve()}?mode=ro",uri=True)) as old:
             db=sqlite3.connect(temp)
             try:
                 old.backup(db)

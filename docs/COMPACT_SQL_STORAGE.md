@@ -1,30 +1,18 @@
-# FoodRadar serving SQLite: one canonical product inventory
+# FoodRadar serving SQLite: compact-web-v2 inside overlay v9
 
-The production file in `DB/current.json` persists product rows **once**:
-`shop_state` is the canonical per-store full product record and native SKU,
-`dictionary` shares product strings, `price_history` holds exact 60-day
-observations, and `relational_frontend_index` is a small derived browse
-index. The SQL `relational_stores` and `relational_prices` remain physical
-for indexed lookups. The complete `relational_products` and
-`relational_store_products` tables **are not persisted on the public
-website DB** because they duplicated every product already contained in
-the canonical compressed inventory. Counts and identities are validated
-before dropping those build-time projections.
+The production serving file pointed to by `DB/current.json` (`format = "foodradar-relational-overlay-v9"`, `inventory_source = "compact-web-v2"`) keeps all website-facing data in a <5 MB read-only SQLite container while leaving the canonical 60-day `State/current/` checkpoint untouched:
 
-To obtain a conventional full SQL store→product→price database, run the
-opt-in materialization step against verified HF State:
+- `relational_frontend_index` (`key='shops'`): columnar browse & search index for all stores (preserving exact `total_menu_items` and cumulative counts) and active searchable products, with pre-indexed verified unit prices and discount percentages for zero-query global sorting.
+- `dictionary`: byte-level UTF-8 front-coded `product_name` and `category` dictionaries plus batch metadata.
+- `shop_chunks` & `history_chunks`: cross-store Zstd-22 compressed columnar product detail and 60-day verified price history chunks, ordered with `>=30%` 7-day deal stores in Chunk 1 for single-chunk homepage loading.
+- `relational_stores` & `relational_prices`: SQL store identities and deduplicated active price terms.
+- `relational_products` and `relational_store_products` are not persisted on the public website DB.
+
+To obtain a conventional full SQL store→product→price database from verified HF State:
 
 ```bash
 python scripts/build_relational_overlay_v9.py --checkpoint data/state-checkpoint \
   --output data/adhoc-relational.db --materialize-inventory
 ```
 
-This is a **generated view file**, not an additional daily HF copy.
-The site keeps the original compressed inventory and price history.
-Always verify full SQL export and browser site against the same source
-counts; do not publish both files permanently.
-
-The published format deliberately keeps the existing
-`foodradar-relational-overlay-v9` pointer contract because browser code
-already reads the canonical compressed tables and never queries the
-duplicate physical product projection.
+The browser reader (`web/sqlite-catalog.js`) remains backward-compatible with both legacy overlay-v9 and `compact-web-v2` serving files.

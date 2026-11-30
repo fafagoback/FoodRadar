@@ -48,6 +48,7 @@ jobs:
           python -m unittest discover -s tests -p 'test_db_stage_integration.py' -v
           python -m unittest discover -s tests -p 'test_db_stage_gap.py' -v
           python -m unittest discover -s tests -p 'test_relational_overlay_v9.py' -v
+          python -m unittest discover -s tests -p 'test_compact_web_v2.py' -v
           python -m unittest discover -s tests -p 'test_fixed_threads.py' -v
           python -m unittest discover -s tests -p 'test_parallel_worker_slots.py' -v
           python -m unittest discover -s tests -p 'test_batch_crawl.py' -v
@@ -400,6 +401,7 @@ jobs:
           python -m unittest discover -s tests -p 'test_price_retention.py' -v
           python -m unittest discover -s tests -p 'test_storage_lifecycle.py' -v
           python -m unittest discover -s tests -p 'test_relational_overlay_v9.py' -v
+          python -m unittest discover -s tests -p 'test_compact_web_v2.py' -v
       - name: 核對既存 HF Raw，絕不呼叫 UE
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
@@ -521,6 +523,7 @@ jobs:
           PY
       - name: 使用本機 State 製作並壓縮最終 SQLite
         run: |
+          python -m unittest discover -s tests -p 'test_compact_web_v2.py' -v
           python scripts/build_relational_overlay_v9.py --checkpoint data/state-checkpoint --output data/relational-release.db --report data/relational-build.json
           python scripts/slim_relational_sqlite.py --database data/relational-release.db --defer-final-validation
       - name: 驗證最終 SQLite 並發布 HF 正式資料庫
