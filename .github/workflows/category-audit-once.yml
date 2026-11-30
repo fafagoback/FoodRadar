@@ -1,0 +1,115 @@
+name: One-time FoodRadar category audit
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/category-audit-once.yml'
+permissions:
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - name: Install analysis dependencies
+        run: python3 -m pip install --disable-pip-version-check -q zstandard msgpack
+      - name: Analyze only current production SQLite
+        shell: bash
+        run: |
+          cat > /tmp/fr_cat_audit.py <<'PY'
+          import urllib.request, json, sqlite3, io, os, csv, collections, tempfile
+          import zstandard as zstd, msgpack
+          base='https://huggingface.co/datasets/hub-google/FoodRadar/resolve/main/'
+          def get(path):
+              req=urllib.request.Request(base+path,headers={'Cache-Control':'no-cache','User-Agent':'FoodRadar-category-report/1.0'})
+              with urllib.request.urlopen(req,timeout=90) as r:return r.read()
+          meta=json.loads(get('DB/current.json'))
+          print('PRODUCTION_META '+json.dumps(meta,ensure_ascii=False),flush=True)
+          path=meta['path']
+          if not path.startswith('DB/previews/') or not path.endswith('/catalog.db'): raise RuntimeError('Unexpected current DB path')
+          data=get(path)
+          if len(data)!=meta['size']:raise RuntimeError(f'DB size mismatch {len(data)} vs {meta["size"]}')
+          fp='/tmp/fr_prod_category.db'
+          open(fp,'wb').write(data)
+          db=sqlite3.connect('file:'+fp+'?mode=ro',uri=True)
+          def unpack(v):
+              with zstd.ZstdDecompressor().stream_reader(io.BytesIO(bytes(v))) as reader: b=reader.read()
+              return msgpack.unpackb(b,raw=False,strict_map_key=False)
+          def col(c,n):
+              k,p=c
+              if k==0:return list(p)
+              if k==1:return [p]*n
+              if k==2:
+                  out=[]; x=0
+                  for v in p:x+=v;out.append(x)
+                  return out
+              if k==3:return [(p[i>>3]>>(i&7))&1 for i in range(n)]
+              if k==4:
+                  default,ex=p;out=[default]*n
+                  for i,v in ex:out[i]=v
+                  return out
+              if k==5:return list(bytes(p))
+              raise ValueError('unknown column encoding '+str(k))
+          def category_dictionary(obj):
+              if isinstance(obj,list) and len(obj)==2 and obj[0]==1 and isinstance(obj[1],list):
+                  prefixes,big,lens,suffix=obj[1]
+                  n=len(prefixes);lens=col(lens,n);out=[];last=b'';bi=0;offset=0
+                  for i in range(n):
+                      p=prefixes[i]
+                      if p==255:p=big[bi];bi+=1
+                      length=lens[i];cur=last[:p]+suffix[offset:offset+length];offset+=length
+                      out.append(cur.decode('utf-8'));last=cur
+                  return out
+              return obj
+          raw=db.execute("SELECT payload FROM dictionary WHERE key='category'").fetchone()
+          if not raw:raise RuntimeError('category dictionary not found')
+          categories=category_dictionary(unpack(raw[0]))
+          raw=db.execute("SELECT payload FROM relational_frontend_index WHERE key='shops'").fetchone()
+          if not raw:raise RuntimeError('shops index not found')
+          ix=unpack(raw[0]); compact=isinstance(ix,dict) and ix.get('v')==2
+          shops=ix['shops'] if compact else ix
+          counts=collections.Counter(); deals=collections.Counter(); stores=collections.defaultdict(set)
+          total=0; discounted=0
+          def get_category(c):
+              try: name=categories[int(c)] if int(c)>=0 else ''
+              except (ValueError,IndexError,TypeError):name=''
+              return str(name or '')
+          def numdec(x):
+              return float(x[0]) if isinstance(x,list) else float(x)/100 if x is not None else 0
+          for s in shops:
+              if compact:
+                  h,pack=s
+                  if not h[8]:continue
+                  sid=h[0];n=int(pack[0])
+                  if n<1:continue
+                  cats=col(pack[2],n);flags=col(pack[4],n);pcts=col(pack[5],n)
+                  rows=zip(cats,flags,pcts)
+              else:
+                  if not s[8]:continue
+                  sid=s[0];rows=((p[2],p[4],p[5]) for p in s[11])
+              for c,f,pct in rows:
+                  if not (f&1):continue
+                  cat=get_category(c);counts[cat]+=1;stores[cat].add(sid);total+=1
+                  if f&2 and numdec(pct)>=30:
+                      deals[cat]+=1;discounted+=1
+          rows=[{'category':c or '(空白分類)','products':v,'stores':len(stores[c]),'share_pct':round(v*100/total,3) if total else 0,'discounts_30pct':deals[c]} for c,v in counts.most_common()]
+          tags=[('便當主食','主食'),('麵食水餃','麵'),('飲料茶飲','飲料'),('炸物點心','點心'),('甜品冰品','甜點')]
+          tag_summary=[{'label':title,'match':key,'products':sum(n for c,n in counts.items() if key in c),'discounts_30pct':sum(n for c,n in deals.items() if key in c),'categories':sum(1 for c in counts if key in c)} for title,key in tags]
+          uncovered=sum(n for c,n in counts.items() if not any(k in c for _,k in tags))
+          out={'batch':meta.get('batch'),'path':path,'db_bytes':len(data),'category_types_in_dictionary':len(categories),'category_types_used':len(counts),'store_count':len(set.union(*stores.values())) if stores else 0,'product_count':total,'discounts_30pct_count':discounted,'uncovered_products':uncovered,'tag_summary':tag_summary}
+          os.makedirs('fr-category-audit',exist_ok=True)
+          with open('fr-category-audit/summary.json','w',encoding='utf-8') as f:json.dump(out,f,ensure_ascii=False,indent=2)
+          with open('fr-category-audit/all_categories.csv','w',encoding='utf-8-sig',newline='') as f:
+              w=csv.DictWriter(f,fieldnames=['category','products','stores','share_pct','discounts_30pct']);w.writeheader();w.writerows(rows)
+          print('CATEGORY_AUDIT_SUMMARY '+json.dumps(out,ensure_ascii=False),flush=True)
+          for r in rows[:100]:print('CATEGORY_ROW '+json.dumps(r,ensure_ascii=False))
+          print('CATEGORY_AUDIT_TOTAL_ROWS '+str(len(rows)),flush=True)
+          PY
+          python3 /tmp/fr_cat_audit.py
+      - name: Upload full category report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fr-production-category-audit
+          path: fr-category-audit/
+          retention-days: 3
