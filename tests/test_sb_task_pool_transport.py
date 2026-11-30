@@ -48,7 +48,7 @@ class ReusablePoolTransportTests(unittest.TestCase):
         success.json.return_value = {"finished": 0, "claimed": [], "drained": True}
         q.http.post = Mock(side_effect=[forbidden, success])
         with patch("oidc_rpc.fetch_oidc_token", return_value="fresh-token") as fresh, \
-             patch("sb_task_pool.time.sleep"), \\
+             patch("sb_task_pool.time.sleep"), \
              patch("sb_task_pool.random.random", return_value=0):
             result = q._rpc("exchange", worker=1, owner="x", slots=0,
                             finished=[], request_id="fixed")
@@ -67,7 +67,7 @@ class ReusablePoolTransportTests(unittest.TestCase):
         q.token_until = time.monotonic() + 1000
         q.http.post = Mock(return_value=Mock(status_code=403, headers={}))
         with patch("oidc_rpc.fetch_oidc_token", return_value="fresh-token") as fresh, \
-             patch("sb_task_pool.time.sleep"), \\
+             patch("sb_task_pool.time.sleep"), \
              patch("sb_task_pool.random.random", return_value=0):
             with self.assertRaisesRegex(RuntimeError, "HTTP 403 after 5 fresh OIDC attempts"):
                 q._rpc("exchange", worker=1, owner="x", slots=0,
