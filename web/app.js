@@ -364,8 +364,15 @@ function renderPagedSection({
 
 
 function swissShortDate(raw) {
-  if (!raw) return '';
-  const date = new Date(raw);
+  const text = String(raw ?? '').trim();
+  if (!text) return '';
+  // Compact crawl timestamps are YYYYMMDD or YYYYMMDDHHmmss, not ISO dates.
+  if (/^\d{8}(?:\d{6})?$/.test(text)) {
+    const month = Number(text.slice(4, 6));
+    const day = Number(text.slice(6, 8));
+    return month >= 1 && month <= 12 && day >= 1 && day <= 31 ? `${month}/${day}` : '';
+  }
+  const date = /^\d{10}$/.test(text) ? new Date(Number(text) * 1000) : new Date(text);
   if (!Number.isFinite(date.getTime())) return '';
   return new Intl.DateTimeFormat('en-US', {timeZone: 'Asia/Taipei', month: 'numeric', day: 'numeric'}).format(date);
 }
