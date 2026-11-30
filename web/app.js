@@ -72,6 +72,8 @@ let APP_STATE = {
 
     globalSearch: '',
     globalCity: '全部',
+    globalPrice: 'all',
+    globalPromo: 'all',
     globalSort: 'price_asc'
   }
 };
@@ -710,6 +712,8 @@ async function fetchGlobalProducts(page = 1) {
       page,
       keyword: rawSearch,
       city: cityFilter,
+      priceRange: APP_STATE.filters.globalPrice,
+      newPromo: APP_STATE.filters.globalPromo,
       sort: sortMode,
       location: APP_STATE.locationFilter,
       onCount: updateExactCount,
@@ -736,138 +740,43 @@ function renderGlobalLoadingState(rawSearch) {
   const container = document.getElementById('global-products-grid');
   if (!container) return;
   container.style.opacity = '0.5';
-  container.innerHTML = `
-    <div class="col-span-1 md:col-span-2 lg:col-span-3 py-16 text-center">
-      <div class="w-10 h-10 rounded-full border-4 border-emerald-100 border-t-emerald-500 animate-spin mx-auto mb-3"></div>
-      <h3 class="text-base font-bold text-slate-800 dark:text-slate-200">正在搜尋完整商品庫</h3>
-      <p class="text-xs text-slate-500 dark:text-slate-400 mt-1">搜尋「${escapeHtml(rawSearch)}」中，找到結果後會立即更新</p>
-    </div>
-  `;
+  container.innerHTML = '<tr><td colspan="7" class="py-12 text-center">正在搜尋完整商品庫…</td></tr>';
   const pagination = document.getElementById('global-pagination');
   if (pagination) pagination.innerHTML = '';
 }
 
 function renderGlobalProducts() {
   const container = document.getElementById('global-products-grid');
-  const items = APP_STATE.globalProducts;
-  const page = APP_STATE.globalPage || 1;
-  const totalPages = APP_STATE.globalTotalPages || 1;
+  if (!container) return;
+  const items = APP_STATE.globalProducts || [];
   const totalItems = APP_STATE.globalTotalItems ?? null;
-  const hasNextPage = APP_STATE.globalHasNext || false;
-
-  if (container) {
-    container.style.opacity = '1';
-  }
-
-  if (!items || items.length === 0) {
-    container.innerHTML = `
-      <div class="col-span-1 md:col-span-2 lg:col-span-3 py-16 text-center">
-        <div class="w-16 h-16 rounded-full bg-slate-100 dark:bg-slate-800 flex items-center justify-center text-slate-400 mx-auto mb-3">
-          <i data-lucide="search-x" class="w-8 h-8"></i>
-        </div>
-        <h3 class="text-base font-bold text-slate-800 dark:text-slate-200">查無相符商品</h3>
-        <p class="text-xs text-slate-500 dark:text-slate-400 mt-1">請嘗試縮短關鍵字、切換縣市為「全台灣」或選擇不同排序條件</p>
-      </div>
-    `;
-    renderPaginationComponent({
-      containerId: 'global-pagination',
-      currentPage: 1,
-      totalPages: 0,
-      totalItems: 0,
-      pageSize: PAGE_SIZE,
-      hasNextPage: false,
-      onPageChange: 'changeGlobalPage'
-    });
-    lucide.createIcons();
-    return;
-  }
-
-  container.innerHTML = items.map(p => {
-    const promoInfo = productPromo(p);
-    const hasPromo = promoInfo.isPromo;
-    const hasQtyPromo = promoInfo.totalQty > 1;
-    const unitPrice = promoInfo.displayPrice;
-    const discountLabel = promoInfo.discountText ? `折合 ${promoInfo.discountText}` : '';
-    const ratingHtml = p.rating_value
-      ? `<span class="inline-flex items-center gap-0.5 text-xs text-amber-500 font-bold"><i data-lucide="star" class="w-3 h-3 fill-amber-400"></i>${p.rating_value}</span>`
-      : '';
-
-    return `
-      <div class="radar-card bg-white dark:bg-slate-900 rounded-2xl p-4 border border-slate-200 dark:border-slate-800 shadow-sm flex flex-col justify-between group">
-        <div>
-          <div class="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400 mb-1.5 gap-2">
-            <div class="flex items-center gap-1.5 truncate min-w-0 flex-1" title="${escapeHtml(p.store_name)}">
-              <i data-lucide="store" class="w-3.5 h-3.5 shrink-0 text-slate-400"></i>
-              <span class="truncate font-semibold text-slate-700 dark:text-slate-300">${escapeHtml(p.store_name)}</span>
-              ${ratingHtml}
-            </div>
-            <div class="text-right shrink-0 flex items-baseline gap-0.5">
-              <span class="font-bold text-slate-900 dark:text-white font-mono text-base ${hasQtyPromo ? 'text-purple-600 dark:text-purple-400' : ''}">
-                ${window.UBER_DATA_CONTRACT.money(unitPrice)}
-              </span>
-              ${hasQtyPromo ? `<span class="text-[11px] font-semibold text-purple-600 dark:text-purple-400">/件</span>` : ''}
-            </div>
-          </div>
-
-          <div class="flex items-center gap-2 mb-2">
-            <h4 class="text-sm font-bold text-slate-900 dark:text-white line-clamp-2 group-hover:text-emerald-600 dark:group-hover:text-emerald-400 transition-colors" title="${escapeHtml(p.product_name)}">
-              ${escapeHtml(p.product_name)}
-            </h4>
-          </div>
-          ${p.display_original_price > p.price ? `<p class="text-[11px] text-slate-500 mb-1">平台刪除線參考價 <s>${window.UBER_DATA_CONTRACT.money(p.display_original_price)}</s>（非歷史價）</p>` : ''}
-          ${p.is_sold_out === true ? '<p class="text-[11px] font-medium text-rose-600 mb-1">最近採集時售罄</p>' : p.is_available === false ? '<p class="text-[11px] font-medium text-amber-600 mb-1">最近採集時不可購買</p>' : ''}
-
-          <div class="flex items-center gap-1.5 flex-wrap text-xs">
-            ${hasPromo ? `
-              <span class="inline-flex items-center gap-1 text-[11px] font-bold px-2 py-0.5 rounded-md bg-purple-50 text-purple-700 dark:bg-purple-950/80 dark:text-purple-300 border border-purple-200 dark:border-purple-800">
-                <i data-lucide="gift" class="w-3 h-3"></i>${escapeHtml(p.promo_type)}
-              </span>
-            ` : ''}
-            ${discountLabel ? `
-              <span class="inline-block text-[11px] font-bold px-2 py-0.5 rounded-md bg-red-50 text-red-600 dark:bg-red-950/80 dark:text-red-300 border border-red-200 dark:border-red-800">
-                ${escapeHtml(discountLabel)}
-              </span>
-            ` : ''}
-            ${p.city ? `
-              <span class="inline-block text-[11px] px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300">
-                ${escapeHtml(p.city)}
-              </span>
-            ` : ''}
-            ${p.cart_promo_label ? `<span class="text-[11px] text-indigo-600 dark:text-indigo-400">另有滿額活動（不計入單品折扣）</span>` : ''}
-            ${hasQtyPromo ? `
-              <span class="text-[11px] text-slate-400 dark:text-slate-500 font-mono">
-                (標價 ${window.UBER_DATA_CONTRACT.money(p.price)} 共 ${promoInfo.totalQty} 件)
-              </span>
-            ` : ''}
-          </div>
-        </div>
-
-        <div class="pt-3 mt-3 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between">
-          <button data-action="history" data-args="${escapeHtml(JSON.stringify([String(p.store_uuid || p.store_id || ''), String(p.product_uuid || p.product_id), String(p.product_name), String(p.store_name), String(p.order_action_url || '')]))}" class="text-xs text-slate-500 hover:text-emerald-600 transition-colors flex items-center gap-1">
-            <i data-lucide="line-chart" class="w-3.5 h-3.5"></i>走勢
-          </button>
-          <a href="${escapeHtml(safeOrderUrl(p.order_action_url || '#'))}" target="_blank" rel="noopener noreferrer" data-action="order" data-args="${escapeHtml(JSON.stringify([String(p.order_action_url || ''), String(p.product_name), String(p.store_name)]))}" class="text-xs text-emerald-600 hover:text-emerald-700 dark:text-emerald-400 font-bold flex items-center gap-1 active:scale-95 transition-transform">
-            ${p.delivery_available === true ? '下單' : '查看菜單'} <i data-lucide="arrow-up-right" class="w-3.5 h-3.5"></i>
-          </a>
-        </div>
-      </div>
-    `;
-  }).join('');
-
+  container.style.opacity = '1';
+  container.innerHTML = items.length ? items.map(p => {
+    const info = productPromo(p);
+    const promo = [info.isPromo ? p.promo_type : '', info.discountText ? '折合 '+info.discountText : ''].filter(Boolean).join(' · ');
+    const status = p.is_sold_out === true ? '最近採集時售罄' : p.is_available === false ? '最近採集時不可購買' : p.delivery_available === true ? '可購買' : '—';
+    const order = String(p.order_action_url || '');
+    const args = escapeHtml(JSON.stringify([String(p.store_uuid || p.store_id || ''), String(p.product_uuid || p.product_id), String(p.product_name), String(p.store_name), order]));
+    const orderArgs = escapeHtml(JSON.stringify([order,String(p.product_name),String(p.store_name)]));
+    const reference = p.display_original_price > p.price ? '<div class="list-secondary">平台參考價 '+window.UBER_DATA_CONTRACT.unitMoney(p.display_original_price)+'</div>' : '';
+    return '<tr>'+
+      '<td class="deal-store">'+escapeHtml(p.store_name)+(p.rating_value?'<div class="list-secondary">評分 '+escapeHtml(String(p.rating_value))+'</div>':'')+'</td>'+
+      '<td class="deal-product">'+escapeHtml(p.product_name)+'</td>'+
+      '<td class="deal-prices '+(info.isPromo?'list-promo-price':'')+'">'+window.UBER_DATA_CONTRACT.unitMoney(info.displayPrice)+(info.totalQty>1?' /件':'')+'</td>'+
+      '<td>'+escapeHtml(p.city||'—')+'</td>'+
+      '<td>'+(promo?'<span class="list-promo-price">'+escapeHtml(promo)+'</span>':'—')+reference+(p.cart_promo_label?'<div class="list-secondary">另有滿額活動（不計入單品折扣）</div>':'')+'</td>'+
+      '<td>'+escapeHtml(status)+'</td>'+
+      '<td class="deal-actions"><button type="button" data-action="history" data-args="'+args+'" class="underline">走勢</button> <a href="'+escapeHtml(safeOrderUrl(order||'#'))+'" target="_blank" rel="noopener noreferrer" data-action="order" data-args="'+orderArgs+'">'+(p.delivery_available===true?'前往點餐':'查看菜單')+'</a></td></tr>';
+  }).join('') : '<tr><td colspan="7" class="py-12 text-center">查無相符商品，請調整篩選條件。</td></tr>';
   renderPaginationComponent({
-    containerId: 'global-pagination',
-    currentPage: page,
-    totalPages,
-    totalItems,
-    pageSize: PAGE_SIZE,
-    hasNextPage,
-    onPageChange: 'changeGlobalPage'
+    containerId:'global-pagination', currentPage:items.length?(APP_STATE.globalPage||1):1,
+    totalPages:items.length?(APP_STATE.globalTotalPages||1):0,
+    totalItems:items.length?totalItems:0, pageSize:PAGE_SIZE,
+    hasNextPage:items.length>0&&Boolean(APP_STATE.globalHasNext), onPageChange:'changeGlobalPage'
   });
-
-  lucide.createIcons();
 }
 
-// -----------------------------------------------------------------------------
+ // -----------------------------------------------------------------------------
 // 7. 事件監聽與排序控制器綁定
 // -----------------------------------------------------------------------------
 function bindSortControl(prefix, filter, reload) {
@@ -1027,6 +936,12 @@ function initEventListeners() {
         APP_STATE.filters.globalSearch = e.target.value;
         fetchGlobalProducts(1);
       }
+    });
+  }
+  for (const [id,key] of [['global-price-select','globalPrice'],['global-promo-select','globalPromo']]) {
+    document.getElementById(id)?.addEventListener('change', e => {
+      APP_STATE.filters[key] = e.target.value;
+      fetchGlobalProducts(1);
     });
   }
   bindSortControl('global', 'globalSort', fetchGlobalProducts);

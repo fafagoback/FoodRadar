@@ -355,3 +355,7 @@ body.dark .header-feedback[data-status="error"]{color:#ff796b}
 }
 
 @media (min-width:769px) and (max-width:1150px){#tab-products .swiss-list-filters{grid-template-columns:repeat(3,minmax(0,1fr))!important}#tab-products .swiss-list-filters [data-sort-control]{grid-column:span 2}}
+
+@media (min-width:1151px){#tab-global-search .swiss-list-filters{grid-template-columns:minmax(150px,1.5fr) minmax(100px,.8fr) minmax(110px,.9fr) minmax(105px,.8fr) minmax(230px,1.6fr) auto!important}}
+@media (min-width:769px) and (max-width:1150px){#tab-global-search .swiss-list-filters{grid-template-columns:repeat(3,minmax(0,1fr))!important}#tab-global-search .swiss-list-filters [data-sort-control]{grid-column:span 2}}
+#tab-global-search .deal-actions button{color:var(--swiss-muted);font:inherit;white-space:nowrap}

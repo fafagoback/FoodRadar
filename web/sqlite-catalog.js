@@ -537,7 +537,10 @@ function matchProduct(d,s,p,opts){
     if(opts.promoType==="買一送一"&&(!p[9]||!/^買[0-9]+送[0-9]+$/.test(String(p[11]||""))))return false;
     if(opts.promoType==="折"&&(!p[9]||p[11]!=="直接折價"))return false;
     if(["半價","加1元","多入"].includes(opts.promoType))return false;
-  }else if(opts.kind==="global"&&opts.sort==="promo_only"&&!p[10])return false;
+  }else if(opts.kind==="global"){
+    if((opts.sort==="promo_only"||opts.newPromo==="yes")&&!p[10])return false;
+    if(opts.newPromo==="no"&&p[10])return false;
+  }
   return true;
 }
 const nameCollator=new Intl.Collator("zh-TW-u-co-stroke",{numeric:true,sensitivity:"base"});
@@ -640,7 +643,7 @@ export async function searchProductsPage(opts={}){
   const size=Math.max(1,Math.min(50,Math.floor(Number(opts.pageSize)||50)));
   const found=[];
   for(const s of d.shops)for(const p of s[11])if(matchProduct(d,s,p,opts))found.push([s,p]);
-  const priceRange=opts.kind==="newProducts"&&/^(0-100|100-200|200-500|500-)$/.test(opts.priceRange||"")?opts.priceRange:null;
+  const priceRange=["newProducts","global"].includes(opts.kind)&&/^(0-100|100-200|200-500|500-)$/.test(opts.priceRange||"")?opts.priceRange:null;
   await preparePriceSort(d,found,priceRange?{...opts,sort:"price_asc"}:opts);
   if(priceRange){
     const [lo,hi]=priceRange.split("-");

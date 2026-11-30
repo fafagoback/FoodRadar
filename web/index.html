@@ -447,22 +447,9 @@
 
       <!-- 搜尋工具列 (v7.0 湖倉百萬級篩選) -->
       <div class="bg-white dark:bg-slate-900 p-4 sm:p-5 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm space-y-4">
-        <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 dark:border-slate-800 pb-3">
-          <div class="flex items-center gap-2">
-            <h2 class="text-base font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
-              <i data-lucide="database" class="w-4 h-4 text-emerald-500"></i>
-              商品搜尋與比價
-            </h2>
-            
-          </div>
-          <div class="text-xs text-slate-500 dark:text-slate-400">
-            價格以資料更新時間為準，非即時報價
-          </div>
-        </div>
-
-        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+        <div class="grid swiss-list-filters">
           <!-- 關鍵字搜尋 -->
-          <div class="relative sm:col-span-2">
+          <div class="relative">
             <i data-lucide="search" class="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400"></i>
             <input type="text" id="global-search-input" placeholder="搜尋全部商品或店家名稱..." class="w-full pl-10 pr-4 py-2 text-sm rounded-xl bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 focus:outline-none focus:ring-2 focus:ring-emerald-500 text-slate-800 dark:text-slate-100">
           </div>
@@ -493,6 +480,8 @@
             <i data-lucide="chevron-down" class="w-4 h-4 absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none"></i>
           </div>
 
+          <div class="relative"><select id="global-price-select" aria-label="實質單價區間" class="w-full min-w-0 px-2 py-2 text-sm border border-slate-200 dark:border-slate-700"><option value="all">價格不限</option><option value="0-100">未滿 $100</option><option value="100-200">$100–199</option><option value="200-500">$200–499</option><option value="500-">$500 以上</option></select></div>
+          <div class="relative"><select id="global-promo-select" aria-label="優惠狀態" class="w-full min-w-0 px-2 py-2 text-sm border border-slate-200 dark:border-slate-700"><option value="all">優惠不限</option><option value="yes">有優惠</option><option value="no">無優惠</option></select></div>
           <!-- 排序選單 -->
           <div class="flex items-center gap-2 min-w-0" data-sort-control="global">
             <label for="global-sort-select" class="text-xs font-semibold text-slate-600 dark:text-slate-300 shrink-0">排序：</label>
@@ -503,17 +492,15 @@
               <option value="product_name">商品名稱</option>
               <option value="rating">店家評分</option>
               <option value="promo_first">優惠活動優先</option>
-              <option value="promo_only">僅顯示促銷商品</option>
             </select>
             <button id="global-sort-direction" type="button" aria-label="切換排序方向" data-direction="asc" class="shrink-0 whitespace-nowrap px-2.5 py-2 text-sm font-semibold rounded-xl bg-emerald-50 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">↑ 正序</button>
           </div>
+          <button type="button" class="discount-copy-button" data-copy-grid="global-products-grid">複製表格</button>
         </div>
       </div>
 
-      <!-- 全品清單 (表格/卡片) -->
-      <div id="global-products-grid" class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-        <!-- JS 動態渲染 -->
-      </div>
+      <!-- 全品清單 -->
+      <div class="swiss-table-wrap swiss-list-wrap"><table class="swiss-deals-table swiss-list-table" aria-label="全部商品"><colgroup><col style="width:19%"><col style="width:25%"><col style="width:12%"><col style="width:9%"><col style="width:18%"><col style="width:9%"><col style="width:8%"></colgroup><thead><tr><th scope="col">店家</th><th scope="col">商品</th><th scope="col">實質單價</th><th scope="col">地區</th><th scope="col">優惠／說明</th><th scope="col">商品狀態</th><th scope="col">操作</th></tr></thead><tbody id="global-products-grid"></tbody></table></div>
 
       <!-- 分頁導航 -->
       <div id="global-pagination" class="flex items-center justify-center space-x-2 py-4">
@@ -607,28 +594,7 @@
   </script>
 <script>
 (function(){
-  function arrangeSortControls(){
-    const map={"discount":"discounts-grid","store":"new-stores-grid","product":"new-products-grid","promo":"promos-grid","global":"global-products-grid"};
-    document.querySelectorAll('[data-sort-control]').forEach(function(control){
-      const key=control.getAttribute('data-sort-control');
-      // Discount sorting stays in its existing filter row.
-      if(key!=='global') return;
-      const tab=control.closest('.tab-content');
-      const results=document.getElementById(map[key]);
-      if(!tab||!results||!results.parentNode) return;
-      const filters=control.closest('.grid');
-      if(filters)filters.classList.add('swiss-filter-grid');
-      const bar=document.createElement('div');
-      bar.className='swiss-sortbar';
-      const label=document.createElement('span');
-      label.textContent='排序';
-      label.className='swiss-sort-label';
-      bar.appendChild(label);
-      bar.appendChild(control);
-      results.parentNode.insertBefore(bar, results);
-    });
-  }
-  arrangeSortControls();
+
   document.getElementById('btn-global-search')?.addEventListener('click',()=>switchTab('tab-global-search'));
   document.getElementById('discount-copy-button')?.addEventListener('click',()=>copyDiscountTable());
   document.querySelectorAll('[data-copy-grid]').forEach(button=>button.addEventListener('click',()=>copyListTable(button.dataset.copyGrid)));
