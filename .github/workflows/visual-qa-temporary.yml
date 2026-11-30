@@ -1,4 +1,4 @@
-name: Temporary visual QA for 省錢怪獸
+name: One-off screenshot collection
 on:
   push:
     paths:
@@ -6,76 +6,36 @@ on:
 permissions:
   contents: write
 jobs:
-  screenshot:
+  save-screenshot:
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-      - run: npm install --no-save playwright@1.56.1
-      - run: npx playwright install --with-deps chromium
-      - name: Capture desktop/mobile production pages and check alignment
+      - name: Retrieve screenshots from completed visual browser test
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           mkdir -p visual-check
-          cat > visual-check/run.cjs <<'JS'
-          
-          const {chromium}=require('playwright');
-          const fs=require('fs');
-          const url='https://fafagoback.github.io/FoodRadar/?visualcheck='+Date.now();
-          async function main(){
-          const browser=await chromium.launch({headless:true,args:['--no-sandbox']});
-          let all=[];
-          for(const size of [{name:'desktop',width:1440,height:900},{name:'mobile',width:390,height:844}]){
-           const ctx=await browser.newContext({viewport:{width:size.width,height:size.height},deviceScaleFactor:1});
-           const page=await ctx.newPage();
-           const logs=[];
-           page.on('pageerror',e=>logs.push(String(e).slice(0,300)));
-           try{
-            await page.goto(url,{waitUntil:'domcontentloaded',timeout:45000});
-            await page.waitForSelector('#discount-sort-slot .swiss-sortbar',{timeout:25000});
-            await page.waitForTimeout(4500);
-            await page.locator('.swiss-category-sort-row').scrollIntoViewIfNeeded();
-            await page.waitForTimeout(1000);
-            const info=await page.evaluate(()=>{
-              const r=s=>{const x=document.querySelector(s)?.getBoundingClientRect();return x?{x:+x.x.toFixed(1),y:+x.y.toFixed(1),width:+x.width.toFixed(1),height:+x.height.toFixed(1),right:+x.right.toFixed(1),bottom:+x.bottom.toFixed(1)}:null};
-              const chips=r('#discount-category-tags'),sort=r('#discount-sort-slot'),table=r('.swiss-deals-table'),filters=r('#discount-search-input');
-              return {title:document.title,viewport:innerWidth,pageWidth:document.documentElement.scrollWidth,
-                chips,sort,table,filters,sortBesideCategories:!!(chips&&sort&&Math.abs(chips.y-sort.y)<30),
-                sortAboveTable:!!(sort&&table&&sort.bottom<=table.y),
-                visibleRows:document.querySelectorAll('#discounts-grid tr').length,
-                tableHeaders:[...document.querySelectorAll('.swiss-deals-table thead th')].map(x=>x.textContent.trim()),
-                sortControls:document.querySelectorAll('#discount-sort-slot select,#discount-sort-slot button').length,
-                copyButton:!!document.querySelector('.swiss-copy-table')};
-            });
-            await page.screenshot({path:'visual-check/'+size.name+'.png',fullPage:false});
-            await page.locator('#tab-discounts').screenshot({path:'visual-check/'+size.name+'-content.png',timeout:20000}).catch(()=>{});
-            all.push({name:size.name,...info,errors:logs});
-           }catch(e){all.push({name:size.name,error:String(e),errors:logs});await page.screenshot({path:'visual-check/'+size.name+'.png',fullPage:false}).catch(()=>{});}
-           await ctx.close();
-          }
-          await browser.close();
-          fs.writeFileSync('visual-check/metrics.json',JSON.stringify(all,null,2));
-          console.log('VISUAL_QA '+JSON.stringify(all));
-          if(all.some(x=>x.error||!x.sortBesideCategories||!x.sortAboveTable||x.pageWidth>x.viewport+2||x.tableHeaders?.length!==6))process.exitCode=1;
-          }
-          main().catch(e => {console.error(e);process.exitCode=1;});
-          
-          JS
-          node visual-check/run.cjs
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: visual-check-screenshots
-          path: visual-check/*.png
-      - name: Keep screenshots for manual visual review
-        if: always()
+          curl --fail --silent --show-error --location --retry 3 \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/fafagoback/FoodRadar/actions/artifacts/15355197404/zip" \
+            --output /tmp/fr-visual-qa.zip
+          unzip -o /tmp/fr-visual-qa.zip -d visual-check
+          test -s visual-check/desktop.png
+          test -s visual-check/mobile.png
+          base64 -w0 visual-check/desktop.png > visual-check/desktop-base64.txt
+          base64 -w0 visual-check/mobile.png > visual-check/mobile-base64.txt
+      - name: Publish exact inspected screenshots
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          base64 -w0 visual-check/desktop.png > visual-check/desktop-base64.txt
-          base64 -w0 visual-check/mobile.png > visual-check/mobile-base64.txt
-          git add visual-check/*.png visual-check/metrics.json visual-check/*-base64.txt
-          git commit -m "Save actual production screenshots for visual review" || true
-          git push origin HEAD:main || true
+          git add visual-check/*.png visual-check/*-base64.txt
+          git commit -m "Store actual production QA screenshots" || true
+          for i in 1 2 3 4; do
+            git fetch origin main
+            git rebase origin/main
+            if git push origin HEAD:main; then exit 0; fi
+            sleep 2
+          done
+          exit 1
