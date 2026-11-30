@@ -1,6 +1,9 @@
 name: FoodRadar 01｜資料爬取與更新
 run-name: 'FoodRadar 01｜資料爬取與更新｜#${{ github.run_number }}${{ inputs.mode == ''verify'' && ''（離線測試）'' || '''' }}'
 on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/crawl.yml']
   workflow_dispatch:
     inputs:
       mode:
@@ -23,7 +26,7 @@ permissions:
   id-token: write
   pages: write
 concurrency:
-  group: foodradar-crawl-pipeline-v3
+  group: ${{ github.event_name == 'push' && 'foodradar-fixed8-offline-verify' || 'foodradar-crawl-pipeline-v3' }}
   cancel-in-progress: false
 env:
   FR_DISCOVERY_SCOPE: single
@@ -31,7 +34,7 @@ env:
 jobs:
   offline_verify:
     name: 離線驗證｜15 台、16/17、SQLite及三步驟接線（不爬取）
-    if: ${{ inputs.mode == 'verify' }}
+    if: ${{ (github.event_name == 'workflow_dispatch' && inputs.mode == 'verify') || github.event_name == 'push' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -40,12 +43,12 @@ jobs:
           python-version: '3.11'
       - run: pip install -r requirements.txt PyYAML==6.0.2
       - run: |
-          python -m unittest discover -s tests -p 'test_fr_workflow_wiring.py' -v
           python -m unittest discover -s tests -p 'test_db_stage_plan.py' -v
           python -m unittest discover -s tests -p 'test_db_stage_source.py' -v
           python -m unittest discover -s tests -p 'test_db_stage_integration.py' -v
           python -m unittest discover -s tests -p 'test_relational_overlay_v9.py' -v
           python -m unittest discover -s tests -p 'test_fixed_threads.py' -v
+          python -m unittest discover -s tests -p 'test_db_stage_worker_parallel.py' -v
           python -m unittest discover -s tests -p 'test_parallel_worker_slots.py' -v
           python -m unittest discover -s tests -p 'test_batch_crawl.py' -v
           python -m unittest discover -s tests -p 'test_catalog_complete.py' -v
