@@ -240,6 +240,114 @@ def capture_catalog(session, store_uuid, base_data, root, headers, capture_respo
                 raise
         return future.result()
 
+    def _fetch_catalog_page(active_session, section_index, section_uuid, subsection_uuid,
+                            offset, page, use_collection_type):
+        # Live Uber API probes (2026-11-11) verified that
+        # sectionUuids=[parent] + subsectionUuids=[child] can yield zero
+        # items, whereas subsectionUuids=[child] alone returns real SKUs.
+        # Never constrain a genuine child with its parent simultaneously.
+        filters = {"storeUuid": store_uuid,
+                   "sectionUuids": ([section_uuid] if subsection_uuid is None else None),
+                   "subsectionUuids": ([subsection_uuid] if subsection_uuid else None)}
+        if use_collection_type:
+            filters["sectionTypes"] = ["COLLECTION"]
+        payload = {"sortAndFilters": None, "storeFilters": filters,
+                   "pagingInfo": {"enabled": True, "offset": offset},
+                   "source": "NV_L2_CATALOG"}
+        body, data, n, relative = None, None, 0, None
+        rate_retries = max(6, min(12, int(os.getenv("FOODRADAR_CATALOG_429_RETRIES", "6"))))
+        for attempt in range(1, rate_retries + 1):
+            try:
+                global_limiter.wait()
+                resp = active_session.post(CATALOG_API, json=payload,
+                                    headers=headers, timeout=30)
+                relative = (
+                    f"catalog/{store_uuid}/store-attempt-{store_attempt:02d}-"
+                    f"section-{section_index:03d}-{section_uuid}-"
+                    f"sub-{subsection_uuid or 'none'}-"
+                    f"page-{page:04d}-offset-{offset:06d}-"
+                    f"attempt-{attempt:02d}-status-{resp.status_code}.body")
+                capture_response(root, relative, resp)
+                if resp.status_code != 200:
+                    _check_rate_limit(resp, None, attempt)
+                    raise ValueError(f"Catalog HTTP {resp.status_code}")
+                body = resp.json()
+                _check_rate_limit(resp, body, attempt)
+                failure = body.get("data") if isinstance(body, dict) else None
+                if (offset >= 1000 and isinstance(failure, dict)
+                        and body.get("status") == "failure"
+                        and str(failure.get("code") or "") == "500"):
+                    raise _DeepOffsetRejected(
+                        f"Catalog {section_uuid}/{subsection_uuid} "
+                        f"offset {offset}: native code 500")
+                # Some native deep-offset failures provide no catalog and
+                # encode 500 as a string. Preserve the response and try
+                # verified native subsections instead of retrying a
+                # deterministic malformed parent page multiple times.
+                if (offset >= 1000 and isinstance(body, dict)
+                        and body.get("status") == "failure"
+                        and isinstance(failure, dict)
+                        and "catalog" not in failure
+                        and str(failure.get("code") or "") in ("403", "500", "502", "503")):
+                    raise _DeepOffsetRejected(
+                        f"Catalog {section_uuid}/{subsection_uuid} "
+                        f"offset {offset}: native code {failure.get('code')} (deep-page failure)")
+                data, entries = _catalog_entries(body)
+                global_limiter.record_success()
+                n = _item_count(entries)
+                if page == 0 and n == 0 and not data["pagingInfo"]["hasMore"] and not use_collection_type:
+                    filters["sectionTypes"] = ["COLLECTION"]
+                    try:
+                        global_limiter.wait()
+                        alt = active_session.post(CATALOG_API, json=payload,
+                                           headers=headers, timeout=30)
+                        alt_relative = (
+                            f"catalog/{store_uuid}/store-attempt-{store_attempt:02d}-"
+                            f"section-{section_index:03d}-{section_uuid}-"
+                            f"sub-{subsection_uuid or 'none'}-"
+                            f"page-0000-offset-000000-collection-"
+                            f"attempt-{attempt:02d}-status-{alt.status_code}.body")
+                        capture_response(root, alt_relative, alt)
+                        if alt.status_code == 200:
+                            alt_body = alt.json()
+                            _check_rate_limit(alt, alt_body, attempt)
+                            alt_data, alt_entries = _catalog_entries(alt_body)
+                            global_limiter.record_success()
+                            if _item_count(alt_entries) > 0 or alt_data["pagingInfo"]["hasMore"]:
+                                body, data, entries = alt_body, alt_data, alt_entries
+                                relative, n = alt_relative, _item_count(alt_entries)
+                                use_collection_type = True
+                            else:
+                                filters.pop("sectionTypes", None)
+                        else:
+                            _check_rate_limit(alt, None, attempt)
+                            raise ValueError(f"Empty catalog alternative HTTP {alt.status_code}")
+                    except (requests.RequestException, ValueError):
+                        # A failed alternate request is not proof of an empty
+                        # category. Restore the original query before retry.
+                        filters.pop("sectionTypes", None)
+                        raise
+                record = {"path": relative, "section_uuid": section_uuid,
+                          "subsection_uuid": subsection_uuid,
+                          "section_index": section_index, "page": page,
+                          "offset": offset, "item_count": n,
+                          "request_payload": json.loads(json.dumps(payload))}
+                return record, body, data, use_collection_type
+            except _DeepOffsetRejected:
+                # A verified deterministic error. Do not waste 3 identical retries.
+                raise
+            except (requests.RequestException, ValueError) as exc:
+                # Keep normal transient errors at three tries, but give
+                # rate-limited requests enough global cooldown to recover.
+                retries = rate_retries if isinstance(exc, _UpstreamRateLimit) else 3
+                if attempt >= retries:
+                    raise RuntimeError(
+                        f"Catalog {section_uuid}/{subsection_uuid}, "
+                        f"page {page}, offset {offset} failed: {exc}") from exc
+                if not isinstance(exc, _UpstreamRateLimit):
+                    time.sleep(attempt)
+        raise ValueError(f"Catalog {section_uuid}/{subsection_uuid} missing body")
+
     def collect_uncached(section_index, section_uuid, subsection_uuid=None, stop_before_offset=None):
         active_session = getattr(local_session, 'value', session)
         records, bodies, seen_offsets = [], [], set()
@@ -253,113 +361,11 @@ def capture_catalog(session, store_uuid, base_data, root, headers, capture_respo
             if offset in seen_offsets:
                 raise ValueError(f"Catalog loop at {section_uuid}/{subsection_uuid} {offset}")
             seen_offsets.add(offset)
-            # Live Uber API probes (2026-11-11) verified that
-            # sectionUuids=[parent] + subsectionUuids=[child] can yield zero
-            # items, whereas subsectionUuids=[child] alone returns real SKUs.
-            # Never constrain a genuine child with its parent simultaneously.
-            filters = {"storeUuid": store_uuid,
-                       "sectionUuids": ([section_uuid] if subsection_uuid is None else None),
-                       "subsectionUuids": ([subsection_uuid] if subsection_uuid else None)}
-            if use_collection_type:
-                filters["sectionTypes"] = ["COLLECTION"]
-            payload = {"sortAndFilters": None, "storeFilters": filters,
-                       "pagingInfo": {"enabled": True, "offset": offset},
-                       "source": "NV_L2_CATALOG"}
-            body, data, n, relative = None, None, 0, None
-            rate_retries = max(6, min(12, int(os.getenv("FOODRADAR_CATALOG_429_RETRIES", "6"))))
-            for attempt in range(1, rate_retries + 1):
-                try:
-                    global_limiter.wait()
-                    resp = active_session.post(CATALOG_API, json=payload,
-                                        headers=headers, timeout=30)
-                    relative = (
-                        f"catalog/{store_uuid}/store-attempt-{store_attempt:02d}-"
-                        f"section-{section_index:03d}-{section_uuid}-"
-                        f"sub-{subsection_uuid or 'none'}-"
-                        f"page-{page:04d}-offset-{offset:06d}-"
-                        f"attempt-{attempt:02d}-status-{resp.status_code}.body")
-                    capture_response(root, relative, resp)
-                    if resp.status_code != 200:
-                        _check_rate_limit(resp, None, attempt)
-                        raise ValueError(f"Catalog HTTP {resp.status_code}")
-                    body = resp.json()
-                    _check_rate_limit(resp, body, attempt)
-                    failure = body.get("data") if isinstance(body, dict) else None
-                    if (offset >= 1000 and isinstance(failure, dict)
-                            and body.get("status") == "failure"
-                            and str(failure.get("code") or "") == "500"):
-                        raise _DeepOffsetRejected(
-                            f"Catalog {section_uuid}/{subsection_uuid} "
-                            f"offset {offset}: native code 500")
-                    # Some native deep-offset failures provide no catalog and
-                    # encode 500 as a string. Preserve the response and try
-                    # verified native subsections instead of retrying a
-                    # deterministic malformed parent page multiple times.
-                    if (offset >= 1000 and isinstance(body, dict)
-                            and body.get("status") == "failure"
-                            and isinstance(failure, dict)
-                            and "catalog" not in failure
-                            and str(failure.get("code") or "") in ("500", "502", "503")):
-                        raise _DeepOffsetRejected(
-                            f"Catalog {section_uuid}/{subsection_uuid} "
-                            f"offset {offset}: native code 500 (deep-page failure)")
-                    data, entries = _catalog_entries(body)
-                    global_limiter.record_success()
-                    n = _item_count(entries)
-                    if page == 0 and n == 0 and not data["pagingInfo"]["hasMore"] and not use_collection_type:
-                        filters["sectionTypes"] = ["COLLECTION"]
-                        try:
-                            global_limiter.wait()
-                            alt = active_session.post(CATALOG_API, json=payload,
-                                               headers=headers, timeout=30)
-                            alt_relative = (
-                                f"catalog/{store_uuid}/store-attempt-{store_attempt:02d}-"
-                                f"section-{section_index:03d}-{section_uuid}-"
-                                f"sub-{subsection_uuid or 'none'}-"
-                                f"page-0000-offset-000000-collection-"
-                                f"attempt-{attempt:02d}-status-{alt.status_code}.body")
-                            capture_response(root, alt_relative, alt)
-                            if alt.status_code == 200:
-                                alt_body = alt.json()
-                                _check_rate_limit(alt, alt_body, attempt)
-                                alt_data, alt_entries = _catalog_entries(alt_body)
-                                global_limiter.record_success()
-                                if _item_count(alt_entries) > 0 or alt_data["pagingInfo"]["hasMore"]:
-                                    body, data, entries = alt_body, alt_data, alt_entries
-                                    relative, n = alt_relative, _item_count(alt_entries)
-                                    use_collection_type = True
-                                else:
-                                    filters.pop("sectionTypes", None)
-                            else:
-                                _check_rate_limit(alt, None, attempt)
-                                raise ValueError(f"Empty catalog alternative HTTP {alt.status_code}")
-                        except (requests.RequestException, ValueError):
-                            # A failed alternate request is not proof of an empty
-                            # category. Restore the original query before retry.
-                            filters.pop("sectionTypes", None)
-                            raise
-                    records.append({"path": relative, "section_uuid": section_uuid,
-                                    "subsection_uuid": subsection_uuid,
-                                    "section_index": section_index, "page": page,
-                                    "offset": offset, "item_count": n,
-                                    "request_payload": json.loads(json.dumps(payload))})
-                    bodies.append(body)
-                    break
-                except _DeepOffsetRejected:
-                    # A verified deterministic error. Do not waste 3 identical retries.
-                    raise
-                except (requests.RequestException, ValueError) as exc:
-                    # Keep normal transient errors at three tries, but give
-                    # rate-limited requests enough global cooldown to recover.
-                    retries = rate_retries if isinstance(exc, _UpstreamRateLimit) else 3
-                    if attempt >= retries:
-                        raise RuntimeError(
-                            f"Catalog {section_uuid}/{subsection_uuid}, "
-                            f"page {page}, offset {offset} failed: {exc}") from exc
-                    if not isinstance(exc, _UpstreamRateLimit):
-                        time.sleep(attempt)
-            if data is None:
-                raise ValueError(f"Catalog {section_uuid}/{subsection_uuid} missing body")
+            record, body, data, use_collection_type = _fetch_catalog_page(
+                active_session, section_index, section_uuid, subsection_uuid,
+                offset, page, use_collection_type)
+            records.append(record)
+            bodies.append(body)
             paging = data["pagingInfo"]
             page += 1
             if paging["hasMore"] is False:
@@ -402,13 +408,51 @@ def capture_catalog(session, store_uuid, base_data, root, headers, capture_respo
                 raise RuntimeError("Refreshed native category roster changed; refusing mixed capture")
             return []
 
+    def probe_leaf_boundary(section_index, section_uuid, subsection_uuid, base_records, base_bodies):
+        """Uber allows offset <= 1000 (inclusive); probe 1000 once on leaves before failing."""
+        key = ("leaf_boundary", subsection_uuid or section_uuid)
+        with cache_lock:
+            future = partition_cache.get(key)
+            owner = future is None
+            if owner:
+                future = Future()
+                partition_cache[key] = future
+        if owner:
+            try:
+                active_session = getattr(local_session, 'value', session)
+                last = base_records[-1]
+                use_collection = bool(
+                    (last.get("request_payload") or {})
+                    .get("storeFilters", {})
+                    .get("sectionTypes") == ["COLLECTION"]
+                )
+                record, body, data, _ = _fetch_catalog_page(
+                    active_session, section_index, section_uuid, subsection_uuid,
+                    DEEP_OFFSET_BOUNDARY, len(base_records), use_collection)
+                if data["pagingInfo"]["hasMore"] is False:
+                    print("CATALOG_BOUNDARY_TERMINAL=" + json.dumps({
+                        "store_uuid": store_uuid,
+                        "section_uuid": subsection_uuid or section_uuid,
+                        "offset": DEEP_OFFSET_BOUNDARY,
+                        "items": record["item_count"],
+                    }), flush=True)
+                    future.set_result(([*base_records, record], [*base_bodies, body]))
+                else:
+                    future.set_result(None)
+            except BaseException as exc:
+                future.set_exception(exc)
+                raise
+        return future.result()
+
     def verified_partition(section_index, parent_uuid, subsection_uuid=None, visited=None):
-        """Get all native pages without ever requesting offset >= 1000.
+        """Get all native pages without ever requesting offset >= 1000 on parents.
 
         Parent pages up to the boundary provide independent SKU coverage
         evidence. When the parent would cross the boundary, continue through
         *actual* native child UUIDs to terminal pages, preserving the parent
         preview as a validation set rather than substituting a partial menu.
+        For genuine leaves with no child UUIDs, probe the inclusive boundary
+        offset == 1000 once before refusing a partial menu.
         """
         nonlocal deferred
         visited = frozenset() if visited is None else visited
@@ -432,6 +476,17 @@ def capture_catalog(session, store_uuid, base_data, root, headers, capture_respo
             if children:
                 source = "getStoreV1_refreshed_native_sections"
         if not children:
+            boundary = None
+            if records and records[-1]["offset"] < DEEP_OFFSET_BOUNDARY:
+                try:
+                    boundary = probe_leaf_boundary(
+                        section_index, parent_uuid, subsection_uuid, records, bodies)
+                except (_DeepOffsetRejected, RuntimeError):
+                    boundary = None
+            if boundary is not None:
+                leaf_records, leaf_bodies = boundary
+                mode = "section_boundary_1000" if subsection_uuid is None else "subsection_boundary_1000"
+                return leaf_records, leaf_bodies, mode, 0
             raise RuntimeError(
                 f"Catalog {current_uuid} reached deep-offset boundary; "
                 "native subsection UUIDs unavailable, refusing partial menu")

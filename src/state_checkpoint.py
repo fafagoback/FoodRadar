@@ -422,6 +422,8 @@ REVIEWED_REPLAY_FIX_DIGESTS = {
 # (blob 5856527f -> 5570041f); its new child UUID discovery operates on
 # fresh captures and does not mutate compact history encoding.
 REVIEWED_NATIVE_SUBSECTION_MIGRATIONS = {
+    "03ff7191e793860b924c7ba1e95110bc485454b3b01197d4e7a4dada323529fc":
+        "437f19df3410f2382d21694a546a4a2cbf87adb27d21094332aee020cb85f7aa",
     "437f19df3410f2382d21694a546a4a2cbf87adb27d21094332aee020cb85f7aa":
         "ac9e84a16e1eac1db68430cd36746f0420b07422374d85469c5954a57d50a183",
 }
@@ -431,11 +433,15 @@ def compatible_direct_contract(meta,root=ROOT):
     current=direct_contract_digest(root) if fmt=="foodradar-checkpoint-v4" else None
     if fmt=="foodradar-checkpoint-v4" and meta.get("contract_digest")==current:
         return True
-    if (fmt=="foodradar-checkpoint-v4"
-        and meta.get("repo_id")=="hub-google/FoodRadar"
-        and REVIEWED_NATIVE_SUBSECTION_MIGRATIONS.get(current)==meta.get("contract_digest")):
-        print("FOODRADAR_CHECKPOINT_NATIVE_SUBSECTION_CAPTURE_MIGRATION=PASS",flush=True)
-        return True
+    if fmt=="foodradar-checkpoint-v4" and meta.get("repo_id")=="hub-google/FoodRadar":
+        cursor=current
+        for _ in range(len(REVIEWED_NATIVE_SUBSECTION_MIGRATIONS)):
+            cursor=REVIEWED_NATIVE_SUBSECTION_MIGRATIONS.get(cursor)
+            if not cursor:
+                break
+            if meta.get("contract_digest")==cursor:
+                print("FOODRADAR_CHECKPOINT_NATIVE_SUBSECTION_CAPTURE_MIGRATION=PASS",flush=True)
+                return True
     # Exact, production-verified physical normalization upgrade (2026-11-28).
     # The source checkpoint uses the same dictionary/shop/history schema and
     # preserves all original store SKUs, prices and observation masks. Only

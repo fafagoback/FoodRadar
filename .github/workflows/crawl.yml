@@ -125,7 +125,7 @@ jobs:
         run: python src/distributed_crawl.py discover --dynamic
       - name: 建立本次共用店家任務池
         run: python src/dynamic_crawl.py init
-      - name: 啟動固定 15 台工作機及讀取最佳執行緒
+      - name: 啟動固定 15 台工作機（固定 8 執行緒）
         id: plan
         env:
           GH_TOKEN: ${{ github.token }}
@@ -180,6 +180,8 @@ jobs:
           FR_CRAWL_WAVE: '0'
           FOODRADAR_CATALOG_429_RETRIES: '10'
           FOODRADAR_STORE_RETRIES: '9'
+          FOODRADAR_PARALLEL_SECTIONS: '1'
+          FOODRADAR_SECTION_THREADS: '4'
         run: python src/batch_crawl.py worker --index ${{ matrix.shard }}
       - name: 全部完成後合併上傳一次
         id: batch_upload
@@ -254,6 +256,8 @@ jobs:
           FR_CRAWL_WAVE: '1'
           FOODRADAR_CATALOG_429_RETRIES: '10'
           FOODRADAR_STORE_RETRIES: '9'
+          FOODRADAR_PARALLEL_SECTIONS: '1'
+          FOODRADAR_SECTION_THREADS: '4'
         run: python src/batch_crawl.py worker --index ${{ matrix.shard }}
       - name: 全部完成後合併上傳一次
         id: batch_upload
