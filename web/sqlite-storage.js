@@ -8,6 +8,9 @@ export async function sqlite(){
     const pointer=window.UBER_RADAR_CONFIG?.HF_SQLITE_POINTER||"DB/current.json";
     if(!["DB/current.json","DB/preview.json"].includes(pointer))
       throw Error("Unexpected database pointer");
+    const moduleReady=import("./vendor/relational-vfs.mjs");
+    // Start WASM wrapper loading while resolving the immutable database pointer.
+    moduleReady.catch(()=>{});
     const res=await fetch(BASE+pointer,{cache:"no-store",mode:"cors"});
     if(!res.ok)throw Error("HF database metadata HTTP "+res.status);
     const meta=await res.json();
@@ -21,7 +24,7 @@ export async function sqlite(){
     if(response.status!==206||
        response.headers.get("Content-Range")!=="bytes 0-1023/"+meta.size)
       throw Error("HF byte-range read/CORS unavailable");
-    const {createDbWorker}=await import("./vendor/relational-vfs.mjs");
+    const {createDbWorker}=await moduleReady;
     const worker=await createDbWorker([{from:"inline",config:{
       serverMode:"full",url,requestChunkSize:meta.page_size
     }}],new URL("./vendor/sqlite.worker.js",import.meta.url).href,

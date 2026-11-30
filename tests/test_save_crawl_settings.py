@@ -34,12 +34,17 @@ class SaveCrawlSettingsTests(unittest.TestCase):
                 saver.main()
             return state["optimal_threads"], queue
 
-    def test_maximum_updates_supabase_and_can_decrease(self):
+    def test_mean_updates_supabase_and_can_decrease(self):
         for initial in (4,32):
             value, q = self.exercise([16]+[4]*13+[None], initial)
-            self.assertEqual(value,16)
-            q._rpc.assert_any_call("threads_write",optimal_threads=16)
+            self.assertEqual(value,5)
+            q._rpc.assert_any_call("threads_write",optimal_threads=5)
             self.assertEqual(q._rpc.call_count,3)
+
+    def test_batch_506_mean_and_half_up(self):
+        for values, expected in (([32,32,64],43), ([4,5],5)):
+            value, _ = self.exercise(values+[None]*(15-len(values)), 32)
+            self.assertEqual(value, expected)
 
     def test_no_sample_keeps_current_value(self):
         value,q=self.exercise([None]*15,32)

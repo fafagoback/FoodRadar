@@ -34,7 +34,7 @@ async function load(){
     const db=await sqlite();
     const [index,dicts,priceRows,storeRows]=await Promise.all([
       db.query("SELECT payload FROM relational_frontend_index WHERE key='shops'"),
-      db.query("SELECT key,payload FROM dictionary"),
+      db.query("SELECT key,payload FROM dictionary WHERE key IN ('product_name','category','__crawl_batches','__batch_keys','__metadata')"),
       db.query("SELECT id,original_cents,effective_cents,quantity,promotion FROM relational_prices"),
       db.query("SELECT id,uuid FROM relational_stores")
     ]);
@@ -86,7 +86,7 @@ async function load(){
         stores:shops.filter(s=>newStore(s,baseline,cutoff)).length,
         newProducts:count.newProducts,promotions:count.promos,
         maxSavings:count.maxSavings,deals:count.deals},
-      cache:new Map()};
+      cache:new Map(),detailDictionaries:null};
     if(db.meta.counts?.links!==shops.reduce((n,s)=>n+s[11].length,0))
       throw Error("Incomplete compact relational inventory");
     state=next;
@@ -125,12 +125,18 @@ function productRow(row,cols,d){
 }
 function queryStoreKey(sid){return /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(sid)
   ?"X'"+sid.replace(/-/g,"")+"'":"'"+sid.replace(/'/g,"''")+"'";}
+async function detailDictionaries(d){
+  if(!d.detailDictionaries)d.detailDictionaries=d.db.query("SELECT key,payload FROM dictionary WHERE key NOT IN ('product_name','category','__crawl_batches','__batch_keys','__metadata')")
+    .then(entries=>{for(const entry of entries)d.d[entry.key]=unpack(entry.payload);})
+    .catch(e=>{d.detailDictionaries=null;throw e;});
+  return d.detailDictionaries;
+}
 async function readShop(s){
   const d=await load(),id=Number(s[0]);
   if(d.cache.has(id))return d.cache.get(id);
   const pending=(async()=>{
     const sid=d.ids.get(id),key=queryStoreKey(sid);
-    const records=await d.db.query("SELECT payload FROM shop_state WHERE store="+key);
+    const [,records]=await Promise.all([detailDictionaries(d),d.db.query("SELECT payload FROM shop_state WHERE store="+key)]);
     if(records.length!==1)throw Error("Missing canonical store");
     const [storeValues,rawRows]=unpack(records[0].payload);
     const sc=d.d.__store_columns,pc=d.d.__product_columns;

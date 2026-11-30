@@ -178,6 +178,13 @@ def run_adaptive(items, capture, limiter, initial, on_result, clock=time.monoton
     return ctrl.report()
 
 
+def mean_best(reports):
+    """Round the arithmetic mean of verified worker optima (half up)."""
+    values = [r.get("optimal_threads") for r in reports]
+    values = [v for v in values if valid_threads(v)]
+    return (2 * sum(values) + len(values)) // (2 * len(values)) if values else None
+
+
 def maximum_best(reports):
     values = [r.get("optimal_threads") for r in reports]
     values = [v for v in values if valid_threads(v)]

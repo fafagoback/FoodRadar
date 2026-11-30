@@ -324,6 +324,8 @@ def worker_reports(summary_dir,state,index):
     for k in ("requests","successes","rate_limit_events"):
         api[k]=sum(r.get("api",{}).get(k,0) for r in reports)
     final["api"]=api
+    final["sb_queue"]={k:sum(r.get("sb_queue",{}).get(k,0) for r in reports)
+                       for k in ("rpc_calls","http_429","retry_seconds","http_seconds")}
     final["wave_count"]=len(reports)
     final["artifact_uploads"]=sum(r.get("artifact_uploads",0) for r in reports)
     final["timing"]={k:round(sum(r.get("timing",{}).get(k,0) for r in reports),2)

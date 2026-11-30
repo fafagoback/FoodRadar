@@ -139,15 +139,17 @@ def main(kind):
                 add("爬蟲工作機成果上傳次數", integer(m["worker_artifact_uploads"]))
             for row in m.get("worker_timing", []):
                 add("工作機 %02d" % row["worker"],
-                    "店家 %s；API %s；上傳 %s；爬取 %s 秒；領取任務 %s 秒；無工作等待 %s 秒" %
-                    (row["stores"], row["requests"], row["uploads"], row.get("worker_seconds","—"),
-                     row.get("claim_seconds","—"), row.get("idle_queue_seconds","—")))
+                    "處理 %s 家；成功 %s；失敗 %s；API %s；429 %s；SB RPC %s；上傳 %s；運作 %s 秒；領取 %s 秒；閒置 %s 秒；最後完成 %s 秒" %
+                    (row["stores"], row.get("successes","—"), row.get("failed","—"), row["requests"],
+                     row.get("api_429","—"), row.get("sb_queue",{}).get("rpc_calls","—"), row["uploads"],
+                     row.get("worker_seconds","—"), row.get("claim_seconds","—"), row.get("idle_queue_seconds","—"),
+                     row.get("last_task_finish_seconds","—")))
             add("流量限制異常次數", integer(m.get("sum_429_events")))
             add("漏抓店家數", integer(m.get("owner_discovery_gap")))
             add("爬蟲工作機數", integer(m.get("runners")))
             add("同時工作機上限", integer(m.get("max_parallel_runners", 15)))
             add("有效執行緒學習樣本", integer(m.get("learning_samples")))
-            add("本次最佳執行緒最大值", integer(m.get("learned_initial_threads")))
+            add("有效最佳執行緒平均值（四捨五入）", integer(m.get("learned_initial_threads")))
             for row in m.get("worker_learning", []):
                 add("工作機 %02d 執行緒" % row["worker"],
                     "初始 %s；最佳 %s；結束 %s；成功下限 %s；失敗上限 %s" %

@@ -39,7 +39,7 @@ class ParallelWorkerSlotTests(unittest.TestCase):
             def exchange(self, owner, worker, slots, stores, sections):
                 with self.lock:
                     assert not sections
-                    assert 0 <= slots <= 12, "Supabase exchange allows at most 12 slots"
+                    assert 0 <= slots <= 1, "Every exchange claims at most one whole store"
                     self.max_claim_slots = max(slots, self.max_claim_slots)
                     for sid in stores:
                         assert sid in self.claimed and sid not in self.reported

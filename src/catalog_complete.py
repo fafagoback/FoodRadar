@@ -108,9 +108,20 @@ def _subsections_for(base_data, section_uuid):
                     if isinstance(item, dict)
                     and item.get("catalogSectionUUID") == section_uuid
                 )
+    # getStoreV1 may expose explicit child rosters in the scoped section map
+    # even when its aisle/sections summaries omit those fields.
+    section_map = base_data.get("catalogSectionsMap") or {}
+    scoped = section_map.get(section_uuid) if isinstance(section_map, dict) else None
+    if isinstance(scoped, dict):
+        candidates.append(scoped)
+    elif isinstance(scoped, list):
+        candidates.extend(g for g in scoped if isinstance(g, dict))
     children = []
     for item in candidates:
         values = item.get("subsectionUuids") or []
+        standard = ((item.get("payload") or {}).get("standardItemsPayload") or {})
+        if isinstance(values, list) and isinstance(standard.get("subsectionUuids"), list):
+            values = values + standard["subsectionUuids"]
         if not isinstance(values, list):
             continue
         for uuid in values:
@@ -138,10 +149,16 @@ def _native_subsections_from_catalog(raw_bodies, parent_uuid):
                 continue
             standard = ((group.get("payload") or {}).get("standardItemsPayload") or {})
             items = standard.get("catalogItems") or []
+            explicit = [group.get("subsectionUuid"), standard.get("subsectionUuid")]
+            for owner in (group, standard):
+                if isinstance(owner.get("subsectionUuids"), list):
+                    explicit.extend(owner["subsectionUuids"])
             for item in items:
-                if not isinstance(item, dict):
-                    continue
-                native_id = item.get("subsectionUuid") or group.get("catalogSectionUUID")
+                if isinstance(item, dict):
+                    explicit.append(item.get("subsectionUuid") or group.get("catalogSectionUUID"))
+                    if isinstance(item.get("subsectionUuids"), list):
+                        explicit.extend(item["subsectionUuids"])
+            for native_id in explicit:
                 if (isinstance(native_id, str) and native_id
                         and native_id != parent_uuid and native_id not in seen):
                     ids.append(native_id)

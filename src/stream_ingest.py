@@ -246,8 +246,7 @@ def run(source_run_id=None):
         if {a["name"] for a in workers} != {f"fr-worker-{state['epoch']}-{i}-w00" for i in range(15)}:
             raise ValueError("Recovery source must contain exactly 15 wave-zero worker artifacts")
     else:
-        workers = [a for a in workers if a["name"] in accepted]
-        if {a["name"] for a in workers} != set(accepted):
+        if not set(accepted) <= {a["name"] for a in workers}:
             raise ValueError("Finalized worker artifact is missing")
     workers.sort(key=lambda a: tuple(map(int, re.search(r"-(\d+)-w(\d+)$", a["name"]).groups())))
     owners, by_worker, checks_by_worker = {}, defaultdict(list), defaultdict(dict)
@@ -260,8 +259,13 @@ def run(source_run_id=None):
         shutil.rmtree(discovery / "raw")
         for a in workers:
             with gh.zip(a, stage) as (z, names):
+                # Empty artifacts still carry real timing / API / learning evidence.
+                # Ignore stale recovery artifacts with unaccepted nonempty leases.
+                if not reuse and a["name"] not in accepted:
+                    if json.loads(z.read("batch.json")).get("records") != {}:
+                        continue
                 worker, stores, checks = read_worker(z, names, state, a,
-                    None if reuse else accepted[a["name"]], writer, reports_dir)
+                    None if reuse else accepted.get(a["name"], {}), writer, reports_dir)
             for store in stores:
                 sid = store["store_uuid"]
                 if sid in owners:
@@ -293,7 +297,8 @@ def run(source_run_id=None):
             "stores": stores, "thread_learning": summary.get("thread_learning", {}),
             "api": summary.get("api", {}), "responses": checks_by_worker[index],
             "worker_waves": summary.get("wave_count", 0), "worker_ips": summary.get("worker_ips", []),
-            "artifact_uploads": summary.get("artifact_uploads", 0), "timing": summary.get("timing", {})}
+            "artifact_uploads": summary.get("artifact_uploads", 0), "timing": summary.get("timing", {}),
+            "sb_queue": summary.get("sb_queue", {})}
         (folder / "shard.json").write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
     # Persist the verified 15-worker learning BEFORE the HF upload.
     # Replaying old artifacts must not rewrite the current setting.

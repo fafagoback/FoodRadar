@@ -161,7 +161,7 @@ def capture_worker(config, index, discovery_file, queue=None, root=ROOT,
                         claim_seconds+=elapsed
                         pending_exchange=None
                         reserved.extend(jobs)
-                        if len(jobs)>12 or any(kind!="store" or key is not None for kind,sid,key,lease in jobs):
+                        if len(jobs)>1 or any(kind!="store" or key is not None for kind,sid,key,lease in jobs):
                             raise ValueError("Store-only worker received invalid work")
                         if jobs:
                             empty_delay=0.6
@@ -173,12 +173,17 @@ def capture_worker(config, index, discovery_file, queue=None, root=ROOT,
                         while reserved and len(active) < ctrl.target:
                             kind,sid,key,lease=reserved.popleft()
                             active[pool.submit(one,kind,sid,key,lease)]=(kind,sid,key)
-                    if drained and not active and not reserved and not uncommitted and not uncommitted_sections and pending_exchange is None:
-                        break
+                    if not active and not reserved and not uncommitted and not uncommitted_sections and pending_exchange is None:
+                        if drained:
+                            break
+                        # No new stores remain: finalize this worker independently.
+                        # The run-level recovery stage reclaims any unfinished leases.
+                        if now < next_probe and hasattr(queue, 'has_pending_work') and not queue.has_pending_work():
+                            break
                     # Report completed stores and refill every available slot independently.
-                    # Supabase RPC accepts 0..12 claims per request; replenish again
-                    # if more than 12 worker slots remain free.
-                    free=max(0,min(12,ctrl.target-len(active)-len(reserved)))
+                    # Claim one whole store per RPC, immediately refill free slots.
+                    # This avoids claiming a bundle ahead of other runners.
+                    free=int(ctrl.target > len(active)+len(reserved))
                     if snap["cooldown_remaining_seconds"]>0:
                         free=0
                     done_count=len(uncommitted)+sum(map(len,uncommitted_sections.values()))

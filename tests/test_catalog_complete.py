@@ -64,6 +64,13 @@ class CatalogCompleteness(unittest.TestCase):
         self.assertEqual(_subsections_for(raw, "parent"), ["child-a", "child-b"])
         self.assertEqual(_subsections_for(raw, "unknown"), [])
 
+    def test_scoped_native_section_map_recovers_explicit_children(self):
+        data = {"catalogSectionsMap": {"parent": [{"payload": {"standardItemsPayload": {
+            "subsectionUuids": ["child-a", "parent", "child-b"]}}}],
+            "unrelated": [{"subsectionUuids": ["wrong"]}]}}
+        self.assertEqual(_subsections_for(data,"parent"), ["child-a","child-b"])
+        self.assertEqual(_subsections_for(data,"missing"), [])
+
     def test_partial_raw_only_allows_deterministic_catalog_gaps(self):
         for error in (
             "RuntimeError: native code 500",

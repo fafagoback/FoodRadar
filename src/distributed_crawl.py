@@ -26,7 +26,7 @@ from discovery_coverage import get_points,validate_points,merge_store_points,COU
 from menu_core import canonical_store_uuid, global_limiter
 from raw_capture import archive_and_upload, fetch_store_raw
 from release_policy import failure_budget_allows
-from adaptive_threads import run_adaptive, valid_threads, DEFAULT_THREADS, maximum_best
+from adaptive_threads import run_adaptive, valid_threads, DEFAULT_THREADS, mean_best
 from crawl_batches import plan_batches, MAX_BATCHES, MAX_PARALLEL
 from crawl_transport import TransportPool
 
@@ -693,7 +693,7 @@ def merge_shards(config: dict, input_dir: Path, count: int = 15,
     complete = not failures
     report = {
         "batch": batch, "runners": count, "max_parallel_runners": min(count, MAX_PARALLEL),
-        "learned_initial_threads": maximum_best([m.get("thread_learning") or {} for m in metadata]),
+        "learned_initial_threads": mean_best([m.get("thread_learning") or {} for m in metadata]),
         "learning_samples": sum((m.get("thread_learning") or {}).get("optimal_threads") is not None for m in metadata),
         "worker_learning": [{"worker": m["shard_index"]+1,
             **{k: (m.get("thread_learning") or {}).get(k) for k in
@@ -716,6 +716,10 @@ def merge_shards(config: dict, input_dir: Path, count: int = 15,
         "worker_artifact_uploads": sum(m.get("artifact_uploads",0) for m in metadata),
         "worker_timing": [{"worker":m["shard_index"]+1,"stores":len(m["stores"]),
                            "requests":m.get("api",{}).get("requests",0),
+                           "successes":sum(s.get("success") is True for s in m["stores"]),
+                           "failed":sum(s.get("success") is not True for s in m["stores"]),
+                           "api_429":m.get("api",{}).get("rate_limit_events",0),
+                           "sb_queue":m.get("sb_queue",{}),
                            "uploads":m.get("artifact_uploads",0),**m.get("timing",{})} for m in metadata],
         "promo_api_rechecks": {"MATCHED": 0, "CONFLICT": 0, "UNAVAILABLE": 0},
     }

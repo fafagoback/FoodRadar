@@ -158,6 +158,13 @@ class SupabaseQueue:
             validate_batch_group(sid,group)
         return validate_state(state)
 
+    def has_pending_work(self):
+        """Idle runners may exit only when no unassigned stores remain."""
+        state = self.read()
+        if state.get('catalog_groups'):
+            raise ValueError('Unexpected non-store work in FR pool')
+        return bool(state['pending'])
+
     def exchange(self,owner,worker,slots,stores,sections):
         records=self._records(stores,sections)
         result=self._rpc("exchange",worker=worker+1,owner=owner,slots=slots,

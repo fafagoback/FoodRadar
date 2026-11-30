@@ -4,7 +4,7 @@ import os
 from pathlib import Path
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from adaptive_threads import maximum_best, valid_threads
+from adaptive_threads import mean_best, valid_threads
 from sb_task_pool import SupabaseQueue
 
 def settings_queue():
@@ -33,7 +33,7 @@ def main():
     reports = [m.get("thread_learning") or {} for m in manifests]
     # The controller only assigns optimal_threads after a valid busy window.
     print("有效最佳值：" + json.dumps([r.get("optimal_threads") for r in reports]))
-    best = maximum_best(reports)
+    best = mean_best(reports)
     if best is None:
         print("樣本不足，保留原始設定")
         return
