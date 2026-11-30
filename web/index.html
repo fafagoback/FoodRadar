@@ -300,14 +300,16 @@
 
       <!-- 店家篩選工具列 -->
       <div class="bg-white dark:bg-slate-900 p-4 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm">
-        <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 swiss-list-filters">
           <!-- 關鍵字搜尋 -->
-          <div class="sm:col-span-1 space-y-2">
+          <div>
             <div class="relative">
               <i data-lucide="search" class="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400"></i>
               <input type="text" id="store-search-input" placeholder="搜尋店家名稱或地址..." class="w-full pl-10 pr-4 py-2 text-sm rounded-xl bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 focus:outline-none focus:ring-2 focus:ring-emerald-500 text-slate-800 dark:text-slate-100">
             </div>
-            <select id="store-scope-select" aria-label="店家範圍" class="px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 text-sm">
+          </div>
+          <div class="relative">
+            <select id="store-scope-select" aria-label="店家範圍" class="w-full min-w-0 p-[7px] text-sm rounded-xl bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-100">
               <option value="new" selected>近七日新店家</option>
               <option value="all">全部已採集店家</option>
             </select>
@@ -315,7 +317,7 @@
 
           <!-- 縣市選單 -->
           <div class="relative">
-            <select id="store-city-select" class="w-full px-3.5 py-2 text-sm rounded-xl bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 focus:outline-none focus:ring-2 focus:ring-emerald-500 text-slate-800 dark:text-slate-100 appearance-none pr-8">
+            <select id="store-city-select" class="w-full min-w-0 p-[7px] text-sm rounded-xl bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-100">
               <option value="全部" selected>🗺️ 全部縣市</option>
               <option value="台北市">📍 台北市</option>
               <option value="新北市">📍 新北市</option>
@@ -336,7 +338,6 @@
               <option value="台東縣">📍 台東縣</option>
               <option value="澎湖縣">📍 澎湖縣 / 金門</option>
             </select>
-            <i data-lucide="chevron-down" class="w-4 h-4 absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none"></i>
           </div>
 
           <!-- 排序選單 -->
@@ -351,12 +352,11 @@
             </select>
             <button id="store-sort-direction" type="button" aria-label="切換排序方向" data-direction="desc" class="shrink-0 whitespace-nowrap px-2.5 py-2 text-sm font-semibold rounded-xl bg-emerald-50 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">↓ 倒序</button>
           </div>
+          <button type="button" class="discount-copy-button" data-copy-grid="new-stores-grid">複製表格</button>
         </div>
       </div>
 
-      <div id="new-stores-grid" class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-        <!-- JS 動態渲染卡片 -->
-      </div>
+      <div class="swiss-table-wrap swiss-list-wrap"><table class="swiss-deals-table swiss-list-table" aria-label="新進駐店家"><colgroup><col style="width:20%"><col style="width:25%"><col style="width:14%"><col style="width:13%"><col style="width:12%"><col style="width:8%"><col style="width:8%"></colgroup><thead><tr><th scope="col">店家</th><th scope="col">地址</th><th scope="col">餐飲類型</th><th scope="col">首次發現日期</th><th scope="col">評分（評論數）</th><th scope="col">菜單品項</th><th scope="col">操作</th></tr></thead><tbody id="new-stores-grid"></tbody></table></div>
 
       <!-- 分頁導航 -->
       <div id="new-stores-pagination" class="py-2"></div>
@@ -385,10 +385,10 @@
         <span class="text-xs px-2.5 py-1 rounded-lg bg-blue-50 dark:bg-blue-950/80 text-blue-700 dark:text-blue-300 font-mono font-bold" id="new-products-counter">0 道新品</span>
       </div>
       <div class="bg-white dark:bg-slate-900 p-4 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm">
-        <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end">
-          <div class="sm:col-span-2"><label for="product-search-input" class="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1.5">搜尋新上架商品或店家</label>
-        <input type="search" id="product-search-input" autocomplete="off" placeholder="輸入菜色或店家名稱…"
-          class="w-full px-4 py-2.5 text-sm rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 focus:outline-none focus:ring-2 focus:ring-blue-500 text-slate-800 dark:text-slate-100"></div>
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 swiss-list-filters">
+          <div class="relative"><i data-lucide="search" class="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400"></i>
+        <input type="search" id="product-search-input" aria-label="搜尋新上架商品或店家" autocomplete="off" placeholder="輸入菜色或店家名稱…"
+          class="w-full pl-10 pr-4 py-2 text-sm rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 focus:outline-none focus:ring-2 focus:ring-blue-500 text-slate-800 dark:text-slate-100"></div>
           <div class="flex items-center gap-2 min-w-0" data-sort-control="product">
             <label for="product-sort-select" class="text-xs font-semibold text-slate-600 dark:text-slate-300 shrink-0">排序：</label>
             <select id="product-sort-select" aria-label="排序欄位" class="flex-1 min-w-0 px-2 py-2 text-sm rounded-xl bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-100">
@@ -400,12 +400,11 @@
             </select>
             <button id="product-sort-direction" type="button" aria-label="切換排序方向" data-direction="desc" class="shrink-0 whitespace-nowrap px-2.5 py-2 text-sm font-semibold rounded-xl bg-emerald-50 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">↓ 倒序</button>
           </div>
+          <button type="button" class="discount-copy-button" data-copy-grid="new-products-grid">複製表格</button>
         </div>
       </div>
 
-      <div id="new-products-grid" class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-        <!-- JS 動態渲染卡片 -->
-      </div>
+      <div class="swiss-table-wrap swiss-list-wrap"><table class="swiss-deals-table swiss-list-table" aria-label="老店新菜"><colgroup><col style="width:17%"><col style="width:23%"><col style="width:10%"><col style="width:13%"><col style="width:14%"><col style="width:15%"><col style="width:8%"></colgroup><thead><tr><th scope="col">店家</th><th scope="col">商品</th><th scope="col">實質單價</th><th scope="col">商品上架日期</th><th scope="col">店家首次發現日期</th><th scope="col">優惠／說明</th><th scope="col">操作</th></tr></thead><tbody id="new-products-grid"></tbody></table></div>
 
       <!-- 分頁導航 -->
       <div id="new-products-pagination" class="py-2"></div>
@@ -436,7 +435,7 @@
 
       <!-- 促銷活動篩選工具列 -->
       <div class="bg-white dark:bg-slate-900 p-4 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm">
-        <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 swiss-list-filters">
           <!-- 關鍵字搜尋 -->
           <div class="relative">
             <i data-lucide="search" class="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400"></i>
@@ -445,14 +444,13 @@
 
           <!-- 活動型態選單 -->
           <div class="relative">
-            <select id="promo-type-select" class="w-full px-3.5 py-2 text-sm rounded-xl bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 focus:outline-none focus:ring-2 focus:ring-purple-500 text-slate-800 dark:text-slate-100 appearance-none pr-8">
+            <select id="promo-type-select" class="w-full min-w-0 p-[7px] text-sm rounded-xl bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-100">
               <option value="全部" selected>🎁 全部優惠型態</option>
               <option value="平台優惠">🏷️ 平台標示優惠</option>
               <option value="實質降價30">📉 省錢怪獸 實質降價 30%+</option>
               <option value="買一送一">🔥 同品買 X 送 Y</option>
               <option value="折">🏷️ 折數優惠</option>
             </select>
-            <i data-lucide="chevron-down" class="w-4 h-4 absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none"></i>
           </div>
 
           <!-- 排序選單 -->
@@ -467,12 +465,11 @@
             </select>
             <button id="promo-sort-direction" type="button" aria-label="切換排序方向" data-direction="asc" class="shrink-0 whitespace-nowrap px-2.5 py-2 text-sm font-semibold rounded-xl bg-emerald-50 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">↑ 正序</button>
           </div>
+          <button type="button" class="discount-copy-button" data-copy-grid="promos-grid">複製表格</button>
         </div>
       </div>
 
-      <div id="promos-grid" class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-        <!-- JS 動態渲染卡片 -->
-      </div>
+      <div class="swiss-table-wrap swiss-list-wrap"><table class="swiss-deals-table swiss-list-table" aria-label="折扣活動"><colgroup><col style="width:17%"><col style="width:22%"><col style="width:20%"><col style="width:17%"><col style="width:16%"><col style="width:8%"></colgroup><thead><tr><th scope="col">店家</th><th scope="col">商品</th><th scope="col">平台售價／參考價</th><th scope="col">優惠售價／單件成本</th><th scope="col">優惠內容</th><th scope="col">操作</th></tr></thead><tbody id="promos-grid"></tbody></table></div>
 
       <!-- 分頁導航 -->
       <div id="promos-pagination" class="py-2"></div>
@@ -658,7 +655,7 @@
     document.querySelectorAll('[data-sort-control]').forEach(function(control){
       const key=control.getAttribute('data-sort-control');
       // Discount sorting stays in its existing filter row.
-      if(key==='discount') return;
+      if(key!=='global') return;
       const tab=control.closest('.tab-content');
       const results=document.getElementById(map[key]);
       if(!tab||!results||!results.parentNode) return;
@@ -676,6 +673,7 @@
   }
   arrangeSortControls();
   document.getElementById('discount-copy-button')?.addEventListener('click',()=>copyDiscountTable());
+  document.querySelectorAll('[data-copy-grid]').forEach(button=>button.addEventListener('click',()=>copyListTable(button.dataset.copyGrid)));
 })();
 </script>
 </body>
