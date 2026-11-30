@@ -10,7 +10,27 @@ const {chromium}=require("playwright");
   });
   try{
     const root=(process.env.FR_TEST_BASE||"http://127.0.0.1:8765/").replace(/\/?$/,"/");
+    const startupAt=Date.now();
     await page.goto(root+"index.html",{waitUntil:"domcontentloaded",timeout:30000});
+    // Test what actual visitors see, NOT only the standalone data API.
+    await page.waitForFunction(()=>{
+      const batch=document.getElementById('batch-time-text')?.textContent?.trim()||'';
+      const stat=document.getElementById('stat-big-discounts')?.textContent?.trim()||'';
+      const grid=document.getElementById('discounts-grid')?.textContent?.trim()||'';
+      return batch && !/載入中|正在讀取|正在載入/.test(batch) &&
+        stat && !/載入中|待同步/.test(stat) && grid.length>0;
+    },null,{timeout:80000});
+    const loadMs=Date.now()-startupAt;
+    const home=await page.evaluate(()=>({
+      batch:document.getElementById('batch-time-text')?.textContent?.trim()||'',
+      stat:document.getElementById('stat-big-discounts')?.textContent?.trim()||'',
+      grid:document.getElementById('discounts-grid')?.textContent?.trim().slice(0,250)||'',
+      error:window.__FR_LAST_LOAD_ERROR__||null
+    }));
+    if(home.error||/資料庫載入失敗|失敗|逾時/.test(home.batch)||
+       /資料暫時無法載入|重新載入資料/.test(home.grid)||
+       loadMs>75000)throw Error("Homepage load unacceptable: "+JSON.stringify({home,loadMs}));
+    console.log("FR_REAL_HOMEPAGE_READY="+JSON.stringify({home,loadMs}));
     const result=await page.evaluate(async()=>{
       const selected=window.UBER_RADAR_CONFIG?.ENABLE_SQLITE?"./sqlite-catalog.js":"./static-catalog.js";
       if(!window.UBER_RADAR_CONFIG?.ENABLE_SQLITE)throw Error("Website did not switch to SQL adapter");
