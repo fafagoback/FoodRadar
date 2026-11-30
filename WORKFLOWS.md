@@ -11,7 +11,8 @@
 ## 核心原則與資料邊界
 
 - **正式網頁唯一資料來源**：GitHub Pages 僅含靜態網頁（`web/index.html`、`web/app-*.js`、`web/app.js`、`web/sqlite-catalog.js`、`web/sqlite-storage.js`）與 SQLite WASM，透過 HTTP Range/CORS 直接唯讀查詢 Hugging Face `DB/current.json` 指向的 `compact-web-v2` SQLite；不含任何業務資料複本、Turso 連線或靜態 JSON 備援。
-- **DB 容量原則**：維持已投入正式使用的 Compact Web V2 編碼，未來資料增加可正常增長；DB 容量只記錄為指標，不是爬蟲、驗證、發布或網站部署的通過門檻。不再自動執行容量壓縮實驗；必要的資料完整性、SQLite 可讀性、批次一致性驗證仍保留。\n- **60 天保存規則**：FR 的 HF Raw 及 DB 原生價格觀測滾動保存 60 天；超過 60 天之 Raw 與過期價格序列在 01/03 清理，僅保留可恢復的 `State/current` checkpoint、最新商品狀態及批次完整性憑證。
+- **DB 容量原則**：維持已投入正式使用的 Compact Web V2 編碼，未來資料增加可正常增長；DB 容量只記錄為指標，不是爬蟲、驗證、發布或網站部署的通過門檻。不再自動執行容量壓縮實驗；必要的資料完整性、SQLite 可讀性、批次一致性驗證仍保留。
+- **60 天保存規則**：FR 的 HF Raw 及 DB 原生價格觀測滾動保存 60 天；超過 60 天之 Raw 與過期價格序列在 01/03 清理，僅保留可恢復的 `State/current` checkpoint、最新商品狀態及批次完整性憑證。
 - **批次一致性保護**：01 第 17 台發布並啟用 `DB/current.json` 後將 `published_batch` 傳給 02 的 `expected_batch`；02 部署前若收到 `expected_batch`，必須核對 `DB/current.json` 與該批次一致才允許發布。
 - **安全與權限邊界**：01 `db_plan` 驗證同一次 `run_id` / `sha` 來源憑證後才派工 DB；`final_gate` 嚴格檢查必要階段全數 `success`，任何失敗或被跳過即標紅。
 - **歷史相容模組**：`src/state_checkpoint.py` 內 `DIRECT_LAYOUT_CONTRACTS` 所涵蓋的既有契約檔案不可任意改動，以免觸發既有 HF checkpoint 契約不符而強制全量重建。
