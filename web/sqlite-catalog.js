@@ -153,11 +153,11 @@ async function warmShops(d,pairs){
   if(!missing.length)return;
   await detailDictionaries(d);
   const keys=missing.map(s=>queryStoreKey(d.ids.get(Number(s[0]))));
-  const records=await d.db.query("SELECT store,payload FROM shop_state WHERE store IN ("+keys.join(",")+")");
-  const results=new Map(records.map(r=>[uuid(r.store),r.payload]));
+  const records=await d.db.query("SELECT lower(hex(store)) AS shop_key,payload FROM shop_state WHERE store IN ("+keys.join(",")+")");
+  const results=new Map(records.map(r=>[String(r.shop_key),r.payload]));
   if(results.size!==missing.length)throw Error("Missing canonical batch store data");
   for(const s of missing){
-    const id=Number(s[0]),payload=results.get(d.ids.get(id));
+    const id=Number(s[0]),payload=results.get(d.ids.get(id).replace(/-/g,"").toLowerCase());
     if(!payload)throw Error("Missing canonical store "+id);
     d.cache.set(id,Promise.resolve(decodeShop(d,s,payload)));
   }
