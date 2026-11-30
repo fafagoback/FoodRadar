@@ -9,7 +9,7 @@
   <meta http-equiv="Pragma" content="no-cache">
   <meta http-equiv="Expires" content="0">
 
-  <title>FoodRadar</title>
+  <title>省錢怪獸</title>
 
   <!-- Tailwind CSS CDN -->
   <script src="https://cdn.tailwindcss.com"></script>
@@ -40,10 +40,10 @@
   <script defer src="https://cdn.jsdelivr.net/npm/chart.js"></script>
 
   <!-- 網站圖示 Favicon 與 Apple Touch Icon -->
-  <link rel="icon" type="image/svg+xml" href="favicon.svg">
-  <link rel="icon" type="image/png" sizes="32x32" href="favicon.png">
-  <link rel="apple-touch-icon" sizes="180x180" href="apple-touch-icon.png">
-  <link rel="shortcut icon" href="favicon.ico">
+  <link rel="icon" type="image/svg+xml" href="monster-coin.svg">
+  
+  
+  
   <link rel="stylesheet" href="style.css">
 
   <script>
@@ -61,11 +61,9 @@
 
       <!-- 品牌標誌與標題 -->
       <div class="flex items-center space-x-3">
-        <div class="w-10 h-10 rounded-xl bg-gradient-to-tr from-emerald-600 to-teal-400 flex items-center justify-center text-white shadow-md shadow-emerald-500/20">
-          <i data-lucide="radar" class="w-6 h-6"></i>
-        </div>
+        <img src="monster-coin.svg" alt="省錢怪獸 LOGO" class="monster-logo" width="48" height="48" decoding="async">
         <div>
-          <h1 class="text-lg font-bold tracking-tight text-slate-900 dark:text-white">FoodRadar</h1>
+          <h1 class="text-lg font-bold tracking-tight text-slate-900 dark:text-white">省錢怪獸</h1>
         </div>
       </div>
 
@@ -74,7 +72,7 @@
         <!-- 批次時間標籤 -->
         <div class="hidden md:flex items-center space-x-1.5 px-3 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800/80 text-xs text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700">
           <i data-lucide="clock" class="w-3.5 h-3.5 text-emerald-500"></i>
-          <span>更新資料時間：</span>
+          
           <strong id="batch-time-text" class="font-mono text-emerald-600 dark:text-emerald-400">載入中...</strong>
         </div>
 
@@ -99,10 +97,7 @@
   <!-- ================================================================= -->
   <main class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-6 flex-1 w-full">
 
-    <section class="bg-white dark:bg-slate-900 p-4 sm:p-5 rounded-2xl border border-emerald-100 dark:border-emerald-950/60 shadow-sm">
-      <h2 class="text-sm font-bold text-slate-900 dark:text-white">目前資料涵蓋範圍</h2>
-      <p class="mt-1 text-xs text-slate-500 dark:text-slate-400">目前以 25.1232468, 121.5295183 為採集配送位置；可查詢已收錄商品與店家，尚未完整涵蓋全台。價格與營業狀態以資料採集時間為準。</p>
-    </section>
+    <details class="swiss-coverage"><summary>資料涵蓋範圍</summary><p>目前以 25.1232468, 121.5295183 為採集配送位置；可查詢已收錄商品與店家，尚未完整涵蓋全台。價格與營業狀態以資料採集時間為準。</p></details>
 
     <!-- 1. 頂部四大關鍵數據卡片 (Quick Metrics) -->
     <div class="grid grid-cols-2 lg:grid-cols-4 gap-4">
@@ -125,13 +120,13 @@
         </div>
       </div>
 
-      <!-- 卡片 2: 全新進駐店家 -->
+      <!-- 卡片 2: 新進駐店家 -->
       <div id="stat-card-stores" class="radar-card cursor-pointer bg-white dark:bg-slate-900 p-4 sm:p-5 rounded-2xl border border-emerald-100 dark:border-emerald-950/50 shadow-sm hover:border-emerald-300 dark:hover:border-emerald-800 relative overflow-hidden group">
         <div class="absolute top-0 right-0 w-24 h-24 bg-emerald-500/5 rounded-full -mr-6 -mt-6 group-hover:scale-125 transition-transform duration-500"></div>
         <div class="flex items-center justify-between">
           <span class="text-xs font-semibold tracking-wider text-emerald-600 dark:text-emerald-400 uppercase flex items-center gap-1">
             <i data-lucide="store" class="w-3.5 h-3.5"></i>
-            全新進駐店家
+            新進駐店家
           </span>
           <span class="p-2 rounded-xl bg-emerald-50 dark:bg-emerald-950/80 text-emerald-600 dark:text-emerald-400">
             <i data-lucide="sparkles" class="w-4 h-4"></i>
@@ -143,13 +138,13 @@
         </div>
       </div>
 
-      <!-- 卡片 3: 老店新推菜色 -->
+      <!-- 卡片 3: 老店新菜 -->
       <div id="stat-card-products" class="radar-card cursor-pointer bg-white dark:bg-slate-900 p-4 sm:p-5 rounded-2xl border border-blue-100 dark:border-blue-950/50 shadow-sm hover:border-blue-300 dark:hover:border-blue-800 relative overflow-hidden group">
         <div class="absolute top-0 right-0 w-24 h-24 bg-blue-500/5 rounded-full -mr-6 -mt-6 group-hover:scale-125 transition-transform duration-500"></div>
         <div class="flex items-center justify-between">
           <span class="text-xs font-semibold tracking-wider text-blue-600 dark:text-blue-400 uppercase flex items-center gap-1">
             <i data-lucide="utensils" class="w-3.5 h-3.5"></i>
-            老店新推菜色
+            老店新菜
           </span>
           <span class="p-2 rounded-xl bg-blue-50 dark:bg-blue-950/80 text-blue-600 dark:text-blue-400">
             <i data-lucide="plus-circle" class="w-4 h-4"></i>
@@ -160,7 +155,7 @@
         </div>
       </div>
 
-      <!-- 卡片 4: 折扣活動專區 -->
+      <!-- 卡片 4: 折扣活動 -->
       <div id="stat-card-promos" class="radar-card cursor-pointer bg-white dark:bg-slate-900 p-4 sm:p-5 rounded-2xl border border-purple-100 dark:border-purple-950/50 shadow-sm hover:border-purple-300 dark:hover:border-purple-800 relative overflow-hidden group">
         <div class="absolute top-0 right-0 w-24 h-24 bg-purple-500/5 rounded-full -mr-6 -mt-6 group-hover:scale-125 transition-transform duration-500"></div>
         <div class="flex items-center justify-between">
@@ -174,7 +169,7 @@
         </div>
         <div class="mt-3 flex items-baseline justify-between">
           <div class="text-2xl sm:text-3xl font-black text-slate-900 dark:text-white" id="stat-promotions">載入中...</div>
-          <span class="text-xs text-purple-500 font-medium">買多送多 / 折扣專區</span>
+          
         </div>
       </div>
 
@@ -186,7 +181,7 @@
 
         <button class="nav-tab active flex items-center gap-2 px-4 py-2.5 rounded-xl font-medium text-sm transition-all whitespace-nowrap bg-red-500 text-white shadow-md shadow-red-500/20" data-target="tab-discounts">
           <i data-lucide="flame" class="w-4 h-4"></i>
-          7 天低價 (-30%+)
+          7 天低價
         </button>
 
         <button class="nav-tab flex items-center gap-2 px-4 py-2.5 rounded-xl font-medium text-sm transition-all whitespace-nowrap text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800" data-target="tab-stores">
@@ -196,24 +191,24 @@
 
         <button class="nav-tab flex items-center gap-2 px-4 py-2.5 rounded-xl font-medium text-sm transition-all whitespace-nowrap text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800" data-target="tab-products">
           <i data-lucide="sparkles" class="w-4 h-4"></i>
-          老店新菜推薦
+          老店新菜
         </button>
 
         <button class="nav-tab flex items-center gap-2 px-4 py-2.5 rounded-xl font-medium text-sm transition-all whitespace-nowrap text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800" data-target="tab-promos">
           <i data-lucide="gift" class="w-4 h-4"></i>
-          折扣活動專區
+          折扣活動
         </button>
 
         <button class="nav-tab flex items-center gap-2 px-4 py-2.5 rounded-xl font-medium text-sm transition-all whitespace-nowrap text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800" data-target="tab-global-search">
           <i data-lucide="search" class="w-4 h-4"></i>
-          已採集商品搜尋
+          商品搜尋
         </button>
 
       </nav>
     </div>
 
     <!-- ================================================================= -->
-    <!-- 3. TAB 1: 7 天低價 (-30%+) -->
+    <!-- 3. TAB 1: 7 天低價 -->
     <!-- ================================================================= -->
     <section id="tab-discounts" class="tab-content space-y-5">
 
@@ -290,7 +285,7 @@
           <i data-lucide="tag" class="w-8 h-8"></i>
         </div>
         <h3 class="text-base font-bold text-slate-800 dark:text-slate-200">目前沒有符合該條件的特價商品</h3>
-        <p class="text-xs text-slate-500 dark:text-slate-400 mt-1">本區依最新有效單價與前七天最高有效單價比較。歷史觀測不足時，清單可能為零；目前平台優惠請看「折扣活動專區」。</p>
+        <p class="text-xs text-slate-500 dark:text-slate-400 mt-1">本區依最新有效單價與前七天最高有效單價比較。歷史觀測不足時，清單可能為零；目前平台優惠請看「折扣活動」。</p>
       </div>
 
     </section>
@@ -383,7 +378,7 @@
     </section>
 
     <!-- ================================================================= -->
-    <!-- 5. TAB 3: 老店新菜推薦 (New Products) -->
+    <!-- 5. TAB 3: 老店新菜 (New Products) -->
     <!-- ================================================================= -->
     <section id="tab-products" class="tab-content hidden space-y-5">
       <div class="flex items-center justify-between flex-wrap gap-2">
@@ -432,16 +427,16 @@
     </section>
 
     <!-- ================================================================= -->
-    <!-- 6. TAB 4: 折扣活動專區 (Promotions) -->
+    <!-- 6. TAB 4: 折扣活動 (Promotions) -->
     <!-- ================================================================= -->
     <section id="tab-promos" class="tab-content hidden space-y-5">
       <div class="flex items-center justify-between flex-wrap gap-2">
         <div>
           <h2 class="text-lg font-bold text-slate-900 dark:text-white flex items-center gap-2">
             <i data-lucide="gift" class="w-5 h-5 text-purple-500"></i>
-            折扣活動專區
+            折扣活動
           </h2>
-          <p class="text-xs text-slate-500 dark:text-slate-400">平台標示優惠與 FoodRadar 歷史實質降價 30%+ 均納入；兩種判斷獨立顯示（每頁 50 筆）</p>
+          <p class="text-xs text-slate-500 dark:text-slate-400">平台標示優惠與 省錢怪獸 歷史實質降價 30%+ 均納入；兩種判斷獨立顯示（每頁 50 筆）</p>
         </div>
         <span class="text-xs px-2.5 py-1 rounded-lg bg-purple-50 dark:bg-purple-950/80 text-purple-700 dark:text-purple-300 font-mono font-bold" id="promos-counter">載入中...</span>
       </div>
@@ -460,7 +455,7 @@
             <select id="promo-type-select" class="w-full px-3.5 py-2 text-sm rounded-xl bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 focus:outline-none focus:ring-2 focus:ring-purple-500 text-slate-800 dark:text-slate-100 appearance-none pr-8">
               <option value="全部" selected>🎁 全部優惠型態</option>
               <option value="平台優惠">🏷️ 平台標示優惠</option>
-              <option value="實質降價30">📉 FoodRadar 實質降價 30%+</option>
+              <option value="實質降價30">📉 省錢怪獸 實質降價 30%+</option>
               <option value="買一送一">🔥 同品買 X 送 Y</option>
               <option value="折">🏷️ 折數優惠</option>
             </select>
@@ -509,7 +504,7 @@
           <div class="flex items-center gap-2">
             <h2 class="text-base font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
               <i data-lucide="database" class="w-4 h-4 text-emerald-500"></i>
-              已採集商品搜尋與比價
+              商品搜尋與比價
             </h2>
             <span id="lakehouse-badge" class="px-2 py-0.5 rounded-full text-[11px] font-medium bg-emerald-50 text-emerald-700 dark:bg-emerald-950/80 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 flex items-center gap-1">
               <span class="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse"></span>
@@ -638,7 +633,7 @@
 
   <!-- 底部 Footer -->
   <footer class="mt-auto border-t border-slate-200 dark:border-slate-800 bg-white/50 dark:bg-slate-900/50 py-4 text-center text-xs text-slate-400">
-    <p>© 2026 FoodRadar • 外送平台價格與商品情報監控分析系統 • 邊緣靜態快照與 CDN 極速發布</p>
+    <p>© 2026 省錢怪獸</p>
   </footer>
 
   <!-- 浮動提示 Toast (Toast Notification Container) -->
@@ -667,5 +662,29 @@
       });
     })();
   </script>
+<script>
+(function(){
+  function arrangeSortControls(){
+    const map={"discount":"discounts-grid","store":"new-stores-grid","product":"new-products-grid","promo":"promos-grid","global":"global-products-grid"};
+    document.querySelectorAll('[data-sort-control]').forEach(function(control){
+      const key=control.getAttribute('data-sort-control');
+      const tab=control.closest('.tab-content');
+      const results=document.getElementById(map[key]);
+      if(!tab||!results||!results.parentNode) return;
+      const filters=control.closest('.grid');
+      if(filters)filters.classList.add('swiss-filter-grid');
+      const bar=document.createElement('div');
+      bar.className='swiss-sortbar';
+      const label=document.createElement('span');
+      label.textContent='排序';
+      label.className='swiss-sort-label';
+      bar.appendChild(label);
+      bar.appendChild(control);
+      results.parentNode.insertBefore(bar,results);
+    });
+  }
+  arrangeSortControls();
+})();
+</script>
 </body>
 </html>
