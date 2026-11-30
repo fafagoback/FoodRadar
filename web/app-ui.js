@@ -241,44 +241,21 @@ async function openUberEatsOrder(event, url, productName = '', storeName = '') {
   }
 }
 
-function showToast(title, message, iconType = 'copy', duration = 4000) {
-  const container = document.getElementById('toast-container');
-  if (!container) return;
-
-  const toast = document.createElement('div');
-  toast.className = 'pointer-events-auto bg-slate-900/95 dark:bg-slate-800/95 text-white p-4 rounded-2xl shadow-2xl border border-slate-700/50 backdrop-blur-md flex items-start gap-3 transition-all duration-300 transform translate-y-4 opacity-0';
-
-  let iconHtml = '';
-  if (iconType === 'copy') {
-    iconHtml = `<div class="p-2 bg-emerald-500/20 text-emerald-400 rounded-xl shrink-0"><i data-lucide="clipboard-check" class="w-5 h-5"></i></div>`;
-  } else if (iconType === 'external') {
-    iconHtml = `<div class="p-2 bg-blue-500/20 text-blue-400 rounded-xl shrink-0"><i data-lucide="external-link" class="w-5 h-5"></i></div>`;
-  } else {
-    iconHtml = `<div class="p-2 bg-amber-500/20 text-amber-400 rounded-xl shrink-0"><i data-lucide="alert-circle" class="w-5 h-5"></i></div>`;
+// Non-obstructing, in-header feedback. No floating overlays or auto-dismiss panels.
+let feedbackTimeout = null;
+function showToast(title, message = '', iconType = 'copy', duration = 4000) {
+  const area = document.getElementById('inline-feedback');
+  if (!area) {
+    console.info('[省錢怪獸]', title, message);
+    return;
   }
-
-  toast.innerHTML = `
-    ${iconHtml}
-    <div class="flex-1 min-w-0">
-      <h5 class="text-xs font-bold text-slate-100">${escapeHtml(title)}</h5>
-      <p class="text-[11px] text-slate-300 mt-0.5 leading-relaxed">${escapeHtml(message)}</p>
-    </div>
-    <button onclick="this.parentElement.remove()" class="text-slate-400 hover:text-white transition-colors p-1">
-      <i data-lucide="x" class="w-3.5 h-3.5"></i>
-    </button>
-  `;
-
-  container.appendChild(toast);
-  lucide.createIcons({ root: toast });
-
-  requestAnimationFrame(() => {
-    toast.classList.remove('translate-y-4', 'opacity-0');
-    toast.classList.add('translate-y-0', 'opacity-100');
-  });
-
-  setTimeout(() => {
-    toast.classList.remove('translate-y-0', 'opacity-100');
-    toast.classList.add('translate-y-4', 'opacity-0');
-    setTimeout(() => toast.remove(), 300);
-  }, duration);
+  if (feedbackTimeout) clearTimeout(feedbackTimeout);
+  area.textContent = String(title || '');
+  area.title = String(message || title || '');
+  area.dataset.status = /失敗|錯誤|無法/.test(String(title)) ? 'error' : 'info';
+  feedbackTimeout = setTimeout(() => {
+    area.textContent = '';
+    area.removeAttribute('title');
+    delete area.dataset.status;
+  }, Math.min(Math.max(Number(duration) || 3000, 1600), 4500));
 }

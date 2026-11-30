@@ -78,6 +78,7 @@ let APP_STATE = {
 // 0. 版本追蹤與即時發佈自動偵測
 // -----------------------------------------------------------------------------
 let CURRENT_VERSION = null;
+let RELEASE_AVAILABLE = false;
 
 async function checkVersionUpdate(isInitial = false) {
   try {
@@ -92,12 +93,15 @@ async function checkVersionUpdate(isInitial = false) {
       return;
     }
 
-    if (CURRENT_VERSION && info.version !== CURRENT_VERSION) {
-      console.log(`[FoodRadar] 發現新版本發佈: ${info.version} (目前: ${CURRENT_VERSION})，準備自動更新...`);
-      showToast('發現新版本發佈', '系統正在為您載入最新版本...', 'external', 2500);
-      setTimeout(() => {
-        window.location.reload();
-      }, 1200);
+    if (CURRENT_VERSION && info.version !== CURRENT_VERSION && !RELEASE_AVAILABLE) {
+      RELEASE_AVAILABLE = true;
+      const refreshButton = document.getElementById('btn-refresh');
+      if (refreshButton) {
+        refreshButton.dataset.newRelease = 'true';
+        refreshButton.title = '網站有新版，點擊載入';
+        const label = refreshButton.querySelector('span');
+        if (label) label.textContent = '載入新版';
+      }
     }
   } catch (e) {
     // 忽略檢查錯誤 (例如離線時)
@@ -1136,6 +1140,10 @@ function initEventListeners() {
 
   // Refresh button
   document.getElementById('btn-refresh')?.addEventListener('click', async () => {
+    if (RELEASE_AVAILABLE) {
+      window.location.reload();
+      return;
+    }
     const icon = document.getElementById('refresh-icon');
     icon?.classList.add('animate-spin');
     try {

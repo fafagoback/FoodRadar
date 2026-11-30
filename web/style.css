@@ -288,3 +288,13 @@ nav[aria-label="Tabs"] .nav-tab svg{display:none}
   .swiss-deals-table .deal-actions{gap:6px}
   .swiss-deals-table .deal-actions button,.swiss-deals-table .deal-actions a{font-size:11px}
 }
+
+/* In-flow status text instead of floating messages that cover products. */
+.header-feedback{display:inline-block;max-width:180px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px;font-weight:600;color:#24704a;vertical-align:middle;flex-shrink:1}
+.header-feedback:empty{display:none}
+.header-feedback[data-status="error"]{color:var(--swiss-red)}
+body.dark .header-feedback{color:#a5d6b5}
+body.dark .header-feedback[data-status="error"]{color:#ff796b}
+#btn-refresh[data-new-release="true"]{border-color:var(--swiss-red)!important;color:var(--swiss-red)!important}
+.swiss-deals-table th:last-child{text-align:right}
+@media(max-width:600px){.header-feedback{max-width:76px;font-size:11px}.swiss-deals-table .deal-prices{font-size:15px}}
