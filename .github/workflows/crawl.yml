@@ -183,6 +183,7 @@ jobs:
           FOODRADAR_SECTION_THREADS: '4'
         run: python src/batch_crawl.py worker --index ${{ matrix.shard }}
       - name: 全部完成後合併上傳一次
+        if: ${{ always() }}
         id: batch_upload
         uses: actions/upload-artifact@v4
         with:
@@ -193,6 +194,7 @@ jobs:
           overwrite: true
           compression-level: 1
       - name: 一次確認本台全部店家已持久保存
+        if: ${{ always() && steps.batch_upload.outcome == 'success' }}
         env:
           FR_CRAWL_WAVE: '0'
           BATCH_ARTIFACT_ID: ${{ steps.batch_upload.outputs.artifact-id }}
@@ -259,6 +261,7 @@ jobs:
           FOODRADAR_SECTION_THREADS: '4'
         run: python src/batch_crawl.py worker --index ${{ matrix.shard }}
       - name: 全部完成後合併上傳一次
+        if: ${{ always() }}
         id: batch_upload
         uses: actions/upload-artifact@v4
         with:
@@ -269,6 +272,7 @@ jobs:
           overwrite: true
           compression-level: 1
       - name: 一次確認本台全部店家已持久保存
+        if: ${{ always() && steps.batch_upload.outcome == 'success' }}
         env:
           FR_CRAWL_WAVE: '1'
           BATCH_ARTIFACT_ID: ${{ steps.batch_upload.outputs.artifact-id }}
