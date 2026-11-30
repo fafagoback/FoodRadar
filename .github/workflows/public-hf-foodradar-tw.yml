@@ -1,0 +1,37 @@
+name: One-time public visibility for Foodradar-TW
+on:
+  push:
+    branches:
+      - maintenance/public-hf-foodradar-tw-20261130
+    paths:
+      - '.github/workflows/public-hf-foodradar-tw.yml'
+permissions:
+  contents: read
+jobs:
+  make-public:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install 'huggingface_hub>=0.30,<2'
+      - name: Set dataset public and verify anonymous access
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |
+          python - <<'PY'
+          import os
+          from huggingface_hub import HfApi
+          target = "hub-google/Foodradar-TW"
+          token = os.environ["HF_TOKEN"]
+          assert token
+          api = HfApi(token=token)
+          before = api.repo_info(target, repo_type="dataset")
+          assert before.id.lower() == target.lower()
+          print(f"Before: {before.id} private={before.private}")
+          api.update_repo_settings(repo_id=before.id, repo_type="dataset", private=False)
+          after = HfApi(token=False).repo_info(before.id, repo_type="dataset", token=False)
+          assert after.private is False
+          print(f"VERIFIED ANONYMOUS: {after.id} private={after.private}")
+          PY
