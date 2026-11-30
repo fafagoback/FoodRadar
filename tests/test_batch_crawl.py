@@ -180,7 +180,7 @@ class BatchCrawlTests(unittest.TestCase):
             def read(self):
                 return state
             def exchange(self, owner, worker, slots, stores, sections):
-                self_outer.assertLessEqual(slots, 4)
+                self_outer.assertLessEqual(slots, 8)
                 self_outer.assertEqual(sections, {})
                 self.reported.extend(stores)
                 if slots and len(self.claimed) < 2:

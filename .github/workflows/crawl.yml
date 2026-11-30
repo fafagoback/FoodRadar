@@ -32,6 +32,7 @@ env:
   FR_DISCOVERY_SCOPE: single
   FR_QUEUE_BACKEND: sb
 jobs:
+  # Repeat offline-only verification after updating the fixed-eight assertion.
   offline_verify:
     name: 離線驗證｜15 台、16/17、SQLite及三步驟接線（不爬取）
     if: ${{ (github.event_name == 'workflow_dispatch' && inputs.mode == 'verify') || github.event_name == 'push' }}
