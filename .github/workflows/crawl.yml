@@ -1,6 +1,8 @@
 name: FoodRadar 01｜資料爬取與更新
 run-name: 'FoodRadar 01｜資料爬取與更新｜#${{ github.run_number }}${{ inputs.mode == ''verify'' && ''（離線測試）'' || '''' }}'
 on:
+  schedule:
+    - cron: '*/10 * * * *'
   workflow_dispatch:
     inputs:
       mode:
@@ -23,7 +25,7 @@ permissions:
   id-token: write
   pages: write
 concurrency:
-  group: foodradar-crawl-pipeline-v3
+  group: ${{ github.event_name == 'schedule' && 'fr-db-lab-scheduled' || 'foodradar-crawl-pipeline-v3' }}
   cancel-in-progress: false
 env:
   FR_DISCOVERY_SCOPE: single
@@ -77,7 +79,7 @@ jobs:
         run: |
           set -euo pipefail
           api="repos/$GH_REPO/actions"
-          runs=$(gh api "$api/workflows/crawl.yml/runs?branch=main&per_page=100" --jq '.workflow_runs[] | [.id,.run_number,.status] | map(tostring) | join("|")')
+          runs=$(gh api "$api/workflows/crawl.yml/runs?branch=main&per_page=100" --jq '.workflow_runs[] | select(.event != "schedule") | [.id,.run_number,.status] | map(tostring) | join("|")')
           while IFS="|" read -r id number state; do
             [[ -n "$id" && "$id" != "$GITHUB_RUN_ID" && "$number" -lt "$GITHUB_RUN_NUMBER" && "$state" != completed ]] || continue
             if ! gh api -X POST "$api/runs/$id/force-cancel"; then
@@ -586,3 +588,57 @@ jobs:
           else
             echo '## FR 01 完整成功：15 台爬蟲 → 第16台 HF Raw → 15 台 DB → 第17台 → SQLite → 網站 → 清理' >> "$GITHUB_STEP_SUMMARY"
           fi
+
+  db-lab:
+    if: ${{ github.event_name == 'schedule' }}
+    name: 每10分鐘執行隔離 DB 無損壓縮實驗
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - name: 取得隔離實驗分支（不能部署正式站）
+        uses: actions/checkout@v4
+        with:
+          ref: fr-db-size-lab
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: 安裝實驗所需依賴
+        run: pip install 'zstandard>=0.23,<1' 'msgpack>=1,<2' 'huggingface_hub>=0.30,<2'
+      - name: 每輪輪換實驗參數並實測原始 DB 的完整資料
+        env:
+          FR_DB_LAB_PHASE: ${{ github.run_number }}
+        shell: bash
+        run: |
+          status=0
+          python scripts/benchmark_db_blocks_lab.py || status=1
+          python scripts/benchmark_db_hybrid_lab.py || status=1
+          exit "$status"
+      - name: 比對目前有效基準與容量目標
+        if: always()
+        run: |
+          python - <<'PY'
+          import json,os
+          path='fr-db-block-report.json'
+          if os.path.exists(path):
+              v=json.load(open(path))
+              best=v.get('best',{})
+              base=v.get('baseline_bytes')
+              print(f"## FR DB 每10分鐘無損容量實驗")
+              print(f"基準：{base:,} bytes；候選最小：{best.get('bytes',0):,} bytes；目標：10,000,000 bytes")
+              print("僅隔離測試，無修改正式 DB 或網站")
+              with open(os.environ['GITHUB_STEP_SUMMARY'],'a') as f:
+                  f.write(f"## FR DB 每10分鐘無損容量實驗\n\n原始 {base:,} bytes；候選最小 {best.get('bytes',0):,} bytes；目標 10,000,000 bytes。候選未經網頁驗收不得部署。\n")
+          PY
+      - name: 儲存每輪完整量測報告
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: fr-db-lab-ten-minute
+          path: |
+            fr-db-block-report.json
+            fr-db-hybrid-report.json
+          if-no-files-found: ignore
+          retention-days: 7

@@ -16,7 +16,13 @@ class PipelineWiringTests(unittest.TestCase):
         names=sorted(p.name for p in (ROOT/".github/workflows").glob("*.yml"))
         self.assertEqual([n for n in names if n != "fr-integration-tests.yml"],["crawl.yml","fr-retention.yml","pages.yml"])
     def test_no_unintended_automatic_crawl(self):
-        self.assertEqual(list(self.crawl["on"]),["workflow_dispatch"])
+        self.assertEqual(set(self.crawl["on"]),{"workflow_dispatch","schedule"})
+        self.assertEqual(self.crawl["on"]["schedule"][0]["cron"],"*/10 * * * *")
+        self.assertNotIn("schedule",self.pages["on"])
+        lab=self.crawl["jobs"]["db-lab"]
+        self.assertEqual(lab["if"],"${{ github.event_name == 'schedule' }}")
+        self.assertEqual(lab["permissions"],{"contents":"read"})
+        self.assertNotIn("db-lab",self.pages["jobs"])
         self.assertEqual(self.crawl["on"]["workflow_dispatch"]["inputs"]["mode"]["default"],"crawl")
         source=(ROOT/".github/workflows/crawl.yml").read_text(encoding="utf-8")
         self.assertNotIn("FR_RECOVER_DB_504",source)

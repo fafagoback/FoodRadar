@@ -51,6 +51,18 @@ const {chromium}=require("playwright");
         const next=await client.searchProductsPage({kind:"global",keyword:"雞排",sort,page:2,pageSize:10});
         const key=x=>x.store_uuid+"/"+x.product_uuid;
         if(r.total!==next.total||r.rows.some(x=>next.rows.some(y=>key(x)===key(y))))throw Error("Sort pagination overlap: "+sort);
+        const dir=sort.endsWith("_asc")?1:-1;
+        const collator=new Intl.Collator("zh-TW-u-co-stroke",{numeric:true,sensitivity:"base"});
+        const value=row=>sort.startsWith("price_")?Number(row.effective_price||row.eff_price)||null:
+          sort.startsWith("discount_")?Math.max(Number(row.discount_pct)||0,Number(row.verified_discount_pct)||0):
+          sort.startsWith("store_name_")?String(row.store_name||""):String(row.product_name||"");
+        const rows=[...r.rows,...next.rows];
+        for(let i=1;i<rows.length;i++){
+          const a=value(rows[i-1]),b=value(rows[i]);
+          const cmp=a==null?(b==null?0:1):b==null?-1:
+            dir*(typeof a==="string"?collator.compare(a,b):a-b);
+          if(cmp>0)throw Error("Sort order mismatch: "+sort+" "+JSON.stringify({a,b}));
+        }
         sorts[sort]=r.rows.length;
       }
       const info=window.__FR_SQLITE_RELEASE__||null;

@@ -8,10 +8,6 @@ on:
         type: string
         required: true
   workflow_dispatch:
-  # GitHub cron executes only from the default branch. This schedule runs
-  # the isolated DB laboratory job, NEVER the production site deployment.
-  schedule:
-    - cron: '*/10 * * * *'
   push:
     branches: [main]
     paths:
@@ -31,7 +27,6 @@ concurrency:
   cancel-in-progress: false
 jobs:
   release:
-    if: ${{ github.event_name != 'schedule' }}
     name: 唯讀正式 DB、網站驗收及部署
     runs-on: ubuntu-latest
     timeout-minutes: 40
@@ -168,59 +163,3 @@ jobs:
           if-no-files-found: ignore
           retention-days: 5
 
-  db-lab:
-    if: ${{ github.event_name == 'schedule' }}
-    name: 每10分鐘執行隔離 DB 無損壓縮實驗
-    runs-on: ubuntu-latest
-    timeout-minutes: 60
-    concurrency:
-      group: fr-db-lab-scheduled
-      cancel-in-progress: false
-    permissions:
-      contents: read
-    steps:
-      - name: 取得隔離實驗分支（不能部署正式站）
-        uses: actions/checkout@v4
-        with:
-          ref: fr-db-size-lab
-          persist-credentials: false
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
-      - name: 安裝實驗所需依賴
-        run: pip install 'zstandard>=0.23,<1' 'msgpack>=1,<2' 'huggingface_hub>=0.30,<2'
-      - name: 每輪輪換實驗參數並實測原始 DB 的完整資料
-        env:
-          FR_DB_LAB_PHASE: ${{ github.run_number }}
-        shell: bash
-        run: |
-          status=0
-          python scripts/benchmark_db_blocks_lab.py || status=1
-          python scripts/benchmark_db_hybrid_lab.py || status=1
-          exit "$status"
-      - name: 比對目前有效基準與容量目標
-        if: always()
-        run: |
-          python - <<'PY'
-          import json,os
-          path='fr-db-block-report.json'
-          if os.path.exists(path):
-              v=json.load(open(path))
-              best=v.get('best',{})
-              base=v.get('baseline_bytes')
-              print(f"## FR DB 每10分鐘無損容量實驗")
-              print(f"基準：{base:,} bytes；候選最小：{best.get('bytes',0):,} bytes；目標：10,000,000 bytes")
-              print("僅隔離測試，無修改正式 DB 或網站")
-              with open(os.environ['GITHUB_STEP_SUMMARY'],'a') as f:
-                  f.write(f"## FR DB 每10分鐘無損容量實驗\n\n原始 {base:,} bytes；候選最小 {best.get('bytes',0):,} bytes；目標 10,000,000 bytes。候選未經網頁驗收不得部署。\n")
-          PY
-      - name: 儲存每輪完整量測報告
-        uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: fr-db-lab-ten-minute
-          path: |
-            fr-db-block-report.json
-            fr-db-hybrid-report.json
-          if-no-files-found: ignore
-          retention-days: 7
