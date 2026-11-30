@@ -77,6 +77,11 @@
           <strong id="batch-time-text" class="font-mono text-emerald-600 dark:text-emerald-400">載入中...</strong>
         </div>
 
+        <button type="button" id="btn-global-search" class="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium border border-slate-300 dark:border-slate-700 rounded-none hover:text-red-600" aria-label="商品搜尋" title="商品搜尋">
+          <i data-lucide="search" class="w-4 h-4"></i>
+          <span>商品搜尋</span>
+        </button>
+
         <!-- 重新整理/更新資料按鈕 -->
         <button id="btn-refresh" class="inline-flex items-center space-x-1.5 px-3 py-1.5 text-xs font-medium rounded-lg bg-emerald-50 text-emerald-700 hover:bg-emerald-100 dark:bg-emerald-950/50 dark:text-emerald-300 dark:hover:bg-emerald-900/50 border border-emerald-200 dark:border-emerald-800 transition-all active:scale-95">
           <i data-lucide="refresh-cw" class="w-3.5 h-3.5" id="refresh-icon"></i>
@@ -176,36 +181,13 @@
 
     </div>
 
-    <!-- 2. 分頁標籤導航列 (Tab Navigation) -->
-    <div class="border-b border-slate-200 dark:border-slate-800">
-      <nav class="flex space-x-2 sm:space-x-4 overflow-x-auto pb-2 scrollbar-none" aria-label="Tabs">
-
-        <button class="nav-tab active flex items-center gap-2 px-4 py-2.5 rounded-xl font-medium text-sm transition-all whitespace-nowrap bg-red-500 text-white shadow-md shadow-red-500/20" data-target="tab-discounts">
-          <i data-lucide="flame" class="w-4 h-4"></i>
-          7 天低價
-        </button>
-
-        <button class="nav-tab flex items-center gap-2 px-4 py-2.5 rounded-xl font-medium text-sm transition-all whitespace-nowrap text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800" data-target="tab-stores">
-          <i data-lucide="store" class="w-4 h-4"></i>
-          店家搜尋與新店
-        </button>
-
-        <button class="nav-tab flex items-center gap-2 px-4 py-2.5 rounded-xl font-medium text-sm transition-all whitespace-nowrap text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800" data-target="tab-products">
-          <i data-lucide="sparkles" class="w-4 h-4"></i>
-          老店新菜
-        </button>
-
-        <button class="nav-tab flex items-center gap-2 px-4 py-2.5 rounded-xl font-medium text-sm transition-all whitespace-nowrap text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800" data-target="tab-promos">
-          <i data-lucide="gift" class="w-4 h-4"></i>
-          折扣活動
-        </button>
-
-        <button class="nav-tab flex items-center gap-2 px-4 py-2.5 rounded-xl font-medium text-sm transition-all whitespace-nowrap text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800" data-target="tab-global-search">
-          <i data-lucide="search" class="w-4 h-4"></i>
-          商品搜尋
-        </button>
-
-      </nav>
+    <!-- Internal navigation targets used by the dashboard cards; no duplicate visible tab bar. -->
+    <div hidden style="display:none" aria-hidden="true">
+      <button type="button" class="nav-tab active" data-target="tab-discounts" tabindex="-1">7 天低價</button>
+      <button type="button" class="nav-tab" data-target="tab-stores" tabindex="-1">店家搜尋與新店</button>
+      <button type="button" class="nav-tab" data-target="tab-products" tabindex="-1">老店新菜</button>
+      <button type="button" class="nav-tab" data-target="tab-promos" tabindex="-1">折扣活動</button>
+      <button type="button" class="nav-tab" data-target="tab-global-search" tabindex="-1">商品搜尋</button>
     </div>
 
     <!-- ================================================================= -->
@@ -672,6 +654,7 @@
     });
   }
   arrangeSortControls();
+  document.getElementById('btn-global-search')?.addEventListener('click',()=>switchTab('tab-global-search'));
   document.getElementById('discount-copy-button')?.addEventListener('click',()=>copyDiscountTable());
   document.querySelectorAll('[data-copy-grid]').forEach(button=>button.addEventListener('click',()=>copyListTable(button.dataset.copyGrid)));
 })();
