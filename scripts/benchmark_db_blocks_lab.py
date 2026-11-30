@@ -2,7 +2,7 @@
 Runs only on the fr-db-size-lab branch. No publication, crawling or HF mutation.
 """
 from __future__ import annotations
-import hashlib, json, random, shutil, sqlite3, statistics, tempfile, time
+import hashlib, json, os, random, shutil, sqlite3, statistics, tempfile, time
 from pathlib import Path
 from urllib.request import urlopen
 import msgpack
@@ -89,12 +89,54 @@ def main():
     records=[(sid,DEC.decompress(payload)) for sid,payload in original]
     assert len(records)==meta["counts"]["stores"]
     report={"baseline_bytes":source.stat().st_size,"batch":meta["batch"],"target":10_000_000,"results":[]}
+    # The scheduled runner rotates genuinely different parameter/ordering
+    # experiments each ten-minute tick; the manual branch job runs a broad
+    # baseline. Each candidate is round-trip checked against every source shop.
+    phase = int(os.environ.get("FR_DB_LAB_PHASE", "-1"))
+    strategies = ("original", "row_count", "header_similarity", "payload_size")
+    if phase < 0:
+        variants=[("original",m,s,19) for m in ("raw","objects") for s in (32,128,512)]
+    else:
+        slot=phase % 8
+        if slot==0:
+            variants=[("original",m,s,22) for m in ("raw","objects") for s in (16,64,256)]
+        elif slot==1:
+            variants=[("row_count",m,s,19) for m in ("raw","objects") for s in (32,128,512)]
+        elif slot==2:
+            variants=[("header_similarity",m,s,19) for m in ("raw","objects") for s in (32,128,512)]
+        elif slot==3:
+            variants=[("payload_size",m,s,19) for m in ("raw","objects") for s in (32,128,512)]
+        elif slot==4:
+            variants=[("original",m,s,15) for m in ("raw","objects") for s in (64,256,1024)]
+        elif slot==5:
+            variants=[("row_count",m,s,22) for m in ("raw","objects") for s in (64,256,1024)]
+        elif slot==6:
+            variants=[("header_similarity",m,s,22) for m in ("raw","objects") for s in (64,256,1024)]
+        else:
+            variants=[("payload_size",m,s,22) for m in ("raw","objects") for s in (64,256,1024)]
+    report["phase"]=phase
+    report["strategies"]=list(dict.fromkeys(v[0] for v in variants))
+    def ordered(name):
+        if name=="original":return records
+        if name=="payload_size":
+            return sorted(records,key=lambda x:(len(x[1]),x[0]))
+        if name=="row_count":
+            return sorted(records,key=lambda x:(len(UNPACK(x[1])[1]),x[0]))
+        if name=="header_similarity":
+            # Group header tokens; never rewrite any source record.
+            def key(entry):
+                header,rows=UNPACK(entry[1])
+                return (repr(tuple(v for v in header if type(v) in (int,str))[:5]),len(rows),entry[0])
+            return sorted(records,key=key)
+        raise ValueError("Unknown ordering")
     with tempfile.TemporaryDirectory() as tmp:
-        for mode in ("raw","objects"):
-            for size in (32,128,512):
-                r=build(source,records,size,19,mode,tmp)
-                report["results"].append(r)
-                print("FR_DB_BLOCK_RESULT="+json.dumps(r),flush=True)
+        cache={}
+        for strategy,mode,size,level in variants:
+            if strategy not in cache:cache[strategy]=ordered(strategy)
+            r=build(source,cache[strategy],size,level,mode,tmp)
+            r["ordering"]=strategy
+            report["results"].append(r)
+            print("FR_DB_BLOCK_RESULT="+json.dumps(r),flush=True)
         report["best"]=min(report["results"],key=lambda x:x["bytes"])
     Path("fr-db-block-report.json").write_text(json.dumps(report,indent=2),encoding="utf-8")
     print("FR_DB_BLOCK_SUMMARY="+json.dumps({"baseline_bytes":report["baseline_bytes"],"best":report["best"],"target":report["target"]}),flush=True)
