@@ -23,7 +23,7 @@ class ParallelDBWorkerTests(unittest.TestCase):
         self.assertNotIn("heartbeat", inspect.getsource(worker.work).lower())
         self.assertFalse(hasattr(DBTaskPool, "heartbeat"))
         workflow=(ROOT/".github/workflows/crawl.yml").read_text(encoding="utf-8")
-        db_section=workflow.split("  db_workers:",1)[1].split("  db_merge:",1)[0]
+        db_section=workflow.split("  db_workers:",1)[1].split("  db_recovery_plan:",1)[0]
         self.assertNotIn("heartbeat", db_section.lower())
         self.assertIn("python scripts/db_stage_worker.py finalize", db_section)
         self.assertEqual(db_section.count("uses: actions/upload-artifact@v4"), 1)
