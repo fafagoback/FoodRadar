@@ -324,7 +324,7 @@ function showDatabaseUnavailable(error, gridId) {
   }
   if (!gridId) {
     updateStatsUI({latest_batch_formatted:'資料庫載入失敗',intelligence_unavailable:true});
-    for (const id of ['stat-total-stores','stat-total-products']) document.getElementById(id).textContent = '資料暫時無法取得';
+    for (const id of ['stat-total-stores']) document.getElementById(id).textContent = '資料暫時無法取得';
   }
   return false;
 }
@@ -433,7 +433,6 @@ function updateStatsUI(stats) {
     for (const id of ['stat-big-discounts', 'stat-new-stores', 'stat-new-products', 'stat-promotions']) document.getElementById(id).textContent = '待同步';
   }
   document.getElementById('stat-total-stores').textContent = `總監控 ${(stats.total_monitored_stores || stats.total_stores || 0).toLocaleString()} 間`;
-  document.getElementById('stat-total-products').textContent = `歷史累積 ${(stats.total_monitored_products || stats.total_products || 0).toLocaleString()} 項（含已下架）`;
 }
 
 // -----------------------------------------------------------------------------
