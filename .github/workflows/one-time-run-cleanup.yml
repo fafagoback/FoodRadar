@@ -1,0 +1,45 @@
+name: FR one-time run history cleanup
+on:
+  push:
+    branches: ['maintenance/clear-runs-20261130-1553']
+    paths: ['.github/workflows/one-time-run-cleanup.yml']
+permissions:
+  actions: write
+  contents: write
+jobs:
+  cleanup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Delete existing workflow runs and associated logs/artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          endpoint="repos/$GITHUB_REPOSITORY/actions/runs"
+          gh api --paginate "$endpoint?per_page=100" --jq '.workflow_runs[] | [.id,.status] | @tsv' > "$RUNNER_TEMP/runs.tsv"
+          export endpoint
+          delete_run() {
+            local id="$1" status="$2"
+            if [[ "$id" == "$GITHUB_RUN_ID" ]]; then return 0; fi
+            if [[ "$status" != completed ]]; then
+              gh api -X POST "$endpoint/$id/cancel" >/dev/null 2>&1 || true
+              for i in {1..30}; do
+                [[ "$(gh api "$endpoint/$id" --jq .status 2>/dev/null || true)" == completed ]] && break
+                sleep 2
+              done
+            fi
+            for i in {1..5}; do
+              if gh api -X DELETE "$endpoint/$id" >/dev/null; then echo "Deleted $id"; return 0; fi
+              sleep 2
+            done
+            echo "Failed to delete $id" >&2; return 1
+          }
+          export -f delete_run
+          cat "$RUNNER_TEMP/runs.tsv" | xargs -r -n 2 -P 6 bash -c 'delete_run "$0" "$1"'
+          remaining="$(gh api --paginate "$endpoint?per_page=100" --jq '.workflow_runs[].id' | grep -vx "$GITHUB_RUN_ID" || true)"
+          if [[ -n "$remaining" ]]; then printf 'Remaining runs:\n%s\n' "$remaining"; exit 1; fi
+          echo 'All other runs verified deleted.'
+          gh api -X DELETE "repos/$GITHUB_REPOSITORY/git/refs/heads/maintenance/clear-runs-20261130-1553"
+          gh api -X DELETE "$endpoint/$GITHUB_RUN_ID" || echo 'GitHub requires this cleanup run to complete before it can be deleted.'
