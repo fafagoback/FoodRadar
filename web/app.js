@@ -158,10 +158,15 @@ function showDatabaseUnavailable(error, gridId) {
     if (el) {
       el.style.opacity = '1';
       el.innerHTML = '';
-      const hint = document.createElement('p');
-      hint.className = 'col-span-full py-12 text-center';
-      hint.textContent = message;
-      el.append(hint);
+      if(el.tagName==='TBODY'){
+        const row=document.createElement('tr'),td=document.createElement('td');
+        td.colSpan=6;td.className='py-12 text-center';td.textContent=message;
+        row.appendChild(td);el.appendChild(row);
+      }else{
+        const hint=document.createElement('p');
+        hint.className='col-span-full py-12 text-center';
+        hint.textContent=message;el.append(hint);
+      }
     }
   }
   if (!gridId) {
@@ -384,29 +389,44 @@ function swissReferenceDate(item) {
   }
 }
 function renderDiscountCard(item) {
-  const orderUrl = item.order_action_url || '#';
-  const oldDate = swissReferenceDate(item);
-  const currentDate = swissShortDate(item.crawled_time);
-  const discount = Number(item.discount_pct).toLocaleString('zh-TW', {maximumFractionDigits:1});
-  const money = window.UBER_DATA_CONTRACT.unitMoney;
+  const orderUrl=item.order_action_url||'#';
+  const oldDate=swissReferenceDate(item);
+  const currentDate=swissShortDate(item.crawled_time);
+  const discount=Number(item.discount_pct).toLocaleString('zh-TW',{maximumFractionDigits:1});
+  const money=window.UBER_DATA_CONTRACT.unitMoney;
   return `
-    <article class="radar-card swiss-deal">
-      <div class="swiss-deal-head">
-        <h3 title="${escapeHtml(item.product_name)}">${escapeHtml(item.product_name)}</h3>
-        <p>${escapeHtml(item.store_name)}</p>
-      </div>
-      <div class="swiss-deal-price" title="七日比較價 → 本批實質單價">
-        <span class="swiss-old-price">${money(item.original_price)}${oldDate ? ` <small>(${oldDate})</small>` : ''}</span>
-        <span class="swiss-arrow">→</span>
-        <strong>${money(item.current_price)}</strong>${currentDate ? ` <small>(${currentDate})</small>` : ''}
-      </div>
-      <div class="swiss-deal-discount">−${discount}%</div>
-      <div class="swiss-deal-save">省 ${money(item.savings_amount)}</div>
-      <div class="swiss-deal-actions">
-        <button type="button" data-action="history" data-args="${escapeHtml(JSON.stringify([item.store_uuid || item.store_id || '', item.product_uuid || item.product_id, item.product_name, item.store_name, orderUrl]))}" title="查看價格歷史">價格歷史 ↗</button>
-        <a href="${escapeHtml(safeOrderUrl(orderUrl))}" target="_blank" rel="noopener noreferrer" data-action="order" data-args="${escapeHtml(JSON.stringify([orderUrl, item.product_name, item.store_name]))}">前往下單</a>
-      </div>
-    </article>`;
+    <tr class="swiss-deal-row">
+      <td class="deal-store">${escapeHtml(item.store_name)}</td>
+      <td class="deal-product">${escapeHtml(item.product_name)}</td>
+      <td class="deal-prices">
+        <span class="deal-price-before">${money(item.original_price)}${oldDate ? ` (${oldDate})` : ''}</span>
+        <span class="deal-price-arrow">→</span>
+        <span class="deal-price-after">${money(item.current_price)}</span>${currentDate ? ` <span class="deal-date-after">(${currentDate})</span>` : ''}
+      </td>
+      <td class="deal-discount">−${discount}%</td>
+      <td class="deal-saving">${money(item.savings_amount)}</td>
+      <td class="deal-actions">
+        <button type="button" data-action="history" data-args='${escapeHtml(JSON.stringify([item.store_uuid || item.store_id || '', item.product_uuid || item.product_id,item.product_name,item.store_name,orderUrl]))}'>價格歷史</button>
+        <a href="${escapeHtml(safeOrderUrl(orderUrl))}" target="_blank" rel="noopener noreferrer" data-action="order" data-args='${escapeHtml(JSON.stringify([orderUrl,item.product_name,item.store_name]))}'>前往下單</a>
+      </td>
+    </tr>`;
+}
+
+async function copyDiscountTable(){
+  const items=APP_STATE.discounts||[];
+  if(!items.length){showToast('沒有可複製的商品','請先完成搜尋。','info',2000);return;}
+  const money=window.UBER_DATA_CONTRACT.unitMoney;
+  const clean=v=>String(v??'').replace(/[\t\r\n]+/g,' ').trim();
+  const rows=[['店家','商品','價格變化','降幅','現省']];
+  for(const p of items){
+    const oldDate=swissReferenceDate(p), currentDate=swissShortDate(p.crawled_time);
+    const before=money(p.original_price)+(oldDate?` (${oldDate})`:'');
+    const after=money(p.current_price)+(currentDate?` (${currentDate})`:'');
+    rows.push([p.store_name,p.product_name,`${before} → ${after}`,`−${Number(p.discount_pct).toLocaleString('zh-TW',{maximumFractionDigits:1})}%`,money(p.savings_amount)]);
+  }
+  const tsv=rows.map(row=>row.map(clean).join('\t')).join('\n');
+  try{await navigator.clipboard.writeText(tsv);showToast('已複製',`本頁 ${items.length} 筆可貼到 Excel。`,'check-circle',2500);}
+  catch(error){console.warn('Copy table unavailable',error);showToast('無法自動複製','請直接選取表格內容複製。','alert-triangle',3500);}
 }
 
 function renderDiscounts() {
@@ -428,11 +448,6 @@ function renderDiscounts() {
     onPageChange: 'changeDiscountsPage',
     renderCard: renderDiscountCard
   });
-  const grid = document.getElementById('discounts-grid');
-  if (grid && items.length && grid.querySelector('.swiss-deal')) {
-    grid.insertAdjacentHTML('afterbegin',
-      '<div class="swiss-deal-header" aria-hidden="true"><span>商品 / 店家</span><span>價格變化</span><span>降幅</span><span>現省</span><span>操作</span></div>');
-  }
 }
 
 // -----------------------------------------------------------------------------
