@@ -527,6 +527,10 @@ function matchProduct(d,s,p,opts){
       money(p[6])<money(opts.minSavings||0))return false;
   }else if(opts.kind==="newProducts"){
     if(!oldStoreNewProduct(s,p,d.cutoff,d.latestTime,d.productFirstSeen))return false;
+    const days=Math.min(7,Math.max(1,Number(opts.newDays)||7));
+    if(d.productFirstSeen.get(p)<=d.latestTime-days*86400000)return false;
+    if(opts.newPromo==='yes'&&!p[10])return false;
+    if(opts.newPromo==='no'&&p[10])return false;
   }else if(opts.kind==="promos"){
     if(!p[10])return false;
     if(opts.promoType==="平台優惠"&&!p[9])return false;
@@ -636,7 +640,18 @@ export async function searchProductsPage(opts={}){
   const size=Math.max(1,Math.min(50,Math.floor(Number(opts.pageSize)||50)));
   const found=[];
   for(const s of d.shops)for(const p of s[11])if(matchProduct(d,s,p,opts))found.push([s,p]);
-  await preparePriceSort(d,found,opts);
+  const priceRange=opts.kind==="newProducts"&&/^(0-100|100-200|200-500|500-)$/.test(opts.priceRange||"")?opts.priceRange:null;
+  await preparePriceSort(d,found,priceRange?{...opts,sort:"price_asc"}:opts);
+  if(priceRange){
+    const [lo,hi]=priceRange.split("-");
+    const min=Number(lo)*100,max=hi===""?Infinity:Number(hi)*100;
+    let write=0;
+    for(const pair of found){
+      const value=sortPrice(d,pair[0],pair[1]);
+      if(Number.isFinite(value)&&value>0&&value>=min&&value<max)found[write++]=pair;
+    }
+    found.length=write;
+  }
   await prepareDiscountSort(d,found,opts);
   const sortKind=opts.promoType==='實質降價30'?'discounts':opts.kind;
   found.sort((a,b)=>compareProducts(d,a,b,opts.sort,sortKind));

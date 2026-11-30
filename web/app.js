@@ -61,6 +61,9 @@ let APP_STATE = {
     storeSort: 'new_desc',
 
     productSearch: '',
+    productDays: 7,
+    productPrice: 'all',
+    productPromo: 'all',
     productSort: 'new_desc',
 
     promoSearch: '',
@@ -539,13 +542,16 @@ function renderNewStores() {
 async function fetchNewProducts(page = 1) {
   const requestId = ++newProductsSearchSequence;
   APP_STATE.productsPage = page;
-  const { productSearch, productSort } = APP_STATE.filters;
+  const { productSearch, productSort, productDays, productPrice, productPromo } = APP_STATE.filters;
   try {
     const client = await getCatalogClient();
     const result = await client.searchProductsPage({
       kind: 'newProducts',
       page,
       keyword: productSearch.trim(),
+      newDays: productDays,
+      priceRange: productPrice,
+      newPromo: productPromo,
       sort: productSort,
       location: APP_STATE.locationFilter
     });
@@ -937,7 +943,13 @@ function initEventListeners() {
   });
   document.getElementById('stat-card-products')?.addEventListener('click', () => {
     APP_STATE.filters.productSearch = '';
+    APP_STATE.filters.productDays = 7;
+    APP_STATE.filters.productPrice = 'all';
+    APP_STATE.filters.productPromo = 'all';
     document.getElementById('product-search-input').value = '';
+    document.getElementById('product-days-select').value = '7';
+    document.getElementById('product-price-select').value = 'all';
+    document.getElementById('product-promo-select').value = 'all';
     document.getElementById('new-products-grid').innerHTML = '';
     document.getElementById('new-products-empty').classList.add('hidden');
     document.getElementById('new-products-counter').textContent = '載入中...';
@@ -980,6 +992,12 @@ function initEventListeners() {
   });
 
   // Tab 3 filters
+  for (const [id, key] of [['product-days-select','productDays'], ['product-price-select','productPrice'], ['product-promo-select','productPromo']]) {
+    document.getElementById(id)?.addEventListener('change', e => {
+      APP_STATE.filters[key] = key === 'productDays' ? Number(e.target.value) : e.target.value;
+      fetchNewProducts(1);
+    });
+  }
   bindSortControl('product', 'productSort', fetchNewProducts);
   document.getElementById('product-search-input')?.addEventListener('input', debounce(e => {
     APP_STATE.filters.productSearch = e.target.value;
