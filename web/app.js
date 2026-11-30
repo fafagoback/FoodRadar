@@ -402,6 +402,22 @@ function swissReferenceDate(item) {
     return '';
   }
 }
+// Google Maps search links use the existing shop address, never a separate API.
+function storeMapAddress(row) {
+  const street = String(row.street_address || row.address || '').trim();
+  const parts = [row.city, row.locality, street].map(v => String(v || '').trim()).filter(Boolean);
+  return parts.filter((part, i) => !parts.some((other, j) => i !== j && other.includes(part) && (other !== part || j < i))).join(' ');
+}
+
+function storeMapLink(row) {
+  const name = String(row.store_name || row.name || '').trim();
+  const address = storeMapAddress(row);
+  const query = [name, address].filter(Boolean).join(' ');
+  if (!query) return '—';
+  const url = 'https://www.google.com/maps/search/?api=1&query=' + encodeURIComponent(query);
+  return '<a class="text-blue-600 dark:text-blue-400 underline" href="' + escapeHtml(url) + '" target="_blank" rel="noopener noreferrer" title="在 Google Maps 查看店家及評論">' + escapeHtml(name || address) + '</a>';
+}
+
 function renderDiscountCard(item) {
   const orderUrl=item.order_action_url||'#';
   const oldDate=swissReferenceDate(item);
@@ -410,7 +426,7 @@ function renderDiscountCard(item) {
   const money=window.UBER_DATA_CONTRACT.unitMoney;
   return `
     <tr class="swiss-deal-row">
-      <td class="deal-store">${escapeHtml(item.store_name)}</td>
+      <td class="deal-store">${storeMapLink(item)}</td>
       <td class="deal-product">${escapeHtml(item.product_name)}</td>
       <td class="deal-prices">
         <span class="deal-price-before">${money(item.original_price)}${oldDate ? ` (${oldDate})` : ''}</span>
@@ -420,7 +436,7 @@ function renderDiscountCard(item) {
       <td class="deal-discount">−${discount}%</td>
       <td class="deal-saving">${money(item.savings_amount)}</td>
       <td class="deal-actions">
-        <button type="button" data-action="history" data-args='${escapeHtml(JSON.stringify([item.store_uuid || item.store_id || '', item.product_uuid || item.product_id,item.product_name,item.store_name,orderUrl]))}'>價格歷史</button>
+        <button type="button" data-action="history" data-args='${escapeHtml(JSON.stringify([item.store_uuid || item.store_id || '', item.product_uuid || item.product_id,item.product_name,item.store_name,orderUrl,storeMapAddress(item)]))}'>價格歷史</button>
         <a href="${escapeHtml(safeOrderUrl(orderUrl))}" target="_blank" rel="noopener noreferrer" data-action="order" data-args='${escapeHtml(JSON.stringify([orderUrl,item.product_name,item.store_name]))}'>前往下單</a>
       </td>
     </tr>`;
@@ -513,7 +529,7 @@ function renderStoreCard(store) {
   const count = v => v == null ? '—' : Number(v).toLocaleString('zh-TW');
   const orderUrl = store.order_action_url || store.store_url || '';
   return `<tr>
-    <td class="deal-product">${escapeHtml(store.store_name)}</td>
+    <td class="deal-product">${storeMapLink(store)}</td>
     <td>${escapeHtml([store.locality,store.street_address].filter(Boolean).join(' ') || '—')}</td>
     <td>${escapeHtml(store.cuisines || '特色餐飲')}</td>
     <td>${escapeHtml(formatListingDate(store.first_seen))}</td>
@@ -579,7 +595,7 @@ function renderNewProductCard(prod) {
   const orderUrl = prod.order_action_url || '';
   const promo = [info.isPromo ? prod.promo_type : '', info.discountText ? '折合 '+info.discountText : ''].filter(Boolean).join(' · ');
   return `<tr>
-    <td class="deal-store">${escapeHtml(prod.store_name)}</td>
+    <td class="deal-store">${storeMapLink(prod)}</td>
     <td class="deal-product">${escapeHtml(prod.product_name)}</td>
     <td class="deal-prices ${info.isPromo?'list-promo-price':''}">${window.UBER_DATA_CONTRACT.unitMoney(info.displayPrice)}${info.totalQty>1?' /件':''}</td>
     <td>${escapeHtml(formatListingDate(prod.listing_started_at || prod.first_seen))}</td>
@@ -655,7 +671,7 @@ function renderPromotionCard(p) {
   const label = isPlatformPromotion(p) ? (p.promo_type && p.promo_type !== '無' ? p.promo_type : '多件優惠') : '省錢怪獸實質降價 '+percent+'%';
   const orderUrl = p.order_action_url || '';
   return `<tr>
-    <td class="deal-store">${escapeHtml(p.store_name)}</td>
+    <td class="deal-store">${storeMapLink(p)}</td>
     <td class="deal-product">${escapeHtml(p.product_name)}</td>
     <td class="deal-prices">${money(p.price)}${multi?'（共 '+info.totalQty+' 件）':''}${p.display_original_price>p.price?'<div class="list-secondary">平台參考價 <s>'+money(p.display_original_price)+'</s>（非歷史價）</div>':''}</td>
     <td class="deal-prices list-promo-price">${money(multi?info.effPrice:p.price)}${multi?' /件':''}</td>
@@ -758,11 +774,11 @@ function renderGlobalProducts() {
     const promo = [info.isPromo ? p.promo_type : '', info.discountText ? '折合 '+info.discountText : ''].filter(Boolean).join(' · ');
     const status = p.is_sold_out === true ? '最近採集時售罄' : p.is_available === false ? '最近採集時不可購買' : p.delivery_available === true ? '可購買' : '—';
     const order = String(p.order_action_url || '');
-    const args = escapeHtml(JSON.stringify([String(p.store_uuid || p.store_id || ''), String(p.product_uuid || p.product_id), String(p.product_name), String(p.store_name), order]));
+    const args = escapeHtml(JSON.stringify([String(p.store_uuid || p.store_id || ''), String(p.product_uuid || p.product_id), String(p.product_name), String(p.store_name), order, storeMapAddress(p)]));
     const orderArgs = escapeHtml(JSON.stringify([order,String(p.product_name),String(p.store_name)]));
     const reference = p.display_original_price > p.price ? '<div class="list-secondary">平台參考價 '+window.UBER_DATA_CONTRACT.unitMoney(p.display_original_price)+'</div>' : '';
     return '<tr>'+
-      '<td class="deal-store">'+escapeHtml(p.store_name)+(p.rating_value?'<div class="list-secondary">評分 '+escapeHtml(String(p.rating_value))+'</div>':'')+'</td>'+
+      '<td class="deal-store">'+storeMapLink(p)+(p.rating_value?'<div class="list-secondary">評分 '+escapeHtml(String(p.rating_value))+'</div>':'')+'</td>'+
       '<td class="deal-product">'+escapeHtml(p.product_name)+'</td>'+
       '<td class="deal-prices '+(info.isPromo?'list-promo-price':'')+'">'+window.UBER_DATA_CONTRACT.unitMoney(info.displayPrice)+(info.totalQty>1?' /件':'')+'</td>'+
       '<td>'+escapeHtml(p.city||'—')+'</td>'+
