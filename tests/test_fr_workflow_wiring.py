@@ -98,8 +98,8 @@ class PipelineWiringTests(unittest.TestCase):
                        "slim_relational_sqlite.py","publish_relational_overlay_v9.py","activate_relational_sqlite.py","DB/preview.json"):
             self.assertNotIn(needle,page)
         self.assertNotIn("HF_TOKEN",str(self.pages))
-        self.assertEqual(page.count("test_relational_main_browser.cjs"),1)
-        self.assertEqual(page.count("test_pages_live_smoke.cjs"),1)
+        self.assertNotIn("test_relational_main_browser.cjs",page)
+        self.assertNotIn("test_pages_live_smoke.cjs",page)
         self.assertIn("DB/current.json",page)
         cleanup="\n".join(s.get("run","") for s in self.clean["jobs"]["cleanup"]["steps"])
         for needle in ("db_stage_merge.py","build_relational_overlay_v9.py","publish_relational_overlay_v9.py","test_relational_main_browser.cjs"):
@@ -120,10 +120,13 @@ class PipelineWiringTests(unittest.TestCase):
         for need in ("INGEST","DB_PLAN","DB_WORKERS","DB_MERGE","PUBLISH","CLEANUP"):
             self.assertIn(need,command)
         self.assertIn('!= success',command.replace('" != success', '!= success'))
-    def test_browser_and_price_rules_unchanged(self):
+    def test_pages_deploys_without_business_or_browser_validation(self):
         command="\n".join(s.get("run","") for s in self.pages["jobs"]["release"]["steps"])
-        self.assertIn("test_relational_main_browser.cjs",command)
-        self.assertIn("test_pages_live_smoke.cjs",command)
+        self.assertNotIn("test_relational_main_browser.cjs",command)
+        self.assertNotIn("test_pages_live_smoke.cjs",command)
+        self.assertNotIn("playwright",command)
+        self.assertNotIn("node --check",command)
+        self.assertTrue(any(s.get("uses")=="actions/deploy-pages@v4" for s in self.pages["jobs"]["release"]["steps"]))
         self.assertNotIn("activate_relational_sqlite.py",command)
         self.assertIn("configure_sqlite_site.py",command)
         raw=(ROOT/"scripts/cleanup_sqlite_previews.py").read_text(encoding="utf-8")

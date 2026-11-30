@@ -540,7 +540,7 @@ jobs:
           retention-days: 5
 
   publish:
-    name: 02｜SQLite 真實 Chrome 驗收與正式網站部署
+    name: 02｜正式網站部署
     needs: [db_merge]
     if: ${{ always() && needs.db_merge.result == 'success' }}
     permissions:

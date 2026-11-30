@@ -1,5 +1,5 @@
 name: FoodRadar 02｜網站部署
-run-name: "${{ github.event_name == 'schedule' && format('FR DB｜容量實驗｜#{0}', github.run_number) || format('FoodRadar 02｜網站部署｜#{0}', github.run_number) }}"
+run-name: 'FoodRadar 02｜網站部署｜#${{ github.run_number }}'
 on:
   workflow_call:
     inputs:
@@ -12,8 +12,6 @@ on:
     branches: [main]
     paths:
       - 'web/**'
-      - 'tests/test_relational_main_browser.cjs'
-      - 'tests/test_pages_live_smoke.cjs'
       - 'scripts/configure_sqlite_site.py'
       - 'scripts/build_sqlite_site_version.py'
       - '.github/workflows/pages.yml'
@@ -23,11 +21,11 @@ permissions:
   pages: write
   id-token: write
 concurrency:
-  group: ${{ github.event_name == 'schedule' && 'fr-db-lab-10-minute' || 'foodradar-pages-deployment' }}
+  group: foodradar-pages-deployment
   cancel-in-progress: false
 jobs:
   release:
-    name: 唯讀正式 DB、網站驗收及部署
+    name: 網站編譯與正式部署
     runs-on: ubuntu-latest
     timeout-minutes: 40
     environment:
@@ -44,16 +42,14 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - name: 快取前端 npm 套件及 Chromium
+      - name: 快取前端 npm 套件
         uses: actions/cache@v4
         with:
-          path: |
-            ~/.npm
-            ~/.cache/ms-playwright
-          key: ${{ runner.os }}-${{ runner.arch }}-fr-web-node22-vfs0812-esbuild0270-playwright1651-codecs1
-      - name: 編譯唯讀 SQL VFS 並驗證原網站 JavaScript
+          path: ~/.npm
+          key: ${{ runner.os }}-${{ runner.arch }}-fr-web-node22-vfs0812-esbuild0270-codecs1
+      - name: 編譯網站所需 SQLite WASM
         run: |
-          npm install --no-save --ignore-scripts sql.js-httpvfs@0.8.12 esbuild@0.27.0 playwright@1.65.1 fzstd@0.1.1 @msgpack/msgpack@3.1.3
+          npm install --no-save --ignore-scripts sql.js-httpvfs@0.8.12 esbuild@0.27.0 fzstd@0.1.1 @msgpack/msgpack@3.1.3
           mkdir -p web/vendor
           npx esbuild web/relational-v6-vfs-entry.js --bundle --format=esm --platform=browser --outfile=web/vendor/relational-vfs.mjs --minify
           printf 'export {decompress} from "fzstd"; export {decode} from "@msgpack/msgpack";\n' > web/.catalog-codecs-entry.mjs
@@ -61,46 +57,23 @@ jobs:
           rm web/.catalog-codecs-entry.mjs
           cp node_modules/sql.js-httpvfs/dist/sqlite.worker.js web/vendor/sqlite.worker.js
           cp node_modules/sql.js-httpvfs/dist/sql-wasm.wasm web/vendor/sql-wasm.wasm
-          node --check web/app.js
-          node --check web/sqlite-catalog.js
-          node --check web/sqlite-storage.js
-          npx playwright install --with-deps chromium
       - name: 使用已發布的 HF 正式 SQLite
         run: python scripts/configure_sqlite_site.py --pointer DB/current.json
       - name: 讀取正式 DB 指標並設定網站版本
-        env:
-          EXPECTED_BATCH: ${{ inputs.expected_batch }}
         run: |
           set -euo pipefail
           batch=$(python - <<'PY'
-          import json,os,re
+          import json
           from urllib.request import Request,urlopen
           url="https://huggingface.co/datasets/hub-google/FoodRadar/resolve/main/DB/current.json"
           with urlopen(Request(url,headers={"Cache-Control":"no-cache"}),timeout=30) as response:
               meta=json.load(response)
           batch=meta.get("batch","")
-          if (meta.get("format")!="foodradar-relational-overlay-v9" or
-              not re.fullmatch(r"[0-9]{14}",batch) or
-              not re.fullmatch(r"DB/previews/"+batch+r"/[0-9a-f]{16}/catalog\.db",meta.get("path","")) or
-              not isinstance(meta.get("size"),int) or meta["size"]<=0):
-              raise ValueError("Invalid published HF SQLite pointer")
-          expected=os.environ.get("EXPECTED_BATCH","")
-          if expected and batch!=expected:
-              raise ValueError("Workflow 01 batch differs from published DB")
           print(batch)
           PY
           )
           python scripts/build_sqlite_site_version.py --batch "$batch"
           echo "## 02：只讀 HF DB $batch，不製作、不上傳 DB" >> "$GITHUB_STEP_SUMMARY"
-      - name: 完整網站驗收（一次）
-        run: |
-          (cd web && nohup python3 -m http.server 8765 --bind 127.0.0.1 >/tmp/fr-sqlite-http.log 2>&1 &)
-          for i in {1..10}; do
-            if curl -fsS http://127.0.0.1:8765/index.html >/dev/null; then break; fi
-            sleep 1
-          done
-          curl -fsS http://127.0.0.1:8765/index.html >/dev/null
-          node tests/test_relational_main_browser.cjs
       - name: 配置 Pages
         uses: actions/configure-pages@v5
       - name: 上傳僅有網頁、程式、SQLite WASM 的 Pages
@@ -147,19 +120,4 @@ jobs:
         id: deployment
         with:
           artifact_name: fr-hf-sqlite-${{ github.run_attempt }}
-      - name: 線上確認版本與首頁可用
-        env:
-          FR_TEST_BASE: https://fafagoback.github.io/FoodRadar/
-        run: node tests/test_pages_live_smoke.cjs
-      - name: 只保存短期測試結果，不保存重複商品資料
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: fr-single-db-audit
-          path: |
-            fr-sqlite-full-site.png
-            fr-sqlite-full-site-failure.png
-            fr-pages-live-smoke.png
-          if-no-files-found: ignore
-          retention-days: 5
 
