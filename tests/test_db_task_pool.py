@@ -73,6 +73,22 @@ class PoolTests(unittest.TestCase):
         self.assertEqual(len(rows),1001)
         self.assertEqual(session.calls[1][1]["json"]["args"]["after_id"],1000)
 
+    def test_finalize_is_bounded_to_100_rows_per_transaction(self):
+        rows=[{"store_uuid":str(i),"token":str(i),"sha256":"sha"}
+              for i in range(223)]
+        session=FakeSession([
+            Reply({"completed":100}), Reply({"completed":100}),
+            Reply({"completed":23})])
+        pool=DBTaskPool(session)
+        pool._token_value="signed"
+        pool._token_valid_until=float("inf")
+        self.assertEqual(pool.finalize_batch(1,"db-worker-artifact",rows),223)
+        self.assertEqual(len(session.calls),3)
+        self.assertEqual([len(call[1]["json"]["args"]["rows"])
+                          for call in session.calls],[100,100,23])
+        self.assertTrue(all(call[1]["json"]["op"]=="finalize_batch"
+                            for call in session.calls))
+
     def test_declared_oidc_audience_is_distinct_from_crawler(self):
         self.assertEqual(AUDIENCE,"foodradar:db-pool")
 
