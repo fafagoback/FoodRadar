@@ -30,7 +30,10 @@ class PipelineWiringTests(unittest.TestCase):
         ):
             self.assertEqual(workflow["name"], name)
             self.assertTrue(workflow["run-name"].startswith(name + "｜#"))
-            self.assertNotIn("push", workflow["on"])
+            if workflow is not self.pages:
+                self.assertNotIn("push", workflow["on"])
+        self.assertEqual(self.pages["on"]["push"]["branches"],["main"])
+        self.assertIn("web/**",self.pages["on"]["push"]["paths"])
         self.assertNotIn("PURGE_FR_67_RUNS", (ROOT/".github/workflows/fr-retention.yml").read_text(encoding="utf-8"))
         self.assertNotIn("FR_ONE_TIME_FULL_CRAWL", (ROOT/".github/workflows/crawl.yml").read_text(encoding="utf-8"))
     def test_one_run_contains_15_crawl_and_15_db_and_17(self):
@@ -71,6 +74,25 @@ class PipelineWiringTests(unittest.TestCase):
         for name in ("crawl.yml","pages.yml","fr-retention.yml"):
             text=(ROOT/".github/workflows"/name).read_text(encoding="utf-8")
             self.assertNotIn("gh workflow run ",text)
+    def test_frontend_only_pages_does_not_rebuild_or_publish_db(self):
+        self.assertEqual(self.pages["on"]["workflow_dispatch"]["inputs"]["rebuild_database"]["default"],"false")
+        self.assertEqual(self.pages["on"]["workflow_call"]["inputs"]["rebuild_database"]["default"],"true")
+        self.assertEqual(self.crawl["jobs"]["publish"]["with"]["rebuild_database"],"true")
+        steps=self.pages["jobs"]["release"]["steps"]
+        for needle in ("python src/hf_retention.py restore","python scripts/build_relational_overlay_v9.py",
+                       "python scripts/slim_relational_sqlite.py","python scripts/publish_relational_overlay_v9.py",
+                       "python scripts/activate_relational_sqlite.py","pip install -r requirements.txt"):
+            matching=[s for s in steps if needle in s.get("run","")]
+            self.assertTrue(matching,needle)
+            for step in matching:
+                self.assertEqual(step.get("if"),"${{ steps.mode.outputs.rebuild == 'true' }}",needle)
+        mode=next(s for s in steps if s.get("id")=="mode")
+        self.assertIn("git diff --name-only",mode["run"])
+        self.assertIn("src/relational_overlay_v9.py",mode["run"])
+        self.assertIn("DB/current.json","\n".join(s.get("run","") for s in steps))
+        self.assertEqual(self.pages["concurrency"]["cancel-in-progress"],"false")
+        self.assertEqual(sum(s.get("uses")=="actions/deploy-pages@v4" for s in steps),1)
+
     def test_final_gate_rejects_skips(self):
         gate=self.crawl["jobs"]["final_gate"]
         self.assertIn("always()",gate["if"])

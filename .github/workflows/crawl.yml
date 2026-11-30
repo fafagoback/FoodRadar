@@ -509,6 +509,8 @@ jobs:
       pages: write
       id-token: write
     uses: ./.github/workflows/pages.yml
+    with:
+      rebuild_database: true
     secrets: inherit
 
   cleanup:
