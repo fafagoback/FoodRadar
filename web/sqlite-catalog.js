@@ -279,9 +279,38 @@ function compareKnown(a,b,dir){
   if(!valid(a)||!valid(b))return valid(a)?-1:valid(b)?1:0;
   return dir*(a-b);
 }
-function sortPrice(d,p){
+function sortPrice(d,s,p){
+  const key=s[0]+":"+p[0];
+  if(d.sortUnitPrice?.has(key))return d.sortUnitPrice.get(key);
   const t=priceOf(d,p),v=Number(t?.effective_cents);
   return v>0?v:null;
+}
+// The shared price term is not necessarily a verified menu quote. Explicit
+// unit-price sorts must use the same verified value shown on the product card.
+async function preparePriceSort(d,pairs,opts){
+  if(!/^price_(asc|desc)$/.test(opts.sort||""))return;
+  d.sortUnitPrice ||= new Map();
+  const groups=new Map();
+  for(const [s,p] of pairs){
+    const key=s[0]+":"+p[0];
+    if(d.sortUnitPrice.has(key))continue;
+    if(!groups.has(s[0]))groups.set(s[0],[]);
+    groups.get(s[0]).push([s,p]);
+  }
+  const shops=[...groups.values()];
+  for(let i=0;i<shops.length;i+=35){
+    const batch=shops.slice(i,i+35);
+    await warmShops(d,batch.map(g=>g[0]));
+    for(const g of batch){
+      const {products}=await readShop(g[0][0]);
+      for(const [s,p] of g){
+        const item=products[Number(p[0])];
+        if(!item)throw Error("Missing canonical product ordinal");
+        const value=Number(item.menu_quote_effective_price);
+        d.sortUnitPrice.set(s[0]+":"+p[0],item.price_evidence_status==="VERIFIED_MENU"&&value>0?value*100:null);
+      }
+    }
+  }
 }
 function discountForSort(d,s,p,kind){
   const historical=money(p[5]);
@@ -322,7 +351,7 @@ function compareProducts(d,a,b,sort,kind){
   let n=0;
   if(o==="discount_desc"||o==="discount_asc")n=compareKnown(discountForSort(d,s,p,kind),discountForSort(d,t,q,kind),dir);
   else if(o==="savings_desc"||o==="savings_asc")n=dir*(money(p[6])-money(q[6]));
-  else if(o==="price_asc"||o==="price_desc")n=compareKnown(sortPrice(d,p),sortPrice(d,q),dir);
+  else if(o==="price_asc"||o==="price_desc")n=compareKnown(sortPrice(d,s,p),sortPrice(d,t,q),dir);
   else if(o==="new_desc"||o==="new_asc")n=compareKnown(observedTime(p[7]),observedTime(q[7]),dir);
   else if(o==="promo_first")n=Number(q[10])-Number(p[10]);
   else if(o==="rating_asc"||o==="rating_desc")n=dir*(money(s[6])-money(t[6]));
@@ -343,6 +372,7 @@ export async function searchProductsPage(opts={}){
   const size=Math.max(1,Math.min(50,Math.floor(Number(opts.pageSize)||50)));
   const found=[];
   for(const s of d.shops)for(const p of s[11])if(matchProduct(d,s,p,opts))found.push([s,p]);
+  await preparePriceSort(d,found,opts);
   await prepareDiscountSort(d,found,opts);
   const sortKind=opts.promoType==='實質降價30'?'discounts':opts.kind;
   found.sort((a,b)=>compareProducts(d,a,b,opts.sort,sortKind));
