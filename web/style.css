@@ -223,3 +223,51 @@ nav[aria-label="Tabs"] .nav-tab svg{display:none}
  .swiss-sortbar select{width:120px}
  body>header h1{font-size:19px}
 }
+/* 7-day deals: semantic table on desktop, stacked rows on touch screens */
+#discounts-grid>.swiss-deal{
+ display:grid!important;grid-template-columns:minmax(175px,1.8fr) minmax(270px,2.5fr) minmax(70px,.65fr) minmax(65px,.6fr) minmax(145px,1fr)!important;
+ align-items:center;gap:12px!important;padding:15px 0!important;border-bottom:1px solid var(--swiss-line)!important;
+ min-height:0;background:transparent!important
+}
+#discounts-grid>.swiss-deal>.swiss-deal-head{min-width:0}
+#discounts-grid>.swiss-deal>.swiss-deal-head h3{font-size:16px!important;font-weight:800!important;line-height:1.4;overflow-wrap:anywhere;margin:0}
+#discounts-grid>.swiss-deal>.swiss-deal-head p{font-size:12px;color:var(--swiss-muted);margin-top:4px}
+#discounts-grid>.swiss-deal>.swiss-deal-price{min-width:0;display:flex;align-items:baseline;gap:7px;white-space:nowrap;font-variant-numeric:tabular-nums}
+#discounts-grid>.swiss-deal>.swiss-deal-price .swiss-old-price{color:var(--swiss-muted);font-size:16px}
+#discounts-grid>.swiss-deal>.swiss-deal-price strong{font-weight:800;font-size:23px;color:var(--swiss-ink)}
+#discounts-grid>.swiss-deal>.swiss-deal-price small{font-size:11px;font-weight:400;color:var(--swiss-muted)}
+#discounts-grid>.swiss-deal>.swiss-deal-price .swiss-arrow{font-size:18px;color:var(--swiss-muted)}
+#discounts-grid>.swiss-deal>.swiss-deal-discount{font-size:17px;font-weight:800;color:var(--swiss-red);white-space:nowrap}
+#discounts-grid>.swiss-deal>.swiss-deal-save{font-size:13px;font-weight:600;white-space:nowrap}
+#discounts-grid>.swiss-deal>.swiss-deal-actions{display:flex;flex-direction:column;align-items:flex-end;gap:3px}
+#discounts-grid>.swiss-deal>.swiss-deal-actions button,
+#discounts-grid>.swiss-deal>.swiss-deal-actions a{
+ display:block;background:transparent!important;border:0!important;border-radius:0!important;
+ color:var(--swiss-ink)!important;text-align:right;min-height:29px;font-size:12px;font-weight:600;cursor:pointer;white-space:nowrap;padding:4px!important
+}
+#discounts-grid>.swiss-deal>.swiss-deal-actions a{color:var(--swiss-muted)!important}
+.dark #discounts-grid>.swiss-deal>.swiss-deal-price strong,
+.dark #discounts-grid>.swiss-deal>.swiss-deal-actions button{color:#f4f4f0!important}
+.dark #discounts-grid>.swiss-deal>.swiss-deal-actions a{color:#a9aaa5!important}
+@media(min-width:1101px){
+ #discounts-grid:before{
+  content:"商品 / 店家　　　　　　　　　　　　　價格變化　　　　　　　　　　　降幅　　　　　 現省　　　　操作";
+  display:block;white-space:pre;font-size:11px;color:var(--swiss-muted);
+  padding:9px 0;border-bottom:1px solid var(--swiss-line);overflow:hidden
+ }
+}
+@media(min-width:768px) and (max-width:1100px){
+ #discounts-grid>.swiss-deal{grid-template-columns:minmax(0,1.3fr) minmax(0,2fr) 88px 100px!important}
+ #discounts-grid>.swiss-deal>.swiss-deal-actions{grid-column:1/-1;flex-direction:row;justify-content:flex-end}
+}
+@media(max-width:767px){
+ #discounts-grid>.swiss-deal{grid-template-columns:minmax(0,1fr) auto!important;gap:8px!important;padding:15px 0!important}
+ #discounts-grid>.swiss-deal>.swiss-deal-head{grid-column:1;grid-row:1}
+ #discounts-grid>.swiss-deal>.swiss-deal-discount{grid-column:2;grid-row:1;align-self:start;font-size:18px}
+ #discounts-grid>.swiss-deal>.swiss-deal-price{grid-column:1/-1;grid-row:2;gap:5px;flex-wrap:wrap;white-space:normal}
+ #discounts-grid>.swiss-deal>.swiss-deal-price strong{font-size:23px}
+ #discounts-grid>.swiss-deal>.swiss-deal-save{grid-column:1;grid-row:3;color:var(--swiss-muted)}
+ #discounts-grid>.swiss-deal>.swiss-deal-actions{grid-column:2;grid-row:3;flex-direction:row;align-items:center;gap:4px}
+ #discounts-grid>.swiss-deal>.swiss-deal-actions button,
+ #discounts-grid>.swiss-deal>.swiss-deal-actions a{font-size:11px;min-height:32px}
+}
