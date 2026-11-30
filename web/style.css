@@ -163,7 +163,7 @@ nav[aria-label="Tabs"] .nav-tab svg{display:none}
 .swiss-sortbar [data-sort-control] label{display:none}
 .swiss-sortbar select{width:180px;max-width:42vw;min-height:36px;border-radius:0!important}
 .swiss-sortbar [data-sort-control] button{min-height:36px;border-radius:0!important;border:0!important;background:var(--swiss-ink)!important;color:#fff!important;padding:0 12px!important;white-space:nowrap}
-#discounts-grid{display:flex!important;flex-direction:column;gap:0!important}
+#discounts-grid{display:table-row-group!important}
 #discounts-grid .radar-card{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1.3fr);column-gap:28px;align-items:center;min-height:125px;padding:18px 4px!important}
 #discounts-grid .radar-card>div:first-child{min-width:0}
 #discounts-grid .radar-card>div:first-child>.flex:first-child{margin-bottom:5px}
@@ -222,51 +222,69 @@ nav[aria-label="Tabs"] .nav-tab svg{display:none}
  .swiss-sortbar select{width:120px}
  body>header h1{font-size:19px}
 }
-/* 7-day deals: semantic table on desktop, stacked rows on touch screens */
-#discounts-grid>.swiss-deal{
- display:grid!important;grid-template-columns:minmax(175px,1.8fr) minmax(270px,2.5fr) minmax(70px,.65fr) minmax(65px,.6fr) minmax(145px,1fr)!important;
- align-items:center;gap:12px!important;padding:15px 0!important;border-bottom:1px solid var(--swiss-line)!important;
- min-height:0;background:transparent!important
+
+/* Seven-day offers use a real 6-column HTML table; th and td share the same colgroup. */
+.swiss-table-wrap{width:100%;overflow-x:auto}
+.swiss-deals-table{width:100%;border-collapse:collapse;table-layout:fixed;background:transparent;color:var(--swiss-ink)}
+.swiss-deals-table col.col-store{width:17%}
+.swiss-deals-table col.col-product{width:22%}
+.swiss-deals-table col.col-prices{width:31%}
+.swiss-deals-table col.col-discount{width:10%}
+.swiss-deals-table col.col-saving{width:9%}
+.swiss-deals-table col.col-actions{width:11%}
+.swiss-deals-table thead{background:var(--swiss-ink);color:#fff}
+.swiss-deals-table th{font-size:14px;font-weight:800;text-align:left;padding:14px 12px;border:0;vertical-align:middle;white-space:nowrap}
+.swiss-deals-table td{font-size:15px;line-height:1.55;padding:14px 12px;border-bottom:1px solid var(--swiss-line);vertical-align:middle;overflow-wrap:anywhere}
+.swiss-deals-table tbody tr:hover{background:rgba(0,0,0,.03)}
+.swiss-deals-table .deal-store{font-size:14px;color:var(--swiss-muted)}
+.swiss-deals-table .deal-product{font-size:15px;font-weight:700}
+.swiss-deals-table .deal-prices{font-size:15px;font-variant-numeric:tabular-nums}
+.swiss-deals-table .deal-price-before,.swiss-deals-table .deal-price-arrow,.swiss-deals-table .deal-date-after{font-size:inherit;color:var(--swiss-muted);font-weight:400}
+.swiss-deals-table .deal-price-after{font-size:inherit;color:var(--swiss-red);font-weight:800}
+.swiss-deals-table .deal-price-arrow{margin:0 6px}
+.swiss-deals-table .deal-discount{font-size:16px;color:var(--swiss-red);font-weight:800;white-space:nowrap}
+.swiss-deals-table .deal-saving{font-size:15px;white-space:nowrap}
+.swiss-deals-table .deal-actions{text-align:right}
+.swiss-deals-table .deal-actions button,.swiss-deals-table .deal-actions a{
+ display:block;width:100%;padding:4px 0!important;min-height:30px;border:0!important;
+ background:transparent!important;border-radius:0!important;box-shadow:none!important;
+ text-decoration:underline;text-underline-offset:2px;color:var(--swiss-ink)!important;
+ text-align:right;font-size:12px;font-weight:600;cursor:pointer
 }
-#discounts-grid>.swiss-deal>.swiss-deal-head{min-width:0}
-#discounts-grid>.swiss-deal>.swiss-deal-head h3{font-size:16px!important;font-weight:800!important;line-height:1.4;overflow-wrap:anywhere;margin:0}
-#discounts-grid>.swiss-deal>.swiss-deal-head p{font-size:12px;color:var(--swiss-muted);margin-top:4px}
-#discounts-grid>.swiss-deal>.swiss-deal-price{min-width:0;display:flex;align-items:baseline;gap:7px;white-space:nowrap;font-variant-numeric:tabular-nums;font-size:16px;line-height:1.5}
-#discounts-grid>.swiss-deal>.swiss-deal-price .swiss-old-price{color:var(--swiss-muted);font-size:inherit}
-#discounts-grid>.swiss-deal>.swiss-deal-price strong{font-weight:700;font-size:inherit;color:var(--swiss-red)}
-#discounts-grid>.swiss-deal>.swiss-deal-price small{font-size:inherit;font-weight:400;color:var(--swiss-muted)}
-#discounts-grid>.swiss-deal>.swiss-deal-price .swiss-arrow{font-size:inherit;color:var(--swiss-muted)}
-#discounts-grid>.swiss-deal>.swiss-deal-discount{font-size:17px;font-weight:800;color:var(--swiss-red);white-space:nowrap}
-#discounts-grid>.swiss-deal>.swiss-deal-save{font-size:13px;font-weight:600;white-space:nowrap}
-#discounts-grid>.swiss-deal>.swiss-deal-actions{display:flex;flex-direction:column;align-items:flex-end;gap:3px}
-#discounts-grid>.swiss-deal>.swiss-deal-actions button,
-#discounts-grid>.swiss-deal>.swiss-deal-actions a{
- display:block;background:transparent!important;border:0!important;border-radius:0!important;
- color:var(--swiss-ink)!important;text-align:right;min-height:29px;font-size:12px;font-weight:600;cursor:pointer;white-space:nowrap;padding:4px!important
+.swiss-deals-table .deal-actions a{color:var(--swiss-muted)!important}
+.swiss-sortbar .swiss-copy-table{
+ background:transparent!important;color:var(--swiss-ink)!important;
+ border:1px solid var(--swiss-line)!important;padding:8px 12px!important;
+ min-height:36px;white-space:nowrap;border-radius:0!important;font-size:12px
 }
-#discounts-grid>.swiss-deal>.swiss-deal-actions a{color:var(--swiss-muted)!important}
-.dark #discounts-grid>.swiss-deal>.swiss-deal-price strong{color:var(--swiss-red)!important}
-.dark #discounts-grid>.swiss-deal>.swiss-deal-actions button{color:#f4f4f0!important}
-.dark #discounts-grid>.swiss-deal>.swiss-deal-actions a{color:#a9aaa5!important}
-@media(min-width:1101px){
- #discounts-grid:before{
-  content:"商品 / 店家　　　　　　　　　　　　　價格變化　　　　　　　　　　　降幅　　　　　 現省　　　　操作";
-  display:block;white-space:pre;font-size:11px;color:var(--swiss-muted);
-  padding:9px 0;border-bottom:1px solid var(--swiss-line);overflow:hidden
- }
+.dark .swiss-deals-table{color:#f2f2ec}
+.dark .swiss-deals-table thead{background:#343737;color:#fff}
+.dark .swiss-deals-table td{border-bottom-color:#555}
+.dark .swiss-deals-table .deal-price-after{color:var(--swiss-red)}
+.dark .swiss-deals-table .deal-actions button{color:#f2f2ec!important}
+.dark .swiss-deals-table .deal-actions a{color:#c5c5bf!important}
+.dark .swiss-sortbar .swiss-copy-table{color:#f2f2ec!important;border-color:#555!important}
+@media(max-width:900px){
+  .swiss-table-wrap{overflow-x:visible}
+  .swiss-deals-table,#discounts-grid{display:block!important;width:100%}
+  .swiss-deals-table colgroup,.swiss-deals-table thead{display:none}
+  .swiss-deals-table tr.swiss-deal-row{
+    display:grid;grid-template-columns:minmax(0,1fr) auto;gap:6px 14px;
+    padding:13px 0;border-bottom:1px solid var(--swiss-line)
+  }
+  .swiss-deals-table td{display:block;border:0;padding:0;min-width:0;line-height:1.5}
+  .swiss-deals-table .deal-store{grid-column:1;grid-row:1;align-self:end}
+  .swiss-deals-table .deal-product{grid-column:1;grid-row:2;font-size:16px}
+  .swiss-deals-table .deal-discount{grid-column:2;grid-row:2;align-self:center;text-align:right}
+  .swiss-deals-table .deal-prices{grid-column:1/-1;grid-row:3;display:block;white-space:normal;font-size:15px;overflow-wrap:normal}
+  .swiss-deals-table .deal-saving{grid-column:1;grid-row:4;font-size:14px}
+  .swiss-deals-table .deal-saving:before{content:"現省 ";color:var(--swiss-muted)}
+  .swiss-deals-table .deal-actions{grid-column:2;grid-row:4;display:flex;align-items:center;justify-content:flex-end;gap:12px}
+  .swiss-deals-table .deal-actions button,.swiss-deals-table .deal-actions a{display:inline-block;width:auto;white-space:nowrap;font-size:12px;text-align:right}
+  .swiss-sortbar{flex-wrap:wrap}
+  .swiss-sortbar .swiss-copy-table{margin-left:auto}
 }
-@media(min-width:768px) and (max-width:1100px){
- #discounts-grid>.swiss-deal{grid-template-columns:minmax(0,1.3fr) minmax(0,2fr) 88px 100px!important}
- #discounts-grid>.swiss-deal>.swiss-deal-actions{grid-column:1/-1;flex-direction:row;justify-content:flex-end}
-}
-@media(max-width:767px){
- #discounts-grid>.swiss-deal{grid-template-columns:minmax(0,1fr) auto!important;gap:8px!important;padding:15px 0!important}
- #discounts-grid>.swiss-deal>.swiss-deal-head{grid-column:1;grid-row:1}
- #discounts-grid>.swiss-deal>.swiss-deal-discount{grid-column:2;grid-row:1;align-self:start;font-size:18px}
- #discounts-grid>.swiss-deal>.swiss-deal-price{grid-column:1/-1;grid-row:2;gap:5px;flex-wrap:wrap;white-space:normal;font-size:15px}
- #discounts-grid>.swiss-deal>.swiss-deal-price strong{font-size:inherit}
- #discounts-grid>.swiss-deal>.swiss-deal-save{grid-column:1;grid-row:3;color:var(--swiss-muted)}
- #discounts-grid>.swiss-deal>.swiss-deal-actions{grid-column:2;grid-row:3;flex-direction:row;align-items:center;gap:4px}
- #discounts-grid>.swiss-deal>.swiss-deal-actions button,
- #discounts-grid>.swiss-deal>.swiss-deal-actions a{font-size:11px;min-height:32px}
+@media(max-width:385px){
+  .swiss-deals-table .deal-actions{gap:6px}
+  .swiss-deals-table .deal-actions button,.swiss-deals-table .deal-actions a{font-size:11px}
 }
