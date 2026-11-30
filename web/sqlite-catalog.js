@@ -50,7 +50,7 @@ async function load(){
     if(!times.length)throw Error("No verified source batch times");
     const latest=times.reduce((x,y)=>x>y?x:y);
     const baseline=times.reduce((x,y)=>x<y?x:y);
-    const cutoff=new Date(Date.parse(latest)-7*86400000).toISOString().slice(0,10);
+    const cutoff=observedTime(latest)-7*86400000;
     const observations=d.__batch_keys||[];
     const meta=Object.fromEntries(d.__metadata||[]);
     const count={products:0,current:0,ref:0,promos:0,newProducts:0,deals:0,stores:0,maxSavings:0};
@@ -63,7 +63,7 @@ async function load(){
         if(p[4]&8)count.current++;
         if(p[4]&2)count.deals++;
         if(p[10])count.promos++;
-        if(p[8])count.newProducts++;
+        if(p[8]&&oldStore(s,cutoff))count.newProducts++;
         if(p[5]>0)count.ref++;
         count.maxSavings=Math.max(count.maxSavings,money(p[6]));
       }
@@ -82,7 +82,7 @@ async function load(){
     };
     const next={db,d,shops,ids,byId,byUuid,prices,latest,baseline,cutoff,
       observations,meta:publicMeta,summary:{
-        stores:shops.filter(s=>newStore(s,baseline,cutoff)).length,
+        stores:shops.filter(s=>newStore(s,cutoff,latest)).length,
         newProducts:count.newProducts,promotions:count.promos,
         maxSavings:count.maxSavings,deals:count.deals},
       cache:new Map(),detailDictionaries:null};
@@ -93,9 +93,18 @@ async function load(){
   })().catch(e=>{loading=null;throw e;});
   return loading;
 }
-function newStore(s,baseline,cutoff){
-  const start=String(s[9]||"");
-  return Boolean(s[8]&&start.slice(0,10)>baseline.slice(0,10)&&start.slice(0,10)>=cutoff);
+function observedTime(value){
+  const t=String(value||"").trim().replace(" ","T");
+  if(!t)return NaN;
+  return Date.parse(/^\d{4}-\d{2}-\d{2}$/.test(t)?t+"T00:00:00+08:00":/Z$|[+-]\d{2}:?\d{2}$/.test(t)?t:t+"+08:00");
+}
+function oldStore(s,cutoff){
+  const start=observedTime(s[9]);
+  return Boolean(s[8]&&Number.isFinite(start)&&start<=cutoff);
+}
+function newStore(s,cutoff,latest){
+  const start=observedTime(s[9]);
+  return Boolean(s[8]&&start>cutoff&&start<=observedTime(latest));
 }
 function decodedValue(col,v,d){
   if(col.endsWith("_uuid"))return uuid(v);
@@ -215,6 +224,7 @@ function productCard(s,p,product,store,d,location){
     latitude,longitude,
     crawled_time:product.last_seen||d.latest,first_seen:product.first_seen,
     listing_started_at:product.listing_started_at||product.first_seen,
+    store_first_seen:store.first_seen||s[9],
     original_price:drop?reference:effective,
     reference_price:money(product.reference_price)>0?Number(product.reference_price):null,
     seven_day_reference_price:reference>0?reference:null,
@@ -253,7 +263,7 @@ function matchProduct(d,s,p,opts){
     if(!(p[4]&2)||money(p[5])<money(opts.minDiscount||30)||
       money(p[6])<money(opts.minSavings||0))return false;
   }else if(opts.kind==="newProducts"){
-    if(!p[8])return false;
+    if(!p[8]||!oldStore(s,d.cutoff))return false;
   }else if(opts.kind==="promos"){
     if(!p[10])return false;
     if(opts.promoType==="平台優惠"&&!p[9])return false;
@@ -272,7 +282,7 @@ function compareProducts(d,a,b,sort,kind){
   else if(o==="savings_desc")n=money(q[6])-money(p[6])||money(q[5])-money(p[5]);
   else if(o==="price_asc")n=originalPrice(d,p)-originalPrice(d,q);
   else if(o==="price_desc")n=originalPrice(d,q)-originalPrice(d,p);
-  else if(o==="new_desc")n=Number(q[8])-Number(p[8]);
+  else if(o==="new_desc")n=observedTime(q[7])-observedTime(p[7]);
   else if(o==="promo_first")n=Number(q[10])-Number(p[10]);
   else if(o==="name_asc")n=String(d.d.product_name?.[p[1]]||"").localeCompare(String(d.d.product_name?.[q[1]]||""),"zh-TW");
   return n||money(t[6])-money(s[6])||Number(s[0])-Number(t[0])||p[0]-q[0];
@@ -321,7 +331,7 @@ function compareStores(a,b,sort){
 export async function searchStoresPage({page=1,pageSize=50,keyword="",city="",newOnly=true,sort="rating_desc",location=null}={}){
   const d=await load(),words=String(keyword).trim().split(/\s+/).filter(Boolean);
   const found=d.shops.filter(s=>s[8]&&s[1]&&nearby(s,location)&&
-    (!newOnly||newStore(s,d.baseline,d.cutoff))&&
+    (!newOnly||newStore(s,d.cutoff,d.latest))&&
     (!city||city==="全部"||String(s[2]||"").includes(city))&&
     words.every(w=>norm([s[1],s[3],s[12]].join(" ")).includes(norm(w))));
   found.sort((a,b)=>compareStores(a,b,sort)||Number(a[0])-Number(b[0]));

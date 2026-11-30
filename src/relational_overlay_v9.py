@@ -8,7 +8,7 @@ the existing global dictionary. No crawl or HF write occurs here.
 """
 from __future__ import annotations
 from collections import Counter, defaultdict
-from datetime import datetime,timedelta
+from datetime import datetime,timedelta,timezone
 from decimal import Decimal, ROUND_HALF_UP
 from pathlib import Path
 import json
@@ -67,6 +67,21 @@ CREATE TABLE relational_frontend_index(key TEXT PRIMARY KEY,payload BLOB NOT NUL
 
 """
 
+def observed_time(value):
+    """Source timestamps without offsets are interpreted in Taiwan time."""
+    try:
+        dt=datetime.fromisoformat(str(value or "").replace("Z","+00:00"))
+        return dt if dt.tzinfo else dt.replace(tzinfo=timezone(timedelta(hours=8)))
+    except (ValueError,TypeError):
+        return None
+
+def is_old_store_new_item(store_first,listed,latest):
+    first,start,end=map(observed_time,(store_first,listed,latest))
+    if not all((first,start,end)):
+        return False
+    cutoff=end-timedelta(days=7)
+    return first<=cutoff<start<=end
+
 def normalize_text(value):
     return unicodedata.normalize("NFKC",str(value or "")).casefold()
 
@@ -122,7 +137,6 @@ def build(collection, target, *, source_bytes=None, materialize_inventory=False)
                 times=[str(row[1]) for row in rows if row[1]]
                 if not times:raise ValueError("Verified source has no batch times")
                 earliest,latest=min(times),max(times)
-                week_cutoff=(datetime.fromisoformat(latest)-timedelta(days=7)).isoformat()
                 compressor=zstd.ZstdCompressor(level=12,write_content_size=True)
                 # Stable, local integer IDs yield compact foreign keys.
                 for store,products,quotes in collection.shops():
@@ -206,9 +220,7 @@ def build(collection, target, *, source_bytes=None, materialize_inventory=False)
                             and (re.fullmatch(r"買[0-9]+送[0-9]+",str(ptype or ""))
                                  or ptype=="直接折價"))
                         listed=str(item.get("listing_started_at") or item.get("first_seen") or "")
-                        new_item=bool(listed[:10]>earliest[:10]
-                            and listed[:10]>str(store.get("first_seen") or "")[:10]
-                            and listed>=week_cutoff)
+                        new_item=is_old_store_new_item(store.get("first_seen"),listed,latest)
                         searchable=(store.get("status")=="active"
                             and item.get("status")=="active" and effective>0
                             and int(store.get("is_open") or 0)==1
@@ -218,7 +230,7 @@ def build(collection, target, *, source_bytes=None, materialize_inventory=False)
                         quick_store[11].append([ordinal,key[0],key[1],price_id,
                             flags,percent if drop else 0,
                             float(item.get("seven_day_discount_amount") or 0) if drop else 0,
-                            str(item.get("first_seen") or "")[:10],
+                            listed,
                             int(new_item),int(platform and price_current),
                             int((platform or drop) and price_current),str(ptype or "")])
                         counts["links"]+=1

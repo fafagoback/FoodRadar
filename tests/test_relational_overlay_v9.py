@@ -9,7 +9,7 @@ import types
 import unittest
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"src"))
-from relational_overlay_v9 import build
+from relational_overlay_v9 import build,is_old_store_new_item
 
 BATCH="20261127143027"
 def shop(sid,names,prices):
@@ -96,6 +96,17 @@ class TestOverlay(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"Missing checkpoint product token"):
             build(self.state,self.dest)
         self.assertFalse(self.dest.exists())
+    def test_seven_day_old_store_new_dish_boundaries(self):
+        latest="2026-11-30T09:25:37+08:00"
+        cutoff="2026-11-23T09:25:37+08:00"
+        recent="2026-11-24T10:00:00+08:00"
+        self.assertTrue(is_old_store_new_item("2026-10-30T12:00:00+08:00",recent,latest))
+        self.assertTrue(is_old_store_new_item(cutoff,recent,latest))
+        self.assertFalse(is_old_store_new_item("2026-11-23T09:25:38+08:00",recent,latest))
+        self.assertFalse(is_old_store_new_item("2026-10-30",cutoff,latest))
+        self.assertFalse(is_old_store_new_item("2026-10-30","2026-10-31",latest))
+        self.assertFalse(is_old_store_new_item("2026-10-30","2026-12-01",latest))
+        self.assertFalse(is_old_store_new_item(None,recent,latest))
     def test_no_overwrite(self):
         self.dest.write_bytes(b"original")
         with self.assertRaises(FileExistsError):

@@ -60,7 +60,7 @@ let APP_STATE = {
 
     // Tab 2
     storeSearch: '',
-    storeScope: 'all',
+    storeScope: 'new',
     storeCity: '全部',
     storeSort: 'rating_desc',
 
@@ -863,14 +863,14 @@ function renderNewStores() {
   container.innerHTML = pageItems.map(store => {
     const ratingHtml = store.rating_value 
       ? `<span class="inline-flex items-center gap-1 text-xs text-amber-500 font-bold bg-amber-50 dark:bg-amber-950/80 px-2 py-0.5 rounded-lg"><i data-lucide="star" class="w-3.5 h-3.5 fill-amber-400"></i>${store.rating_value} (${store.review_count || 0})</span>` 
-      : '<span class="text-xs text-slate-400">全新開張</span>';
+      : '<span class="text-xs text-slate-400">尚無評分</span>';
 
     return `
       <div class="radar-card bg-white dark:bg-slate-900 rounded-2xl p-5 border border-emerald-100 dark:border-emerald-950/60 shadow-sm flex flex-col justify-between group">
         <div>
           <div class="flex items-start justify-between gap-2 mb-2">
             <span class="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-bold text-white bg-emerald-600">
-              <i data-lucide="sparkles" class="w-3 h-3"></i>${APP_STATE.filters.storeScope === 'all' ? '目前可查詢' : '全新首度進駐'}
+              <i data-lucide="sparkles" class="w-3 h-3"></i>${APP_STATE.filters.storeScope === 'all' ? '目前可查詢' : '近七日首次發現'}
             </span>
             ${ratingHtml}
           </div>
@@ -1060,6 +1060,7 @@ function renderNewProducts() {
             <i data-lucide="calendar-days" class="w-3.5 h-3.5 shrink-0"></i>
             <span>上架發現日期：<strong class="font-semibold text-slate-700 dark:text-slate-200">${escapeHtml(formatListingDate(prod.listing_started_at || prod.first_seen))}</strong></span>
           </div>
+          <div class="mt-1 text-xs text-slate-500 dark:text-slate-400">店家首次發現日期：<strong>${escapeHtml(formatListingDate(prod.store_first_seen))}</strong></div>
 
           ${prod.description ? `<p class="text-xs text-slate-500 dark:text-slate-400 line-clamp-2 mt-2">${escapeHtml(prod.description)}</p>` : ''}
         </div>
@@ -2175,8 +2176,28 @@ function initEventListeners() {
 
   // 頂部四大指標卡片點擊直達 Tab
   document.getElementById('stat-card-discount')?.addEventListener('click', () => switchTab('tab-discounts'));
-  document.getElementById('stat-card-stores')?.addEventListener('click', () => switchTab('tab-stores'));
-  document.getElementById('stat-card-products')?.addEventListener('click', () => switchTab('tab-products'));
+  document.getElementById('stat-card-stores')?.addEventListener('click', () => {
+    APP_STATE.filters.storeScope='new';
+    APP_STATE.filters.storeSearch='';
+    APP_STATE.filters.storeCity='全部';
+    document.getElementById('store-scope-select').value='new';
+    document.getElementById('store-search-input').value='';
+    document.getElementById('store-city-select').value='全部';
+    document.getElementById('new-stores-grid').innerHTML='';
+    document.getElementById('new-stores-empty').classList.add('hidden');
+    document.getElementById('new-stores-counter').textContent='載入中...';
+    APP_STATE.loadedTabs.delete('tab-stores');
+    switchTab('tab-stores');
+  });
+  document.getElementById('stat-card-products')?.addEventListener('click', () => {
+    APP_STATE.filters.productSearch='';
+    document.getElementById('product-search-input').value='';
+    document.getElementById('new-products-grid').innerHTML='';
+    document.getElementById('new-products-empty').classList.add('hidden');
+    document.getElementById('new-products-counter').textContent='載入中...';
+    APP_STATE.loadedTabs.delete('tab-products');
+    switchTab('tab-products');
+  });
   document.getElementById('stat-card-promos')?.addEventListener('click', () => switchTab('tab-promos'));
 
   // Tab 1: 大特價篩選事件
@@ -2233,6 +2254,9 @@ function initEventListeners() {
 
   document.getElementById('store-scope-select')?.addEventListener('change', e => {
     APP_STATE.filters.storeScope = e.target.value;
+    document.getElementById('new-stores-grid').innerHTML='';
+    document.getElementById('new-stores-empty').classList.add('hidden');
+    document.getElementById('new-stores-counter').textContent='載入中...';
     fetchNewStores(1);
   });
 

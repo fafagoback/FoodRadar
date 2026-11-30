@@ -51,6 +51,30 @@ const {chromium}=require("playwright");
         current:Boolean(current),history:Array.isArray(history),info};
     });
     console.log("FR_SQLITE_FULL_SITE_CONTRACT="+JSON.stringify(result));
+    const classified=await page.evaluate(async()=>{
+      const c=await import('./sqlite-catalog.js?_t='+(window.__APP_LOAD_TIME__||'v2'));
+      const m=await c.metadata(),s=await c.fastSummary();
+      const cutoff=Date.parse(m.latest_processed_at)-7*86400000;
+      const time=v=>Date.parse(/^\d{4}-\d{2}-\d{2}$/.test(String(v))?v+'T00:00:00+08:00':v);
+      const shops=await c.searchStoresPage({newOnly:true});
+      const dishes=await c.searchProductsPage({kind:'newProducts',page:1});
+      if(shops.total!==s.stores||dishes.total!==s.newProducts)throw Error('Summary/list mismatch');
+      if(shops.rows.some(r=>!(time(r.first_seen)>cutoff&&time(r.first_seen)<=Date.parse(m.latest_processed_at))))throw Error('Old shop in new shop list');
+      if(dishes.rows.some(r=>!(time(r.store_first_seen)<=cutoff&&time(r.listing_started_at)>cutoff&&time(r.listing_started_at)<=Date.parse(m.latest_processed_at))))throw Error('Invalid old store new dish');
+      return {shops:shops.total,dishes:dishes.total};
+    });
+    const scope=page.locator('#store-scope-select');
+    if(await scope.inputValue()!=='new')throw Error('Wrong initial new store filter');
+    await page.locator('#stat-card-stores').click();
+    await page.waitForFunction(n=>document.getElementById('new-stores-counter').textContent.replace(/,/g,'').startsWith(n+' 間'),classified.shops);
+    await scope.selectOption('all');
+    await page.waitForFunction(()=>document.querySelector('#new-stores-grid .radar-card')?.textContent.includes('目前可查詢'));
+    await page.locator('#stat-card-stores').click();
+    if(await scope.inputValue()!=='new')throw Error('New store card did not reset all-store filter');
+    await page.waitForFunction(n=>document.getElementById('new-stores-counter').textContent.replace(/,/g,'').startsWith(n+' 間'),classified.shops);
+    await page.locator('#stat-card-products').click();
+    await page.waitForFunction(n=>document.getElementById('new-products-counter').textContent.replace(/,/g,'').startsWith(n+' 道')&&(n===0||document.querySelector('#new-products-grid .radar-card')?.textContent.includes('店家首次發現日期')),classified.dishes);
+    console.log('FR_NEW_STORE_DISH_UI_PASS='+JSON.stringify(classified));
     if(!result.info||!result.stores||!result.keywords||!result.current||
        !result.history||result.meta.latest_batch!==result.info.batch)
       throw Error("Single SQLite did not satisfy original page API");
