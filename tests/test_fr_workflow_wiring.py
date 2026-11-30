@@ -58,10 +58,29 @@ class PipelineWiringTests(unittest.TestCase):
         self.assertIn("replay",self.crawl["on"]["workflow_dispatch"]["inputs"]["mode"]["options"])
         self.assertIn("rebuild_db",self.crawl["on"]["workflow_dispatch"]["inputs"]["mode"]["options"])
         self.assertIn("inputs.mode == 'rebuild_db'",jobs["db_merge"]["if"])
-        self.assertEqual(jobs["db_merge"]["needs"],["db_plan","db_workers"])
+        self.assertEqual(jobs["db_merge"]["needs"],["db_plan","db_workers","db_recovery_plan","db_recovery_workers"])
         self.assertIn("!cancelled()",jobs["db_merge"]["if"])
         self.assertIn("needs.db_workers.result == 'success'",jobs["db_merge"]["if"])
         self.assertIn("db_stage_merge.py","\n".join(s.get("run","") for s in jobs["db_merge"]["steps"]))
+    def test_db_failure_recovery_runs_only_after_original_15_end(self):
+        jobs=self.crawl["jobs"]
+        plan=jobs["db_recovery_plan"]
+        self.assertEqual(plan["needs"],["db_plan","db_workers"])
+        self.assertIn("needs.db_workers.result != 'success'",plan["if"])
+        recover=jobs["db_recovery_workers"]
+        self.assertEqual(recover["needs"],["db_plan","db_recovery_plan"])
+        self.assertEqual(recover["strategy"]["fail-fast"],"false")
+        self.assertEqual(recover["strategy"]["max-parallel"],"15")
+        self.assertEqual(recover["env"]["FR_DB_WAVE"],"1")
+        command="\\n".join(step.get("run","") for step in plan["steps"])
+        self.assertIn("pool.requeue()",command)
+        self.assertIn("result['remaining']",command)
+        retry_command="\\n".join(step.get("run","") for step in recover["steps"])
+        self.assertIn("-w01",retry_command)
+        self.assertNotIn("heartbeat",retry_command)
+        self.assertIn("needs.db_recovery_workers.result == 'success'",jobs["db_merge"]["if"])
+        self.assertIn("DB_RECOVERY_WORKERS",str(jobs["final_gate"]))
+
     def test_same_run_receipt_verified_before_pool(self):
         jobs=self.crawl["jobs"]
         self.assertIn("FR_DB_SAME_RUN",jobs["db_plan"]["env"])
