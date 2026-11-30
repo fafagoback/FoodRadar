@@ -56,7 +56,7 @@ class PipelineWiringTests(unittest.TestCase):
         self.assertIn("rebuild_db",self.crawl["on"]["workflow_dispatch"]["inputs"]["mode"]["options"])
         self.assertIn("inputs.mode == 'rebuild_db'",jobs["db_merge"]["if"])
         self.assertEqual(jobs["db_merge"]["needs"],["db_plan","db_workers"])
-        self.assertIn("always()",jobs["db_merge"]["if"])
+        self.assertIn("!cancelled()",jobs["db_merge"]["if"])
         self.assertIn("needs.db_workers.result == 'success'",jobs["db_merge"]["if"])
         self.assertIn("db_stage_merge.py","\n".join(s.get("run","") for s in jobs["db_merge"]["steps"]))
     def test_same_run_receipt_verified_before_pool(self):
