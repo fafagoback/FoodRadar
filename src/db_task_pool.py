@@ -98,12 +98,9 @@ class DBTaskPool:
                 return result
 
     def claim(self, worker, preferred_artifact=""):
-        """Claim exactly one store, with optional artifact-locality preference."""
+        """Claim one unowned store. Claim remains owned until completion or run recovery."""
         return self.command("claim", worker=int(worker),
                             preferred_artifact=preferred_artifact)
-
-    def heartbeat(self, worker):
-        return self.command("heartbeat", worker=int(worker))
 
     def local_done(self, worker, store_uuid, token):
         return self.command("local_done", worker=int(worker),
@@ -126,7 +123,7 @@ class DBTaskPool:
             raise ValueError("Durable worker artifact is required")
         total = 0
         # Keep the full 1000-row reporting batch. Database-side per-worker
-        # transaction exclusion prevents heartbeat/finalize collisions.
+        # transaction exclusion prevents competing finalization writes.
         batch_size = 1000
         for offset in range(0, len(rows), batch_size):
             batch = rows[offset:offset + batch_size]
