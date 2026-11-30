@@ -1,5 +1,5 @@
 name: FoodRadar 02｜網站部署
-run-name: 'FoodRadar 02｜網站部署｜#${{ github.run_number }}'
+run-name: "${{ github.event_name == 'schedule' && format('FR DB｜容量實驗｜#{0}', github.run_number) || format('FoodRadar 02｜網站部署｜#{0}', github.run_number) }}"
 on:
   workflow_call:
     inputs:
@@ -27,7 +27,7 @@ permissions:
   pages: write
   id-token: write
 concurrency:
-  group: foodradar-pages-deployment
+  group: ${{ github.event_name == 'schedule' && 'fr-db-lab-10-minute' || 'foodradar-pages-deployment' }}
   cancel-in-progress: false
 jobs:
   release:
@@ -212,7 +212,7 @@ jobs:
               print(f"基準：{base:,} bytes；候選最小：{best.get('bytes',0):,} bytes；目標：10,000,000 bytes")
               print("僅隔離測試，無修改正式 DB 或網站")
               with open(os.environ['GITHUB_STEP_SUMMARY'],'a') as f:
-                  f.write(f"## FR DB 每10分鐘無損容量實驗\\n\\n原始 {base:,} bytes；候選最小 {best.get('bytes',0):,} bytes；目標 10,000,000 bytes。候選未經網頁驗收不得部署。\\n")
+                  f.write(f"## FR DB 每10分鐘無損容量實驗\n\n原始 {base:,} bytes；候選最小 {best.get('bytes',0):,} bytes；目標 10,000,000 bytes。候選未經網頁驗收不得部署。\n")
           PY
       - name: 儲存每輪完整量測報告
         uses: actions/upload-artifact@v4
