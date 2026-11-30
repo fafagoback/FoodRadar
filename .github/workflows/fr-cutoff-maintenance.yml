@@ -1,0 +1,33 @@
+name: FR cutoff maintenance
+on:
+  push:
+    branches: [maintenance/fr-rollback-20261130]
+    paths: [.github/workflows/fr-cutoff-maintenance.yml]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    steps:
+      - run: pip install huggingface_hub
+      - name: Inspect HF history and files at cutoff
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |
+          python - <<'PY'
+          from huggingface_hub import HfApi
+          import os, json
+          api=HfApi(token=os.environ["HF_TOKEN"])
+          repo="hub-google/FoodRadar"
+          commits=api.list_repo_commits(repo,repo_type="dataset",revision="main")
+          for c in commits[:100]:
+              print("COMMIT",c.commit_id,c.created_at.isoformat(),c.title)
+          paths=api.list_repo_files(repo,repo_type="dataset",revision="main")
+          from collections import Counter
+          print("ROOTS",Counter(p.split("/")[0] for p in paths))
+          print("RAW_BATCHES",sorted(set(p.split("/")[1] for p in paths if p.startswith("Raw/") and len(p.split("/"))>2)))
+          for p in paths:
+              if not p.startswith("Raw/"):
+                  print("FILE",p)
+          PY
