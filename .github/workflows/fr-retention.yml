@@ -32,7 +32,17 @@ jobs:
     steps:
       - name: 取得程式碼
         uses: actions/checkout@v4
+      - name: 確認上游 02 確實部署
+        if: ${{ github.event_name == 'workflow_run' }}
+        id: upstream
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_RUN: ${{ github.event.workflow_run.id }}
+        run: |
+          deployed=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN/jobs" --jq '[.jobs[].steps[]? | select(.name == "正式部署" and .conclusion == "success")] | length')
+          echo "deployed=$deployed" >> "$GITHUB_OUTPUT"
       - name: 清理前統一檢查（每日排程只作備援）
+        if: ${{ github.event_name != 'workflow_run' || steps.upstream.outputs.deployed != '0' }}
         id: safety
         env:
           GH_TOKEN: ${{ github.token }}
@@ -132,7 +142,7 @@ jobs:
         if: ${{ steps.raw_cleanup.outputs.completed == 'true' }}
         run: echo '03 已完成全部清理與 HF 歷史驗證' >> "$GITHUB_STEP_SUMMARY"
       - name: 完整流程清理不得跳過
-        if: ${{ github.event_name == 'workflow_run' && steps.raw_cleanup.outputs.completed != 'true' }}
+        if: ${{ github.event_name == 'workflow_run' && steps.upstream.outputs.deployed != '0' && steps.raw_cleanup.outputs.completed != 'true' }}
         run: |
           echo "::error::03 清理未完成，禁止完整爬蟲流程標綠"
           exit 1
