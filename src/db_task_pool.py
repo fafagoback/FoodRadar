@@ -125,9 +125,9 @@ class DBTaskPool:
         if not artifact:
             raise ValueError("Durable worker artifact is required")
         total = 0
-        # Keep row locks short across 15 independent DB writers.
-        # This is metadata finalization, not a re-crawl or re-decode.
-        batch_size = 100
+        # Keep the full 1000-row reporting batch. Database-side per-worker
+        # transaction exclusion prevents heartbeat/finalize collisions.
+        batch_size = 1000
         for offset in range(0, len(rows), batch_size):
             batch = rows[offset:offset + batch_size]
             outcome = self.command("finalize_batch", worker=int(worker),
