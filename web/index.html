@@ -272,8 +272,12 @@
 
       <p id="discounts-coverage" class="text-xs text-slate-500 dark:text-slate-400" aria-live="polite">載入優惠商品中...</p>
       <!-- 特價卡片展示區 -->
-      <div id="discounts-grid" class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-        <!-- JS 動態渲染卡片 -->
+      <div class="swiss-table-wrap">
+        <table class="swiss-deals-table" aria-label="七天低價商品">
+          <colgroup><col class="col-store"><col class="col-product"><col class="col-prices"><col class="col-discount"><col class="col-saving"><col class="col-actions"></colgroup>
+          <thead><tr><th scope="col">店家</th><th scope="col">商品</th><th scope="col">價格變化</th><th scope="col">降幅</th><th scope="col">現省</th><th scope="col">操作</th></tr></thead>
+          <tbody id="discounts-grid"></tbody>
+        </table>
       </div>
 
       <!-- 分頁導航 -->
@@ -677,7 +681,16 @@
       label.className='swiss-sort-label';
       bar.appendChild(label);
       bar.appendChild(control);
-      results.parentNode.insertBefore(bar,results);
+      if(key==='discount'){
+        const copy=document.createElement('button');
+        copy.type='button';
+        copy.className='swiss-copy-table';
+        copy.textContent='複製表格';
+        copy.addEventListener('click',()=>copyDiscountTable());
+        bar.appendChild(copy);
+      }
+      const anchor=key==='discount'?results.closest('.swiss-table-wrap'):results;
+      if(anchor?.parentNode)anchor.parentNode.insertBefore(bar,anchor);
     });
   }
   arrangeSortControls();
