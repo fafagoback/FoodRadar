@@ -9,7 +9,6 @@ async function showPriceHistoryModal(storeUuid, productId, productName, storeNam
   const modal = document.getElementById('price-history-modal');
   document.getElementById('modal-store-name').textContent = storeName;
   document.getElementById('modal-product-name').textContent = productName;
-  document.getElementById('modal-product-id').textContent = `Product ID: ${productId}`;
 
   const orderBtn = document.getElementById('modal-order-btn');
   if (orderBtn) {
@@ -59,7 +58,7 @@ async function showPriceHistoryModal(storeUuid, productId, productName, storeNam
               price: p,
               eff_price: eff,
               quantity: unitOnly ? null : Number(state.quantity || 1),
-              promo_type: unitOnly ? '歷史未保存' : (state.promo_type || '無'),
+              promo_type: unitOnly ? '未記錄' : (state.promo_type || '無'),
               unit_only: unitOnly
             };
           })
@@ -151,7 +150,7 @@ async function showPriceHistoryModal(storeUuid, productId, productName, storeNam
     `).join('');
 
     const hintHtml = history.length === 1
-      ? `<tr><td colspan="4" class="px-3 py-2 text-center text-xs text-slate-400 bg-slate-50/50 dark:bg-slate-800/30">📌 本品項首度收錄於此批次，後續每日採集將持續自動累積價格趨勢曲線</td></tr>`
+      ? `<tr><td colspan="4" class="px-3 py-2 text-center text-xs text-slate-400 bg-slate-50/50 dark:bg-slate-800/30">目前只有一筆價格紀錄，之後有新紀錄會顯示在這裡。</td></tr>`
       : '';
 
     tbody.innerHTML = rowsHtml + hintHtml;
@@ -201,7 +200,7 @@ async function showPriceHistoryModal(storeUuid, productId, productName, storeNam
     data: {
       labels,
       datasets: [{
-        label: '實質單價 (TWD)',
+        label: '實質單價',
         data: prices,
         borderColor: '#10b981',
         backgroundColor: 'rgba(16, 185, 129, 0.12)',
@@ -228,8 +227,8 @@ async function showPriceHistoryModal(storeUuid, productId, productName, storeNam
             label: item => {
               const h = history[item.dataIndex];
               return [
-                `實質單價：${window.UBER_DATA_CONTRACT.unitMoney(h.eff_price)} TWD`,
-                `標價：${window.UBER_DATA_CONTRACT.money(h.price)} TWD`,
+                `實質單價：${window.UBER_DATA_CONTRACT.unitMoney(h.eff_price)}`,
+                `標價：${window.UBER_DATA_CONTRACT.money(h.price)}`,
                 `促銷：${h.promo_type || '無'}`
               ];
             }
