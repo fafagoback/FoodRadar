@@ -108,8 +108,7 @@
 
 /* Keep history usable on small screens and with long IDs. */
 #price-history-modal .modal-content { max-height: calc(100dvh - 2rem); overflow-y: auto; }
-#modal-product-id, #modal-product-name, #modal-store-name { overflow-wrap: anywhere; }
-#modal-product-id { min-width: 0; }
+#modal-product-name, #modal-store-name { overflow-wrap: anywhere; }
 #modal-order-btn { flex-shrink: 0; }
 
 /* 省錢怪獸 — Swiss Style, shared by all five tabs */
