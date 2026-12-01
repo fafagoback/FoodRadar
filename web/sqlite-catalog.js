@@ -852,3 +852,47 @@ export function geoTileKeys(location,cellDegrees=0.025){
       keys.push(a+":"+b);
   return keys;
 }
+
+/** Shared read-only consumer API (EW/FP). No additional product database. */
+export async function consumerStores(location=null,keyword=""){
+  const d=await load(),words=String(keyword||"").trim().split(/\s+/).filter(Boolean);
+  return d.shops.filter(s=>s[8]&&s[1]&&nearby(s,location)&&words.every(w=>norm([s[1],s[3],s[12]].join(" ")).includes(norm(w)))).map(s=>storeView(d,s,location));
+}
+export async function consumerMenu(storeUuid){
+  const d=await load(),s=d.byUuid.get(String(storeUuid));
+  if(!s||!s[8])return [];
+  const {products,store}=await readShop(s);
+  return s[11].filter(p=>p[4]&1).map(p=>{
+    const product=products[Number(p[0])];
+    if(!product)throw Error("Missing canonical product ordinal");
+    return productCard(s,p,product,store,d,null);
+  });
+}
+export async function consumerPriceIndex(location=null){
+  const d=await load(),result=[];
+  for(const s of d.shops){
+    if(!s[8]||!nearby(s,location))continue;
+    let minPrice=Infinity,dropCount=0,productCount=0;
+    if(d.compactMeta){
+      for(const p of s[11]){
+        if(!(p[4]&1))continue;
+        const price=Number(p[12])/100;
+        if(Number.isFinite(price)&&price>0){minPrice=Math.min(minPrice,price);productCount++;}
+        if(p[4]&2)dropCount++;
+      }
+    }else{
+      const {products,store}=await readShop(s);
+      for(const p of s[11]){
+        if(!(p[4]&1))continue;
+        const product=products[Number(p[0])];
+        if(!product)throw Error("Missing canonical product ordinal");
+        const card=productCard(s,p,product,store,d,null);
+        const price=Number(card.eff_price);
+        if(Number.isFinite(price)&&price>0){minPrice=Math.min(minPrice,price);productCount++;}
+        if(card.is_price_drop)dropCount++;
+      }
+    }
+    if(productCount||dropCount)result.push([d.ids.get(Number(s[0])),{minPrice,dropCount,productCount}]);
+  }
+  return result;
+}
