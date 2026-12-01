@@ -1,11 +1,12 @@
 /** Original FoodRadar website API, served directly from the ONE normalized
  *  and compact 60-day HF SQLite. No Pages products, no HF tokens, no HTTP to UE.
- *  Supports both legacy overlay-v9 and compact-web-v2 chunked layouts.
+ *  Supports legacy overlay-v9, compact-web-v2 (v2), and compact-web-v2 (v3).
  */
 import {sqlite} from "./sqlite-storage.js";
 import {decompress,decode} from "./vendor/catalog-codecs.mjs";
 let loading=null, state=null;
 const URL_PREFIX="https://www.ubereats.com/tw/store/";
+const UUID_CHUNK_SIZE=2048;
 const DETAIL_COLS=[
   "desc","price","qty","ptype","eff_p","order_url",
   "first","last","listed","mstreak","rprices",
@@ -26,11 +27,53 @@ function uuid(x){
   const h=Array.from(x||[],b=>b.toString(16).padStart(2,"0")).join("");
   return h.length===32?[h.slice(0,8),h.slice(8,12),h.slice(12,16),h.slice(16,20),h.slice(20)].join("-"):h;
 }
+function uuidBase64Url(x){
+  const b=new Uint8Array(x);
+  let bin="";
+  for(let i=0;i<b.length;i++)bin+=String.fromCharCode(b[i]);
+  return btoa(bin).replace(/\+/g,"-").replace(/\//g,"_").replace(/=+$/,"");
+}
 function numDec(v){
   return v===null||v===undefined?null:Array.isArray(v)?Number(v[0]):Number(v)/100;
 }
+function decompactFloat(v){
+  return v===null||v===undefined?null:Array.isArray(v)?Number(v[0]):v>=0?Number(v):-Number(v)/100;
+}
+function decompactCents(v){
+  return v===null||v===undefined?null:Array.isArray(v)?Math.round(Number(v[0])*100):v>=0?Number(v)*100:-Number(v);
+}
 function shortUrlDec(v){
   return v===null||v===undefined?null:v===""?"":v.startsWith("!")?v.slice(1):URL_PREFIX+v;
+}
+function leb128Decode(bytes,count){
+  const out=new Array(count);
+  let i=0;
+  for(let k=0;k<count;k++){
+    let v=0,shift=0;
+    for(;;){
+      const b=bytes[i++];
+      v|=(b&0x7f)<<shift;
+      if(!(b&0x80))break;
+      shift+=7;
+    }
+    out[k]=v;
+  }
+  return out;
+}
+function zigzagLeb128Decode(bytes,count){
+  const out=new Array(count);
+  let i=0;
+  for(let k=0;k<count;k++){
+    let z=0,shift=0;
+    for(;;){
+      const b=bytes[i++];
+      z|=(b&0x7f)<<shift;
+      if(!(b&0x80))break;
+      shift+=7;
+    }
+    out[k]=(z>>>1)^-(z&1);
+  }
+  return out;
 }
 function colDecode(col,count){
   const [kind,payload]=col;
@@ -40,6 +83,14 @@ function colDecode(col,count){
   if(kind===3){const raw=new Uint8Array(payload),out=new Array(count);for(let i=0;i<count;i++)out[i]=(raw[i>>3]>>(i&7))&1;return out;}
   if(kind===4){const [def,ex]=payload,out=new Array(count);out.fill(def);for(const [idx,val] of ex)out[idx]=val;return out;}
   if(kind===5){const raw=new Uint8Array(payload),out=new Array(count);for(let i=0;i<count;i++)out[i]=raw[i];return out;}
+  if(kind===6){
+    const [def,exIdxBytes,exVal]=payload,out=new Array(count);
+    out.fill(def);
+    const deltas=leb128Decode(new Uint8Array(exIdxBytes),exVal.length);
+    let idx=0;
+    for(let i=0;i<exVal.length;i++){idx+=deltas[i];out[idx]=exVal[i];}
+    return out;
+  }
   throw Error("Unknown compact column encoding "+kind);
 }
 function frontDecodeUtf8(encoded){
@@ -55,8 +106,56 @@ function frontDecodeUtf8(encoded){
   }
   return out;
 }
-function unpackStringDict(rawObj){
+function frontDecodeBytes(encoded){
+  const prefixes=new Uint8Array(encoded[0]),big=encoded[1],suffix=new Uint8Array(encoded[3]);
+  const count=prefixes.length,lengths=leb128Decode(new Uint8Array(encoded[2]),count),out=new Array(count);
+  let prev=new Uint8Array(0),bigIdx=0,offset=0;
+  for(let i=0;i<count;i++){
+    let p=prefixes[i];if(p===255)p=big[bigIdx++];
+    const slen=lengths[i],cur=new Uint8Array(p+slen);
+    if(p>0)cur.set(prev.subarray(0,p),0);
+    if(slen>0)cur.set(suffix.subarray(offset,offset+slen),p);
+    offset+=slen;out[i]=cur;prev=cur;
+  }
+  return out;
+}
+function adaptiveCjkDecode(bytes,c1Chars,c2Chars){
+  const pages=(c2Chars.length+255)>>8,c1Base=0x80+pages;
+  let out="",i=0;
+  while(i<bytes.length){
+    const b=bytes[i];
+    if(b<0x80){out+=String.fromCharCode(b);i++;}
+    else if(b<c1Base){out+=c2Chars[((b-0x80)<<8)|bytes[i+1]];i+=2;}
+    else if(b<0xfe){out+=c1Chars[b-c1Base];i++;}
+    else if(b===0xfe){out+=String.fromCharCode((bytes[i+1]<<8)|bytes[i+2]);i+=3;}
+    else{out+=String.fromCodePoint((bytes[i+1]<<16)|(bytes[i+2]<<8)|bytes[i+3]);i+=4;}
+  }
+  return out;
+}
+function unpackStringDict(rawObj,cjkPair){
+  if(cjkPair)return frontDecodeBytes(rawObj).map(b=>adaptiveCjkDecode(b,cjkPair[0],cjkPair[1]));
   return Array.isArray(rawObj)&&rawObj.length===2&&rawObj[0]===1&&Array.isArray(rawObj[1])?frontDecodeUtf8(rawObj[1]):rawObj;
+}
+function unpackUuids122(pack){
+  const [n,tagsRaw,pbitsRaw,ex]=pack;
+  const tags=new Uint8Array(tagsRaw),pbits=new Uint8Array(pbitsRaw),out=new Array(n);
+  let bitbuf=0n,bitlen=0,bi=0,exi=0;
+  const M122=(1n<<122n)-1n,M62=(1n<<62n)-1n;
+  for(let i=0;i<n;i++){
+    const t=tags[i];
+    if(t===2){out[i]=uuid(ex[exi++]);}
+    else{
+      while(bitlen<122){bitbuf=(bitbuf<<8n)|BigInt(pbits[bi++]);bitlen+=8;}
+      const shift=BigInt(bitlen-122);
+      const val122=(bitbuf>>shift)&M122;
+      bitlen-=122;
+      bitbuf&=(1n<<shift)-1n;
+      const v128=((val122>>74n)<<80n)|(BigInt(4+t)<<76n)|(((val122>>62n)&0xFFFn)<<64n)|(2n<<62n)|(val122&M62);
+      const h=v128.toString(16).padStart(32,"0");
+      out[i]=`${h.slice(0,8)}-${h.slice(8,12)}-${h.slice(12,16)}-${h.slice(16,20)}-${h.slice(20)}`;
+    }
+  }
+  return out;
 }
 function expandCompactIndex(raw){
   const {ts,ptype,shops:rawShops}=raw;
@@ -80,6 +179,54 @@ function expandCompactIndex(raw){
       items,h[12],shortUrlDec(h[13]),h[11],h[14],h[15],h[16],h[17]];
   });
 }
+function sparseMapDecode(pair){
+  const [idxBytes,vals]=pair,map=new Map();
+  if(!vals.length)return map;
+  const deltas=leb128Decode(new Uint8Array(idxBytes),vals.length);
+  let acc=0;
+  for(let i=0;i<vals.length;i++){acc+=deltas[i];map.set(acc,vals[i]);}
+  return map;
+}
+function expandCompactIndexV3(raw,storeRowById,pricesMap){
+  const {ts,heads,counts}=raw;
+  const tok=(arr,idx)=>idx==null||idx<0?null:arr[idx];
+  const nShops=counts.length;
+  let total=0;for(let i=0;i<nShops;i++)total+=counts[i];
+  const namesD=zigzagLeb128Decode(new Uint8Array(raw.names),total);
+  const catsD=zigzagLeb128Decode(new Uint8Array(raw.cats),total);
+  const pids=leb128Decode(new Uint8Array(raw.pids),total);
+  const flags=new Uint8Array(raw.flags);
+  const listed=colDecode(raw.listed,total);
+  const dpctMap=sparseMapDecode(raw.dpct);
+  const dsavMap=sparseMapDecode(raw.dsav);
+  const vpctMap=sparseMapDecode(raw.vpct);
+  const [hIds,hFirst,hLast,hTotalMenu,hAddr,hUrlRem,hScId,hScPos,hHcId,hHcPos]=heads;
+  const out=new Array(nShops);
+  let off=0;
+  for(let sIdx=0;sIdx<nShops;sIdx++){
+    const sid=Number(hIds[sIdx]),st=storeRowById.get(sid);
+    const urlRem=hUrlRem[sIdx];
+    const orderUrl=Array.isArray(urlRem)?shortUrlDec(urlRem[0]):
+      URL_PREFIX+encodeURIComponent(urlRem===null?(st.name||""):urlRem)+"/"+uuidBase64Url(st.uuid);
+    const n=counts[sIdx],items=new Array(n);
+    let nm=0,ct=0;
+    for(let j=0;j<n;j++){
+      nm+=namesD[off];ct+=catsD[off];
+      const pid=pids[off],f=flags[off],pr=pricesMap.get(pid);
+      const dpRaw=dpctMap.get(off),dsRaw=dsavMap.get(off),vpRaw=vpctMap.get(off);
+      const vprice=(f&128)&&pr&&pr.effective_cents>0?Number(pr.effective_cents):null;
+      const vpct=vpRaw===undefined?0:(Array.isArray(vpRaw)?(numDec(vpRaw[0])||0):Number(vpRaw));
+      items[j]=[j,nm,ct,pid,f&15,dpRaw===undefined?0:(numDec(dpRaw)||0),
+        dsRaw===undefined?0:(numDec(dsRaw)||0),tok(ts,listed[off])||"",
+        (f>>4)&1,(f>>5)&1,(f>>6)&1,pr?.promotion||"",vprice,vpct];
+      off++;
+    }
+    out[sIdx]=[sid,st.name,st.city,st.locality,st.lat,st.lon,st.rating,st.review_count,
+      Number(st.active),tok(ts,hFirst[sIdx]),tok(ts,hLast[sIdx]),items,
+      hAddr[sIdx],orderUrl,hTotalMenu[sIdx],hScId[sIdx],hScPos[sIdx],hHcId[sIdx],hHcPos[sIdx]];
+  }
+  return out;
+}
 function distance(a,b,c,d){
   if(![a,b,c,d].every(Number.isFinite))return Infinity;
   const r=Math.PI/180,lat=(c-a)*r,lon=(d-b)*r;
@@ -100,26 +247,32 @@ async function load(){
     const db=await sqlite();
     const [index,dicts,priceRows,storeRows]=await Promise.all([
       db.query("SELECT payload FROM relational_frontend_index WHERE key='shops'"),
-      db.query("SELECT key,payload FROM dictionary WHERE key IN ('product_name','category','__crawl_batches','__batch_keys','__metadata')"),
+      db.query("SELECT key,payload FROM dictionary WHERE key IN ('__cjk','product_name','category','__crawl_batches','__batch_keys','__metadata')"),
       db.query("SELECT id,original_cents,effective_cents,quantity,promotion FROM relational_prices"),
-      db.query("SELECT id,uuid FROM relational_stores")
+      db.query("SELECT id,uuid,name,city,locality,lat,lon,rating,review_count,active FROM relational_stores")
     ]);
     if(index.length!==1||!dicts.length||!storeRows.length)throw Error("SQLite reference inventory is missing");
+    const rawD={};
+    for(const entry of dicts)rawD[entry.key]=unpack(entry.payload);
+    const cjkPair=rawD.__cjk||null;
     const d={};
-    for(const entry of dicts){
-      const raw=unpack(entry.payload);
-      d[entry.key]=(entry.key==="product_name"||entry.key==="category")?unpackStringDict(raw):raw;
+    for(const key of Object.keys(rawD)){
+      if(key==="__cjk")continue;
+      d[key]=(key==="product_name"||key==="category")?unpackStringDict(rawD[key],cjkPair):rawD[key];
     }
+    const storeRowById=new Map(storeRows.map(x=>[Number(x.id),x]));
+    const prices=new Map(priceRows.map(p=>[Number(p.id),p]));
     const rawIndex=unpack(index[0].payload);
-    const isCompactV2=Boolean(rawIndex&&!Array.isArray(rawIndex)&&rawIndex.v===2);
-    const shops=isCompactV2?expandCompactIndex(rawIndex):rawIndex;
+    const isV3=Boolean(rawIndex&&!Array.isArray(rawIndex)&&rawIndex.v===3);
+    const isCompactV2=Boolean(rawIndex&&!Array.isArray(rawIndex)&&(rawIndex.v===2||isV3));
+    const shops=isV3?expandCompactIndexV3(rawIndex,storeRowById,prices):
+      isCompactV2?expandCompactIndex(rawIndex):rawIndex;
     const compactMeta=isCompactV2?{ts:rawIndex.ts,ptype:rawIndex.ptype,ev:rawIndex.ev,
       pdir:rawIndex.pdir,avail:rawIndex.avail,npromo:rawIndex.npromo,
       clabel:rawIndex.clabel,rprices:rawIndex.rprices||[]}:null;
     const ids=new Map(storeRows.map(x=>[Number(x.id),uuid(x.uuid)]));
     const byId=new Map(shops.map(s=>[Number(s[0]),s]));
     const byUuid=new Map(shops.map(s=>[ids.get(Number(s[0])),s]));
-    const prices=new Map(priceRows.map(p=>[Number(p.id),p]));
     const batches=d.__crawl_batches||[];
     const times=batches.map(r=>String(r[1]||"")).filter(Boolean);
     if(!times.length)throw Error("No verified source batch times");
@@ -130,7 +283,8 @@ async function load(){
     const observations=d.__batch_keys||[];
     const meta=Object.fromEntries(d.__metadata||[]);
     // Read existing canonical product first_seen; do not modify the SQLite or its index.
-    const firstSeenContext={db,d,shops,ids,compactMeta,cache:new Map(),detailDictionaries:null};
+    const firstSeenContext={db,d,shops,ids,compactMeta,compactV3:isV3,cjkPair,
+      firstEqListed:Boolean(isV3&&rawIndex.first_eq_listed),cache:new Map(),detailDictionaries:null};
     const productFirstSeen=await readProductFirstSeen(firstSeenContext,cutoff);
     const count={products:0,current:0,ref:0,promos:0,newProducts:0,deals:0,stores:0,maxSavings:0};
     for(const s of shops){
@@ -160,7 +314,8 @@ async function load(){
       seven_day_history_incomplete:false,active_platform_promotions:count.promos
     };
     const next={db,d,shops,ids,byId,byUuid,prices,latest,baseline,cutoff,
-      observations,latestTime,meta:publicMeta,compactMeta,productFirstSeen,
+      observations,latestTime,meta:publicMeta,compactMeta,compactV3:isV3,cjkPair,
+      productFirstSeen,sharedDescsPromise:null,sharedDescs:null,uuidChunkCache:new Map(),
       chunkCache:new Map(),histChunkCache:new Map(),
       summary:{
         stores:shops.filter(s=>newStore(s,cutoff,latest)).length,
@@ -194,6 +349,48 @@ async function readProductFirstSeen(d,cutoff){
   const result=new Map();
   // Recent product dates are needed for both all-products and old-store searches.
   const oldShops=d.shops.filter(s=>s[8]&&s[11].some(p=>p[4]&1));
+  if(d.compactV3){
+    if(d.firstEqListed){
+      for(const s of oldShops){
+        for(const p of s[11]){
+          const date=observedTime(p[7]);
+          if(Number.isFinite(date)&&date>cutoff)result.set(p,date);
+        }
+      }
+      return result;
+    }
+    const byChunk=new Map();
+    for(const s of oldShops){
+      const id=Number(s[15]);
+      if(!id)throw Error("Missing product first_seen source");
+      if(!byChunk.has(id))byChunk.set(id,[]);
+      byChunk.get(id).push(s);
+    }
+    const ids=[...byChunk.keys()];
+    const firstExCol=2+V3_COL_NAMES.indexOf("first_ex");
+    const ts=d.compactMeta.ts;
+    for(let offset=0;offset<ids.length;offset+=8){
+      const batch=ids.slice(offset,offset+8);
+      const rows=await d.db.query("SELECT id,payload FROM shop_chunks WHERE id IN ("+batch.join(",")+")");
+      const chunks=new Map(rows.map(row=>[Number(row.id),unpackShopChunkV3(unpack(row.payload),d.cjkPair)]));
+      for(const id of batch){
+        const chunk=chunks.get(id);
+        if(!chunk)throw Error("Missing first_seen chunk "+id);
+        for(const s of byChunk.get(id)){
+          const record=chunk.recs[Number(s[16])];
+          if(!record)throw Error("Missing first_seen store "+s[0]);
+          const firstEx=colDecode(record[1][firstExCol],s[11].length);
+          for(let i=0;i<s[11].length;i++){
+            const ex=firstEx[i];
+            const date=ex===0?observedTime(s[11][i][7]):
+              (ex[0]==null||ex[0]<0?NaN:observedTime(ts[ex[0]]));
+            if(Number.isFinite(date)&&date>cutoff)result.set(s[11][i],date);
+          }
+        }
+      }
+    }
+    return result;
+  }
   if(d.compactMeta){
     const byChunk=new Map();
     for(const s of oldShops){
@@ -272,10 +469,32 @@ function productRow(row,cols,d){
 function queryStoreKey(sid){return /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(sid)
   ?"X'"+sid.replace(/-/g,"")+"'":"'"+sid.replace(/'/g,"''")+"'";}
 async function detailDictionaries(d){
-  if(!d.detailDictionaries)d.detailDictionaries=d.db.query("SELECT key,payload FROM dictionary WHERE key NOT IN ('product_name','category','__crawl_batches','__batch_keys','__metadata')")
+  if(!d.detailDictionaries)d.detailDictionaries=d.db.query("SELECT key,payload FROM dictionary WHERE key NOT IN ('__cjk','product_name','category','shared_descs','__crawl_batches','__batch_keys','__metadata')")
     .then(entries=>{for(const entry of entries)d.d[entry.key]=unpack(entry.payload);})
     .catch(e=>{d.detailDictionaries=null;throw e;});
   return d.detailDictionaries;
+}
+async function ensureSharedDescs(d){
+  if(d.sharedDescs)return d.sharedDescs;
+  if(!d.sharedDescsPromise){
+    d.sharedDescsPromise=d.db.query("SELECT payload FROM dictionary WHERE key='shared_descs'")
+      .then(rows=>{
+        d.sharedDescs=rows.length?unpackStringDict(unpack(rows[0].payload),d.cjkPair):[];
+        return d.sharedDescs;
+      })
+      .catch(e=>{d.sharedDescsPromise=null;throw e;});
+  }
+  return d.sharedDescsPromise;
+}
+async function ensureUuidChunks(d,chunkIds){
+  const needed=[...new Set(chunkIds.filter(id=>id>0&&!d.uuidChunkCache.has(id)))];
+  if(!needed.length)return;
+  const rows=await d.db.query("SELECT id,payload FROM uuid_chunks WHERE id IN ("+needed.join(",")+")");
+  for(const r of rows)d.uuidChunkCache.set(Number(r.id),unpackUuids122(unpack(r.payload)));
+}
+function resolveSharedUuid(d,idx){
+  const cid=Math.floor(idx/UUID_CHUNK_SIZE)+1;
+  return d.uuidChunkCache.get(cid)[idx%UUID_CHUNK_SIZE];
 }
 function unpackUuidList(pack,expectedLen){
   if(pack[0]===0){
@@ -377,12 +596,214 @@ function decodeCompactShop(d,s,record){
   }
   return {store,products,sid};
 }
+const V3_COL_NAMES=[
+  "local_map","desc_refs","price_ex","mq_p_ex","mq_eff_ex","eff_p",
+  "qty_ex","mq_qty_ex","ptype_ex","mq_ptype_ex","order_url","first_ex","listed_ex",
+  "last","mstreak","rprices","bflags","ev_status","ref_p","sd_ref",
+  "sd_pct_ex","sd_amt_ex","d_pct_ex","d_amt_ex","pdir","pchg_amt","pchg_pct",
+  "ar_ref","ar_pct","ar_amt","ar_cnt","vd_pct_ex",
+  "cw_disp","cw_npromo","cw_avail","cw_clabel","cw_puuid","cw_cuuid",
+  "sec_combos","cw_secs","cw_subsecs","cw_extra"
+];
+function popcountBytes(bytes){
+  let c=0;
+  for(let i=0;i<bytes.length;i++){let x=bytes[i];while(x){x&=x-1;c++;}}
+  return c;
+}
+function unpackShopChunkV3(rawChunk,cjkPair){
+  const [seqPack,repPack,descPack,recs]=rawChunk;
+  const seqUuids=unpackUuids122(seqPack);
+  const repUuids=unpackUuids122(repPack);
+  const chunkDescs=unpackStringDict(descPack,cjkPair);
+  const seqOffsets=new Array(recs.length);
+  let seqOff=0;
+  for(let i=0;i<recs.length;i++){
+    seqOffsets[i]=seqOff;
+    seqOff+=popcountBytes(new Uint8Array(recs[i][1][0]));
+  }
+  return {seqUuids,repUuids,chunkDescs,recs,seqOffsets};
+}
+function collectNeededUuidChunkIdsV3(chunk,pos){
+  const nRep=chunk.repUuids.length,needed=[];
+  const colsRaw=chunk.recs[pos][1];
+  const nonseqBytes=new Uint8Array(colsRaw[1]);
+  let i=0;
+  while(i<nonseqBytes.length){
+    let v=0,sh=0;
+    for(;;){const b=nonseqBytes[i++];v|=(b&0x7f)<<sh;if(!(b&0x80))break;sh+=7;}
+    if(v>=nRep)needed.push(Math.floor((v-nRep)/UUID_CHUNK_SIZE)+1);
+  }
+  const lmapCol=colsRaw[2];
+  if(lmapCol[0]===0){for(const v of lmapCol[1])if(v>=nRep)needed.push(Math.floor((v-nRep)/UUID_CHUNK_SIZE)+1);}
+  else if(lmapCol[0]===1&&lmapCol[1]>=nRep)needed.push(Math.floor((lmapCol[1]-nRep)/UUID_CHUNK_SIZE)+1);
+  else if(lmapCol[0]===2){let acc=0;for(const d of lmapCol[1]){acc+=d;if(acc>=nRep)needed.push(Math.floor((acc-nRep)/UUID_CHUNK_SIZE)+1);}}
+  else if(lmapCol[0]===6){if(lmapCol[1][0]>=nRep)needed.push(Math.floor((lmapCol[1][0]-nRep)/UUID_CHUNK_SIZE)+1);for(const v of lmapCol[1][2])if(v>=nRep)needed.push(Math.floor((v-nRep)/UUID_CHUNK_SIZE)+1);}
+  return needed;
+}
+function decodeCompactShopV3(d,s,chunk,pos){
+  const sid=d.ids.get(Number(s[0]));
+  if(!chunk){
+    return {sid,products:[],store:{store_uuid:sid,name:s[1],city:s[2],locality:s[3],
+      latitude:s[4],longitude:s[5],rating:s[6],review_count:s[7],address:s[12],
+      order_url:s[13],first_seen:s[9],last_seen:s[10],missing_streak:0,
+      is_open:s[8]?1:0,status:s[8]?"active":"inactive"}};
+  }
+  const [stMeta,colsRaw]=chunk.recs[pos];
+  const {ts,ptype,ev,pdir,avail,npromo,clabel}=d.compactMeta;
+  const tok=(arr,idx)=>idx==null||idx<0?null:arr[idx];
+  const store={store_uuid:sid,name:s[1],city:s[2],locality:s[3],latitude:s[4],
+    longitude:s[5],rating:s[6],review_count:s[7],address:s[12],order_url:s[13],
+    first_seen:tok(ts,stMeta[0]),last_seen:tok(ts,stMeta[1]),
+    is_open:stMeta[2],status:stMeta[3]?"active":"inactive",
+    missing_streak:stMeta[4]??0};
+  const n=s[11].length,nRep=chunk.repUuids.length;
+  const isSeq=new Uint8Array(colsRaw[0]);
+  const seqCnt=popcountBytes(isSeq),nonSeqCnt=n-seqCnt;
+  const nonSeqRefs=leb128Decode(new Uint8Array(colsRaw[1]),nonSeqCnt);
+  let seqCursor=chunk.seqOffsets[pos],nonSeqCursor=0;
+  const puuids=new Array(n);
+  for(let i=0;i<n;i++){
+    if((isSeq[i>>3]>>(i&7))&1)puuids[i]=chunk.seqUuids[seqCursor++];
+    else{
+      const r=nonSeqRefs[nonSeqCursor++];
+      puuids[i]=r<nRep?chunk.repUuids[r]:resolveSharedUuid(d,r-nRep);
+    }
+  }
+  const cols={};
+  let rawIdx=2;
+  for(const cname of V3_COL_NAMES){
+    if(cname==="sec_combos"){cols.sec_combos=colsRaw[rawIdx++];continue;}
+    if(cname==="local_map"){cols.local_map=colsRaw[rawIdx++];continue;}
+    cols[cname]=colDecode(colsRaw[rawIdx++],n);
+  }
+  let maxLocalIdx=-1;
+  for(let i=0;i<n;i++){
+    if(cols.cw_puuid[i]>=0)maxLocalIdx=Math.max(maxLocalIdx,cols.cw_puuid[i]);
+    if(cols.cw_cuuid[i]>=0)maxLocalIdx=Math.max(maxLocalIdx,cols.cw_cuuid[i]);
+    const sc=cols.sec_combos[cols.cw_secs[i]];
+    if(typeof sc==="number"&&sc>=0)maxLocalIdx=Math.max(maxLocalIdx,sc);
+    else if(Array.isArray(sc))for(const u of sc)maxLocalIdx=Math.max(maxLocalIdx,u);
+    const sub=cols.cw_subsecs[i];
+    if(Array.isArray(sub))for(const u of sub)maxLocalIdx=Math.max(maxLocalIdx,u);
+  }
+  const lmapCount=maxLocalIdx+1;
+  const lmapDecoded=lmapCount>0?colDecode(cols.local_map,lmapCount):[];
+  const localUuids=lmapDecoded.map(r=>r<nRep?chunk.repUuids[r]:resolveSharedUuid(d,r-nRep));
+  const sharedDescs=d.sharedDescs||[];
+  const products=new Array(n);
+  for(let i=0;i<n;i++){
+    const pIdxRow=s[11][i],bf=cols.bflags[i],pr=d.prices.get(Number(pIdxRow[3]));
+    const cw=cols.cw_extra[i]?JSON.parse(cols.cw_extra[i]):{};
+    const avFlag=(bf>>6)&3;
+    if(avFlag===1)cw.is_available=true;else if(avFlag===2)cw.is_available=false;else if(avFlag===3)cw.is_available=null;
+    const soFlag=(bf>>8)&3;
+    if(soFlag===1)cw.is_sold_out=true;else if(soFlag===2)cw.is_sold_out=false;else if(soFlag===3)cw.is_sold_out=null;
+    if(cols.cw_disp[i]!==-1)cw.display_original_price_cents=cols.cw_disp[i]===-2?null:decompactCents(cols.cw_disp[i][0]);
+    if(cols.cw_npromo[i]!==-1)cw.native_promo_type=cols.cw_npromo[i]===-2?null:npromo[cols.cw_npromo[i]];
+    if(cols.cw_avail[i]!==-1)cw.availability_state=cols.cw_avail[i]===-2?null:avail[cols.cw_avail[i]];
+    if(cols.cw_clabel[i]!==-1)cw.cart_promo_label=cols.cw_clabel[i]===-2?null:clabel[cols.cw_clabel[i]];
+    if(cols.cw_puuid[i]!==-1)cw.promotion_uuid=cols.cw_puuid[i]===-2?null:localUuids[cols.cw_puuid[i]];
+    if(cols.cw_cuuid[i]!==-1)cw.cart_campaign_uuid=cols.cw_cuuid[i]===-2?null:localUuids[cols.cw_cuuid[i]];
+    let secArr=undefined;
+    const secCombo=cols.sec_combos[cols.cw_secs[i]];
+    if(secCombo!==-1){
+      if(secCombo===-2){secArr=null;}
+      else if(typeof secCombo==="number"){secArr=[localUuids[secCombo]];}
+      else{secArr=secCombo.map(u=>localUuids[u]);}
+      cw.section_uuids=secArr;
+    }
+    if(cols.cw_subsecs[i]!==-1){
+      cw.subsection_uuids=cols.cw_subsecs[i]===-2?null:cols.cw_subsecs[i]===-3?(secArr?[...secArr]:[]):cols.cw_subsecs[i].map(u=>localUuids[u]);
+    }
+    const dr=cols.desc_refs[i];
+    const desc=dr===-1?null:dr===-2?"":dr>=0?sharedDescs[dr]:chunk.chunkDescs[-dr-3];
+    const pPrice=cols.price_ex[i]===0?Number(pr.original_cents)/100:decompactFloat(cols.price_ex[i][0]);
+    const mqPrice=cols.mq_p_ex[i]===0?pPrice:decompactFloat(cols.mq_p_ex[i][0]);
+    const hasVprice=pIdxRow[12]!==null;
+    const mqEff=cols.mq_eff_ex[i]===0?(hasVprice?Number(pr.effective_cents)/100:null):decompactFloat(cols.mq_eff_ex[i][0]);
+    const ep=cols.eff_p[i];
+    const pEff=ep===0?pPrice:ep===-1?null:ep===1?mqEff:decompactFloat(ep[0]);
+    const qty=cols.qty_ex[i]===0?Number(pr.quantity):cols.qty_ex[i][0];
+    const mqQty=cols.mq_qty_ex[i]===0?(hasVprice?Number(pr.quantity):null):cols.mq_qty_ex[i][0];
+    const ptypeStr=cols.ptype_ex[i]===0?pr.promotion:tok(ptype,cols.ptype_ex[i][0]);
+    const mqPtypeStr=cols.mq_ptype_ex[i]===0?ptypeStr:tok(ptype,cols.mq_ptype_ex[i][0]);
+    const rawUrl=cols.order_url[i];
+    const pUrl=rawUrl===null?store.order_url:Array.isArray(rawUrl)?null:shortUrlDec(rawUrl);
+    const firstSeen=cols.first_ex[i]===0?pIdxRow[7]:tok(ts,cols.first_ex[i][0]);
+    const listedAt=cols.listed_ex[i]===0?pIdxRow[7]:tok(ts,cols.listed_ex[i][0]);
+    const rpRaw=cols.rprices[i];
+    const rpricesStr=rpRaw===-1?null:rpRaw===1?"[]":rpRaw===0?`[${Number.isInteger(pPrice)?pPrice.toFixed(1):pPrice}]`:String(rpRaw);
+    const refP=cols.ref_p[i]===-99?pPrice:decompactFloat(cols.ref_p[i]);
+    const sdRef=cols.sd_ref[i]===-99?refP:cols.sd_ref[i]===-98?pPrice:decompactFloat(cols.sd_ref[i]);
+    const sdPct=cols.sd_pct_ex[i]===0?pIdxRow[5]:numDec(cols.sd_pct_ex[i][0]);
+    const sdAmt=cols.sd_amt_ex[i]===0?pIdxRow[6]:numDec(cols.sd_amt_ex[i][0]);
+    const dPct=cols.d_pct_ex[i]===0?sdPct:numDec(cols.d_pct_ex[i][0]);
+    const dAmt=cols.d_amt_ex[i]===0?sdAmt:numDec(cols.d_amt_ex[i][0]);
+    const evStr=tok(ev,cols.ev_status[i]);
+    let vdPct;
+    if(cols.vd_pct_ex[i]!==0){vdPct=numDec(cols.vd_pct_ex[i][0]);}
+    else if(evStr!=="VERIFIED_MENU"){vdPct=0;}
+    else if(cw.display_original_price_cents>0&&mqEff>0){const dc=cw.display_original_price_cents/100;vdPct=((dc-mqEff)*100)/dc;}
+    else if(pPrice>0&&pEff>0&&pEff<pPrice){vdPct=((pPrice-pEff)*100)/pPrice;}
+    else{vdPct=0;}
+
+    products[i]={
+      product_uuid:puuids[i],
+      product_name:pIdxRow[1]<0?null:d.d.product_name[pIdxRow[1]],
+      category:pIdxRow[2]<0?null:d.d.category[pIdxRow[2]],
+      description:desc,
+      price:pPrice,
+      quantity:qty,
+      promo_type:ptypeStr,
+      effective_price:pEff,
+      order_url:pUrl,
+      first_seen:firstSeen,
+      last_seen:tok(ts,cols.last[i]),
+      listing_started_at:listedAt,
+      status:(bf&1)?"active":"inactive",
+      missing_streak:cols.mstreak[i],
+      recent_prices:rpricesStr,
+      price_novel_vs_previous_3:(bf>>11)&1,
+      is_open:(bf>>1)&1,
+      delivery_available:(bf>>2)&1,
+      is_price_drop:(bf>>3)&1,
+      is_price_deal:(bf>>10)&1,
+      seven_day_is_price_deal:(bf>>4)&1,
+      archive_is_price_deal:(bf>>5)&1,
+      price_evidence_status:evStr,
+      reference_price:refP,
+      discount_amount:dAmt,
+      discount_pct:dPct,
+      price_direction:tok(pdir,cols.pdir[i]),
+      price_change_amount:numDec(cols.pchg_amt[i]),
+      price_change_percent:numDec(cols.pchg_pct[i]),
+      seven_day_reference_price:sdRef,
+      seven_day_discount_pct:sdPct,
+      seven_day_discount_amount:sdAmt,
+      archive_reference_price:numDec(cols.ar_ref[i]),
+      archive_discount_pct:numDec(cols.ar_pct[i]),
+      archive_discount_amount:numDec(cols.ar_amt[i]),
+      archive_evidence_count:cols.ar_cnt[i],
+      menu_quote_price:mqPrice,
+      menu_quote_effective_price:mqEff,
+      menu_quote_promo_type:mqPtypeStr,
+      menu_quote_quantity:mqQty,
+      verified_discount_pct:vdPct,
+      catalog_web:JSON.stringify(cw)
+    };
+  }
+  return {store,products,sid};
+}
 async function ensureShopChunks(d,chunkIds){
   const needed=[...new Set(chunkIds.filter(id=>id>0&&!d.chunkCache.has(id)))];
-  if(!needed.length)return;
-  const rows=await d.db.query("SELECT id,payload FROM shop_chunks WHERE id IN ("+needed.join(",")+")");
-  for(const r of rows)d.chunkCache.set(Number(r.id),unpack(r.payload));
-  while(d.chunkCache.size>24)d.chunkCache.delete(d.chunkCache.keys().next().value);
+  if(needed.length){
+    const rows=await d.db.query("SELECT id,payload FROM shop_chunks WHERE id IN ("+needed.join(",")+")");
+    for(const r of rows){
+      const raw=unpack(r.payload);
+      d.chunkCache.set(Number(r.id),d.compactV3?unpackShopChunkV3(raw,d.cjkPair):raw);
+    }
+    while(d.chunkCache.size>24)d.chunkCache.delete(d.chunkCache.keys().next().value);
+  }
 }
 // A result page may contain 50 shops. Fetch those immutable rows in one SQL
 // statement instead of serialising 50 separate cross-origin SQLite queries.
@@ -405,12 +826,32 @@ async function warmShops(d,pairs){
   const missing=[...unique.values()].filter(s=>!d.cache.has(Number(s[0])));
   if(!missing.length)return;
   if(d.compactMeta){
-    await ensureShopChunks(d,missing.map(s=>Number(s[15]||0)));
+    await Promise.all([
+      ensureShopChunks(d,missing.map(s=>Number(s[15]||0))),
+      d.compactV3?ensureSharedDescs(d):Promise.resolve()
+    ]);
+    if(d.compactV3){
+      const uuidCids=[];
+      for(const s of missing){
+        const cid=Number(s[15]||0),pos=Number(s[16]||0);
+        if(cid>0){
+          const chunk=d.chunkCache.get(cid);
+          if(!chunk||!chunk.recs[pos])throw Error("Missing compact store chunk "+s[0]);
+          uuidCids.push(...collectNeededUuidChunkIdsV3(chunk,pos));
+        }
+      }
+      await ensureUuidChunks(d,uuidCids);
+    }
     for(const s of missing){
       const id=Number(s[0]),cid=Number(s[15]||0),pos=Number(s[16]||0);
       const chunk=cid>0?d.chunkCache.get(cid):null;
-      if(cid>0&&(!chunk||!chunk[pos]))throw Error("Missing compact store chunk "+id);
-      d.cache.set(id,Promise.resolve(decodeCompactShop(d,s,cid>0?chunk[pos]:null)));
+      if(d.compactV3){
+        if(cid>0&&(!chunk||!chunk.recs[pos]))throw Error("Missing compact store chunk "+id);
+        d.cache.set(id,Promise.resolve(decodeCompactShopV3(d,s,chunk,pos)));
+      }else{
+        if(cid>0&&(!chunk||!chunk[pos]))throw Error("Missing compact store chunk "+id);
+        d.cache.set(id,Promise.resolve(decodeCompactShop(d,s,cid>0?chunk[pos]:null)));
+      }
     }
     while(d.cache.size>SHOP_CACHE_LIMIT)d.cache.delete(d.cache.keys().next().value);
     return;
@@ -433,9 +874,17 @@ async function readShop(s){
   const pending=(async()=>{
     if(d.compactMeta){
       const cid=Number(s[15]||0),pos=Number(s[16]||0);
-      if(cid<=0)return decodeCompactShop(d,s,null);
-      await ensureShopChunks(d,[cid]);
+      if(cid<=0)return d.compactV3?decodeCompactShopV3(d,s,null,0):decodeCompactShop(d,s,null);
+      await Promise.all([
+        ensureShopChunks(d,[cid]),
+        d.compactV3?ensureSharedDescs(d):Promise.resolve()
+      ]);
       const chunk=d.chunkCache.get(cid);
+      if(d.compactV3){
+        if(!chunk||!chunk.recs[pos])throw Error("Missing canonical store");
+        await ensureUuidChunks(d,collectNeededUuidChunkIdsV3(chunk,pos));
+        return decodeCompactShopV3(d,s,chunk,pos);
+      }
       if(!chunk||!chunk[pos])throw Error("Missing canonical store");
       return decodeCompactShop(d,s,chunk[pos]);
     }
@@ -486,7 +935,7 @@ function productCard(s,p,product,store,d,location){
     rating_value:store.rating,review_count:Number(store.review_count||0),
     locality:store.locality,street_address:store.address,city:store.city,
     latitude,longitude,
-    crawled_time:product.last_seen||d.latest,recent_prices:product.recent_prices,first_seen:product.first_seen,
+    crawled_time:product.last_seen||d.latest,first_seen:product.first_seen,
     listing_started_at:product.listing_started_at||product.first_seen,
     store_first_seen:store.first_seen||s[9],
     original_price:drop?reference:effective,
@@ -528,22 +977,13 @@ function matchProduct(d,s,p,opts){
       money(p[6])<money(opts.minSavings||0))return false;
   }else if(opts.kind==="newProducts"){
     if(!oldStoreNewProduct(s,p,d.cutoff,d.latestTime,d.productFirstSeen))return false;
-    const days=Math.min(7,Math.max(1,Number(opts.newDays)||7));
-    if(d.productFirstSeen.get(p)<=d.latestTime-days*86400000)return false;
-    if(opts.newPromo==='yes'&&!p[10])return false;
-    if(opts.newPromo==='no'&&p[10])return false;
   }else if(opts.kind==="promos"){
     if(!p[10])return false;
     if(opts.promoType==="平台優惠"&&!p[9])return false;
     if(opts.promoType==="買一送一"&&(!p[9]||!/^買[0-9]+送[0-9]+$/.test(String(p[11]||""))))return false;
     if(opts.promoType==="折"&&(!p[9]||p[11]!=="直接折價"))return false;
     if(["半價","加1元","多入"].includes(opts.promoType))return false;
-  }else if(opts.kind==="global"){
-    const days=Number(opts.newDays)||0;
-    if(days>0){const first=d.productFirstSeen.get(p);if(!Number.isFinite(first)||first<=d.latestTime-Math.min(7,days)*86400000||first>d.latestTime)return false;}
-    if((opts.sort==="promo_only"||opts.newPromo==="yes")&&!p[10])return false;
-    if(opts.newPromo==="no"&&p[10])return false;
-  }
+  }else if(opts.kind==="global"&&opts.sort==="promo_only"&&!p[10])return false;
   return true;
 }
 const nameCollator=new Intl.Collator("zh-TW-u-co-stroke",{numeric:true,sensitivity:"base"});
@@ -678,7 +1118,7 @@ export async function searchProductsPage(opts={}){
       const history=await pageHistoryGroups(d,pagePairs.map(([s])=>s));
       for(let i=0;i<rows.length;i++){
         const [s,p]=pagePairs[i],groups=history.get(Number(s[0]))||[];
-        const variants=historyVariants(d,groups,Number(p[0]));
+        const variants=historyVariants(d,groups,Number(p[0]),Math.round(Number(rows[i].price||0)*100));
         rows[i].discount_started_at=discountStartAt(historyEvents(d,variants),rows[i].current_price,rows[i].crawled_time);
       }
     }catch(error){
@@ -757,6 +1197,53 @@ function expandHistoryVariant(fEnc){
   if(fEnc[0]===1){const [,m,b,f]=fEnc;return [m,1,b,f,b+f,m*(b+f),m*b];}
   return fEnc.slice(1);
 }
+function decodeHistoryShopV3(rec,ordinal,curPriceCents){
+  const [masks,ordsCol,nvarsCol,midsCol,menusCol,exMCol,exPCol,exBuyCol,exFreeCol,exRaw]=rec;
+  const itemCount=ordsCol[0]===1?1:(ordsCol[0]===5?ordsCol[1].byteLength:ordsCol[1].length);
+  const ords=colDecode(ordsCol,itemCount);
+  const itemPos=ords.indexOf(ordinal);
+  if(itemPos<0)return [];
+  const nvars=colDecode(nvarsCol,itemCount);
+  let varOffset=0;
+  for(let i=0;i<itemPos;i++)varOffset+=nvars[i];
+  const totalVars=nvars.reduce((a,b)=>a+b,0);
+  const mids=colDecode(midsCol,totalVars);
+  const menus=colDecode(menusCol,totalVars);
+  let c1=0,c2=0;
+  for(let i=0;i<totalVars;i++){if(menus[i]===-1)c1++;else if(menus[i]===-2)c2++;}
+  const exM=colDecode(exMCol,c1+c2);
+  const exP=colDecode(exPCol,c2);
+  const exBuy=colDecode(exBuyCol,c1);
+  const exFree=colDecode(exFreeCol,c1);
+  let iM=0,iP=0,iBF=0,iRaw=0;
+  for(let i=0;i<varOffset;i++){
+    const m=menus[i];
+    if(m===-1){iM++;iBF++;}
+    else if(m===-2){iM++;iP++;}
+    else if(m===-3){iRaw++;}
+  }
+  const k=nvars[itemPos],out=new Array(k);
+  for(let j=0;j<k;j++){
+    const vi=varOffset+j,m=menus[vi],mask=masks[mids[vi]];
+    let fields;
+    if(m===-1){
+      const menu=exM[iM]===null?curPriceCents:decompactCents(exM[iM]);iM++;
+      const buy=exBuy[iBF],free=exFree[iBF];iBF++;
+      fields=[menu,1,buy,free,buy+free,menu*(buy+free),menu*buy];
+    }else if(m===-2){
+      const menu=exM[iM]===null?curPriceCents:decompactCents(exM[iM]);iM++;
+      const pay=decompactCents(exP[iP++]);
+      fields=[menu,2,1,0,1,menu,pay];
+    }else if(m===-3){
+      fields=exRaw[iRaw++];
+    }else{
+      const menu=m===null?curPriceCents:decompactCents(m);
+      fields=[menu,0,1,0,1,menu,menu];
+    }
+    out[j]=[fields,mask];
+  }
+  return out;
+}
 async function pageHistoryGroups(d,shops){
   const unique=[...new Map(shops.map(s=>[Number(s[0]),s])).values()];
   const result=new Map();
@@ -785,7 +1272,8 @@ async function pageHistoryGroups(d,shops){
   }
   return result;
 }
-function historyVariants(d,groups,ordinal){
+function historyVariants(d,groups,ordinal,curPriceCents){
+  if(d.compactV3)return groups?.length?decodeHistoryShopV3(groups,ordinal,curPriceCents):[];
   const variants=groups.find(g=>Number(g[0])===ordinal)?.[1]||[];
   return d.compactMeta?variants.map(([fEnc,mask])=>[expandHistoryVariant(fEnc),mask]):variants;
 }
@@ -796,7 +1284,8 @@ export async function packedHistory(storeUuid,productUuid){
   const ordinal=products.findIndex(p=>String(p.product_uuid)===String(productUuid));
   if(ordinal<0)return [];
   const history=await pageHistoryGroups(d,[s]);
-  return historyEvents(d,historyVariants(d,history.get(Number(s[0]))||[],ordinal));
+  const curPriceCents=Math.round(Number(products[ordinal].price||0)*100);
+  return historyEvents(d,historyVariants(d,history.get(Number(s[0]))||[],ordinal,curPriceCents));
 }
 export function discountStartAt(events,currentPrice,latestAt){
   const target=Number(currentPrice), latest=String(latestAt||"");

@@ -10,12 +10,14 @@ for all active searchable products.
 """
 from __future__ import annotations
 
+import base64
 from collections import Counter, defaultdict
 import contextlib
 from dataclasses import dataclass
 import json
 from pathlib import Path
 import sqlite3
+import urllib.parse
 
 import zstandard as zstd
 
@@ -25,41 +27,45 @@ from compact_web_v2_codecs import (
     URL_PREFIX,
     _pack,
     _unpack,
+    adaptive_cjk_build_table,
+    adaptive_cjk_decode,
+    adaptive_cjk_encode,
     col_decode,
     col_encode,
+    compact_num_dec,
+    compact_num_enc,
+    front_decode_bytes,
     front_decode_utf8,
+    front_encode_bytes,
     front_encode_utf8,
+    leb128_decode,
+    leb128_encode,
     num_dec,
     num_enc,
     opt_cw_enc,
+    pack_uuids_122,
     short_url_dec,
     short_url_enc,
+    unpack_uuids_122,
     uuid_bytes_or_str,
-    uuid_to_str,
+    zigzag_leb128_decode,
+    zigzag_leb128_encode,
 )
 
 INVENTORY_SOURCE = "compact-web-v2"
-SHOP_CHUNK_SIZE = 16
-HISTORY_CHUNK_SIZE = 64
+FIRST_SHOP_CHUNK_SIZE = 16
+SHOP_CHUNK_SIZE = 96
+UUID_CHUNK_SIZE = 2048
+HISTORY_CHUNK_SIZE = 256
 SERVING_PAGE_SIZE = 2048
+
+URL_SAFE_CHARS = "-._~!'()*"
 
 KNOWN_CW_KEYS = frozenset({
     "is_available", "is_sold_out", "display_original_price_cents",
     "native_promo_type", "availability_state", "cart_promo_label",
     "promotion_uuid", "cart_campaign_uuid", "section_uuids", "subsection_uuids",
 })
-
-DETAIL_COLUMNS = (
-    "desc", "price", "qty", "ptype", "eff_p", "order_url",
-    "first", "last", "listed", "mstreak", "rprices",
-    "bflags", "ev_status", "ref_p", "d_amt", "d_pct",
-    "pdir", "pchg_amt", "pchg_pct",
-    "sd_ref", "sd_pct", "sd_amt",
-    "ar_ref", "ar_pct", "ar_amt", "ar_cnt",
-    "mq_p", "mq_eff", "mq_ptype", "mq_qty", "vd_pct",
-    "cw_disp", "cw_npromo", "cw_avail", "cw_clabel",
-    "cw_puuid", "cw_cuuid", "cw_secs", "cw_subsecs", "cw_extra",
-)
 
 
 @dataclass
@@ -310,248 +316,605 @@ def _build_token_pools(src: _OverlaySource) -> _TokenPools:
     )
 
 
-def _encode_history_variants(variants: list) -> list:
-    out = []
-    for fields, mask in variants:
-        menu, kind, buy, free, received, original, payable = fields
-        m_trim = bytes(mask).rstrip(b"\x00")
-        if kind == 0 and buy == 1 and free == 0 and received == 1 and original == menu and payable == menu:
-            f_enc = menu
-        elif kind == 1 and received == buy + free and original == menu * received and payable == menu * buy:
-            f_enc = [1, menu, buy, free]
-        else:
-            f_enc = [2, menu, kind, buy, free, received, original, payable]
-        out.append([f_enc, m_trim])
-    return out
+def _encode_store_url(url, store_name: str | None, store_uuid: bytes):
+    if url and isinstance(url, str) and url.startswith(URL_PREFIX):
+        rest = url[len(URL_PREFIX):]
+        if "/" in rest:
+            slug, b64 = rest.rsplit("/", 1)
+            try:
+                pad = "=" * (-len(b64) % 4)
+                raw_b = base64.urlsafe_b64decode(b64 + pad)
+                if raw_b == store_uuid and base64.urlsafe_b64encode(raw_b).decode("ascii").rstrip("=") == b64:
+                    unq = urllib.parse.unquote(slug)
+                    if urllib.parse.quote(unq, safe=URL_SAFE_CHARS) == slug:
+                        return None if unq == (store_name or "") else unq
+            except Exception:
+                pass
+    return [short_url_enc(url)]
 
 
-def _pack_uuid_list(items: list) -> list:
-    if all(isinstance(u, bytes) and len(u) == 16 for u in items):
-        return [0, b"".join(items)]
-    return [1, items]
+def _predict_vd_pct(ev_str, disp_c, mq_eff_val, p_val, eff_val):
+    if ev_str != "VERIFIED_MENU":
+        return 0.0
+    if disp_c is not None and disp_c > 0 and mq_eff_val is not None and mq_eff_val > 0:
+        dc = disp_c / 100.0
+        return ((dc - mq_eff_val) * 100.0) / dc
+    if p_val is not None and p_val > 0 and eff_val is not None and eff_val > 0 and eff_val < p_val:
+        return ((p_val - eff_val) * 100.0) / p_val
+    return 0.0
 
 
-def _pack_shop_and_history_records(
-    src: _OverlaySource, pools: _TokenPools
-) -> tuple[list, list, dict[int, tuple[int, int]], dict[int, tuple[int, int]]]:
+def _pack_v3_records(src: _OverlaySource, pools: _TokenPools):
+    tok = pools.tok_or_neg1
     active_entries = []
     for shop_idx, s in enumerate(src.f_shops):
         sprods = [p for p in s[11] if s[8] and (int(p[4]) & 1)]
         if not sprods:
             continue
-        max_deal30 = max((float(p[5] or 0) for p in sprods if (int(p[4]) & 2) and float(p[5] or 0) >= 30), default=0.0)
-        has_promo_or_new = any(p[10] or p[8] for p in sprods)
+        store_id = int(s[0])
+        sid = src.store_rows[store_id]
+        _, prows = src.raw_stores[sid]
+        # Sort products within each shop by (category_token, name_token, original_index) for delta compression
+        ordered_sprods = sorted(
+            sprods,
+            key=lambda p: (
+                tok(src.get_p(prows[int(p[0])], "category"), pools.cat_map),
+                tok(src.get_p(prows[int(p[0])], "product_name"), pools.name_map),
+                int(p[0]),
+            ),
+        )
+        max_deal30 = max((float(p[5] or 0) for p in ordered_sprods if (int(p[4]) & 2) and float(p[5] or 0) >= 30), default=0.0)
+        has_promo_or_new = any(p[10] or p[8] for p in ordered_sprods)
         priority_tier = 0 if max_deal30 >= 30 else (1 if has_promo_or_new else 2)
-        active_entries.append((priority_tier, -max_deal30, shop_idx, s, sprods))
+        active_entries.append((priority_tier, -max_deal30, shop_idx, s, ordered_sprods))
 
     active_entries.sort(key=lambda x: (x[0], x[1], x[2]))
 
+    # Partition chunks: Chunk 1 = 16 stores for fast homepage, Chunks 2..N = 96 stores
+    chunk_groups = []
+    if active_entries:
+        chunk_groups.append(active_entries[:FIRST_SHOP_CHUNK_SIZE])
+        for i in range(FIRST_SHOP_CHUNK_SIZE, len(active_entries), SHOP_CHUNK_SIZE):
+            chunk_groups.append(active_entries[i:i + SHOP_CHUNK_SIZE])
+
+    uuid_chunk_sets: dict[bytes | str, set[int]] = defaultdict(set)
+    desc_chunk_sets: dict[str, set[int]] = defaultdict(set)
+    all_descs: set[str] = set()
+    shop_uuids_cache: dict[int, tuple[list, list]] = {}
+
+    for ch_idx, group in enumerate(chunk_groups):
+        for _, _, _, s, ordered_sprods in group:
+            store_id = int(s[0])
+            sid = src.store_rows[store_id]
+            _, prows = src.raw_stores[sid]
+            puuids = []
+            luuids = []
+            luuid_set = set()
+            for p in ordered_sprods:
+                r = prows[int(p[0])]
+                pu = uuid_bytes_or_str(src.get_p(r, "product_uuid"))
+                puuids.append(pu)
+                uuid_chunk_sets[pu].add(ch_idx)
+                dv = src.get_p(r, "description")
+                if dv:
+                    all_descs.add(dv)
+                    desc_chunk_sets[dv].add(ch_idx)
+                cw = src.get_p(r, "catalog_web") or {}
+                for k in ("promotion_uuid", "cart_campaign_uuid"):
+                    if cw.get(k):
+                        lu = uuid_bytes_or_str(cw[k])
+                        if lu not in luuid_set:
+                            luuid_set.add(lu)
+                            luuids.append(lu)
+                            uuid_chunk_sets[lu].add(ch_idx)
+                for k in ("section_uuids", "subsection_uuids"):
+                    arr = cw.get(k)
+                    if isinstance(arr, list):
+                        for raw_u in arr:
+                            lu = uuid_bytes_or_str(raw_u)
+                            if lu not in luuid_set:
+                                luuid_set.add(lu)
+                                luuids.append(lu)
+                                uuid_chunk_sets[lu].add(ch_idx)
+            shop_uuids_cache[store_id] = (puuids, luuids)
+
+    shared_uuid_list = [
+        u for u, chs in sorted(uuid_chunk_sets.items(), key=lambda kv: (min(kv[1]), str(kv[0])))
+        if len(chs) >= 2
+    ]
+    shared_uuid_map = {u: i for i, u in enumerate(shared_uuid_list)}
+    shared_desc_list = sorted(d for d, chs in desc_chunk_sets.items() if len(chs) >= 2)
+    shared_desc_map = {d: i for i, d in enumerate(shared_desc_list)}
+
+    c1_chars, c2_chars = adaptive_cjk_build_table(
+        pools.sorted_names + pools.sorted_cats + sorted(all_descs)
+    )
+
     shop_chunk_coords: dict[int, tuple[int, int]] = {}
     hist_chunk_coords: dict[int, tuple[int, int]] = {}
-    shop_records = []
+    shop_chunks_raw = []
     hist_records = []
-    tok = pools.tok_or_neg1
 
-    for _, _, _, s, sprods in active_entries:
-        store_id = int(s[0])
-        sid = src.store_rows[store_id]
-        header, prows = src.raw_stores[sid]
-        ph_map = src.raw_ph[sid]
-        store_order_url = src.get_s(header, "order_url")
+    for ch_idx, group in enumerate(chunk_groups, 1):
+        in_chunk_puuid_cnt: Counter = Counter()
+        chunk_rep_uuids = []
+        chunk_rep_map = {}
+        chunk_descs_set = set()
 
-        st_first = tok(src.get_s(header, "first_seen"), pools.ts_map)
-        st_last = tok(src.get_s(header, "last_seen"), pools.ts_map)
-        st_open = src.get_s(header, "is_open", 1)
-        st_status = 1 if src.get_s(header, "status") == "active" else 0
-        st_mstreak = int(src.get_s(header, "missing_streak", 0) or 0)
+        for _, _, _, s, ordered_sprods in group:
+            store_id = int(s[0])
+            sid = src.store_rows[store_id]
+            _, prows = src.raw_stores[sid]
+            puuids, luuids = shop_uuids_cache[store_id]
+            for u in puuids:
+                if u not in shared_uuid_map:
+                    in_chunk_puuid_cnt[u] += 1
+            for u in luuids:
+                if u not in shared_uuid_map and u not in chunk_rep_map:
+                    # Non-shared local UUIDs live in chunk_rep_uuids for clean sequential puuids
+                    chunk_rep_map[u] = len(chunk_rep_uuids)
+                    chunk_rep_uuids.append(u)
+            for p in ordered_sprods:
+                dv = src.get_p(prows[int(p[0])], "description")
+                if dv and dv not in shared_desc_map:
+                    chunk_descs_set.add(dv)
 
-        local_uuids = []
-        local_uuid_map = {}
+        for u, cnt in in_chunk_puuid_cnt.most_common():
+            if cnt >= 2 and u not in chunk_rep_map:
+                chunk_rep_map[u] = len(chunk_rep_uuids)
+                chunk_rep_uuids.append(u)
 
-        def intern_uuid(val):
-            u = uuid_bytes_or_str(val)
-            if u not in local_uuid_map:
-                local_uuid_map[u] = len(local_uuids)
-                local_uuids.append(u)
-            return local_uuid_map[u]
+        n_rep = len(chunk_rep_uuids)
+        chunk_seq_uuids = []
+        chunk_descs = sorted(chunk_descs_set)
+        chunk_desc_map = {d: i for i, d in enumerate(chunk_descs)}
+        chunk_recs = []
 
-        puuids = []
-        cols_data: dict[str, list] = defaultdict(list)
-        ph_items = []
+        for pos_in_chunk, (_, _, _, s, ordered_sprods) in enumerate(group):
+            store_id = int(s[0])
+            shop_chunk_coords[store_id] = (ch_idx, pos_in_chunk)
+            sid = src.store_rows[store_id]
+            header, prows = src.raw_stores[sid]
+            ph_map = src.raw_ph[sid]
+            store_order_url = src.get_s(header, "order_url")
 
-        for new_ord, p in enumerate(sprods):
-            old_ord = int(p[0])
-            r = prows[old_ord]
-            cw = src.get_p(r, "catalog_web") or {}
+            st_first = tok(src.get_s(header, "first_seen"), pools.ts_map)
+            st_last = tok(src.get_s(header, "last_seen"), pools.ts_map)
+            st_open = src.get_s(header, "is_open", 1)
+            st_status = 1 if src.get_s(header, "status") == "active" else 0
+            st_mstreak = int(src.get_s(header, "missing_streak", 0) or 0)
 
-            puuids.append(uuid_bytes_or_str(src.get_p(r, "product_uuid")))
-            cols_data["desc"].append(src.get_p(r, "description"))
-            p_price = src.get_p(r, "price")
-            p_eff = src.get_p(r, "effective_price")
-            cols_data["price"].append(num_enc(p_price))
-            # Encode effective_price as None when identical to price (most rows!)
-            if p_eff == p_price:
-                cols_data["eff_p"].append(None)
-            elif p_eff is None:
-                cols_data["eff_p"].append(-1)
-            else:
-                cols_data["eff_p"].append([num_enc(p_eff)])
+            puuids, luuids = shop_uuids_cache[store_id]
+            luuid_local_idx = {u: i for i, u in enumerate(luuids)}
+            local_map = [
+                (n_rep + shared_uuid_map[u]) if u in shared_uuid_map else chunk_rep_map[u]
+                for u in luuids
+            ]
 
-            cols_data["qty"].append(src.get_p(r, "quantity"))
-            cols_data["ptype"].append(tok(src.get_p(r, "promo_type"), pools.ptype_map))
+            def intern_lu(val):
+                return luuid_local_idx[uuid_bytes_or_str(val)]
 
-            p_url = src.get_p(r, "order_url")
-            if p_url == store_order_url:
-                cols_data["order_url"].append(None)
-            elif p_url is None:
-                cols_data["order_url"].append([0])
-            else:
-                cols_data["order_url"].append(short_url_enc(p_url))
+            n = len(ordered_sprods)
+            puuid_is_seq = bytearray((n + 7) // 8)
+            puuid_nonseq_refs = []
 
-            cols_data["first"].append(tok(src.get_p(r, "first_seen"), pools.ts_map))
-            cols_data["last"].append(tok(src.get_p(r, "last_seen"), pools.ts_map))
-            cols_data["listed"].append(tok(src.get_p(r, "listing_started_at"), pools.ts_map))
-            cols_data["mstreak"].append(int(src.get_p(r, "missing_streak", 0) or 0))
-            cols_data["rprices"].append(tok(src.get_p(r, "recent_prices"), pools.rprices_map))
+            cols_data: dict[str, list] = defaultdict(list)
+            sec_combos = []
+            sec_combo_map = {}
+            ph_items = []
 
-            cw_avail_flag = 0 if "is_available" not in cw else (1 if cw["is_available"] is True else (2 if cw["is_available"] is False else 3))
-            cw_sold_flag = 0 if "is_sold_out" not in cw else (1 if cw["is_sold_out"] is True else (2 if cw["is_sold_out"] is False else 3))
-            bflags = (
-                (1 if src.get_p(r, "status") == "active" else 0)
-                | ((1 if int(src.get_p(r, "is_open") or 0) == 1 else 0) << 1)
-                | ((1 if int(src.get_p(r, "delivery_available") or 0) == 1 else 0) << 2)
-                | ((1 if int(src.get_p(r, "is_price_drop") or 0) == 1 else 0) << 3)
-                | ((1 if int(src.get_p(r, "seven_day_is_price_deal") or 0) == 1 else 0) << 4)
-                | ((1 if int(src.get_p(r, "archive_is_price_deal") or 0) == 1 else 0) << 5)
-                | (cw_avail_flag << 6)
-                | (cw_sold_flag << 8)
-                | ((1 if int(src.get_p(r, "is_price_deal") or 0) == 1 else 0) << 10)
-                | ((1 if int(src.get_p(r, "price_novel_vs_previous_3") or 0) == 1 else 0) << 11)
-            )
-            cols_data["bflags"].append(bflags)
-            cols_data["ev_status"].append(tok(src.get_p(r, "price_evidence_status"), pools.ev_map))
-            cols_data["ref_p"].append(num_enc(src.get_p(r, "reference_price")))
-            cols_data["d_amt"].append(num_enc(src.get_p(r, "discount_amount", 0.0)))
-            cols_data["d_pct"].append(num_enc(src.get_p(r, "discount_pct", 0.0)))
-            cols_data["pdir"].append(tok(src.get_p(r, "price_direction"), pools.pdir_map))
-            cols_data["pchg_amt"].append(num_enc(src.get_p(r, "price_change_amount")))
-            cols_data["pchg_pct"].append(num_enc(src.get_p(r, "price_change_percent")))
-            cols_data["sd_ref"].append(num_enc(src.get_p(r, "seven_day_reference_price")))
-            cols_data["sd_pct"].append(num_enc(src.get_p(r, "seven_day_discount_pct")))
-            cols_data["sd_amt"].append(num_enc(src.get_p(r, "seven_day_discount_amount")))
-            cols_data["ar_ref"].append(num_enc(src.get_p(r, "archive_reference_price")))
-            cols_data["ar_pct"].append(num_enc(src.get_p(r, "archive_discount_pct")))
-            cols_data["ar_amt"].append(num_enc(src.get_p(r, "archive_discount_amount")))
-            cols_data["ar_cnt"].append(int(src.get_p(r, "archive_evidence_count") or 0))
-            cols_data["mq_p"].append(num_enc(src.get_p(r, "menu_quote_price")))
-            cols_data["mq_eff"].append(num_enc(src.get_p(r, "menu_quote_effective_price")))
-            cols_data["mq_ptype"].append(tok(src.get_p(r, "menu_quote_promo_type"), pools.ptype_map))
-            cols_data["mq_qty"].append(src.get_p(r, "menu_quote_quantity"))
-            cols_data["vd_pct"].append(num_enc(src.get_p(r, "verified_discount_pct")))
+            for new_ord, p in enumerate(ordered_sprods):
+                old_ord = int(p[0])
+                r = prows[old_ord]
+                cw = src.get_p(r, "catalog_web") or {}
+                new_pid = pools.pid_remap[int(p[3])]
+                rel_orig, rel_eff, rel_qty, rel_promo = src.price_rows[int(p[3])]
 
-            cols_data["cw_disp"].append(opt_cw_enc(cw, "display_original_price_cents", lambda v: [v]))
-            cols_data["cw_npromo"].append(opt_cw_enc(cw, "native_promo_type", lambda v: pools.npromo_map[str(v)]))
-            cols_data["cw_avail"].append(opt_cw_enc(cw, "availability_state", lambda v: pools.avail_map[str(v)]))
-            cols_data["cw_clabel"].append(opt_cw_enc(cw, "cart_promo_label", lambda v: pools.clabel_map[str(v)]))
-            cols_data["cw_puuid"].append(opt_cw_enc(cw, "promotion_uuid", intern_uuid))
-            cols_data["cw_cuuid"].append(opt_cw_enc(cw, "cart_campaign_uuid", intern_uuid))
-            cols_data["cw_secs"].append(opt_cw_enc(cw, "section_uuids", lambda arr: [intern_uuid(u) for u in arr]))
-            if "subsection_uuids" not in cw:
-                cols_data["cw_subsecs"].append(-1)
-            elif cw["subsection_uuids"] is None:
-                cols_data["cw_subsecs"].append(-2)
-            elif "section_uuids" in cw and cw["subsection_uuids"] == cw["section_uuids"]:
-                cols_data["cw_subsecs"].append(-3)
-            else:
-                cols_data["cw_subsecs"].append([intern_uuid(u) for u in cw["subsection_uuids"]])
+                u = puuids[new_ord]
+                if u not in shared_uuid_map and u not in chunk_rep_map:
+                    puuid_is_seq[new_ord >> 3] |= 1 << (new_ord & 7)
+                    chunk_seq_uuids.append(u)
+                elif u in shared_uuid_map:
+                    puuid_nonseq_refs.append(n_rep + shared_uuid_map[u])
+                else:
+                    puuid_nonseq_refs.append(chunk_rep_map[u])
 
-            extra_cw = {k: v for k, v in cw.items() if k not in KNOWN_CW_KEYS}
-            cols_data["cw_extra"].append(json.dumps(extra_cw, ensure_ascii=False, sort_keys=True) if extra_cw else None)
+                dv = src.get_p(r, "description")
+                if dv is None:
+                    cols_data["desc_refs"].append(-1)
+                elif dv == "":
+                    cols_data["desc_refs"].append(-2)
+                elif dv in shared_desc_map:
+                    cols_data["desc_refs"].append(shared_desc_map[dv])
+                else:
+                    cols_data["desc_refs"].append(-(chunk_desc_map[dv] + 3))
 
-            if old_ord in ph_map:
-                ph_items.append([new_ord, _encode_history_variants(ph_map[old_ord])])
+                raw_p = src.get_p(r, "price")
+                enc_p = num_enc(raw_p)
+                cols_data["price_ex"].append(0 if enc_p == rel_orig else [compact_num_enc(enc_p)])
 
-        encoded_cols = [_pack_uuid_list(puuids), _pack_uuid_list(local_uuids)] + [
-            col_encode(cols_data[k]) for k in DETAIL_COLUMNS
-        ]
-        s_idx_pos = len(shop_records)
-        shop_chunk_coords[store_id] = (s_idx_pos // SHOP_CHUNK_SIZE + 1, s_idx_pos % SHOP_CHUNK_SIZE)
-        shop_records.append([[st_first, st_last, st_open, st_status, st_mstreak], encoded_cols])
+                raw_mq_p = src.get_p(r, "menu_quote_price")
+                enc_mq_p = num_enc(raw_mq_p)
+                cols_data["mq_p_ex"].append(0 if enc_mq_p == enc_p else [compact_num_enc(enc_mq_p)])
 
-        if ph_items:
-            h_idx_pos = len(hist_records)
-            hist_chunk_coords[store_id] = (h_idx_pos // HISTORY_CHUNK_SIZE + 1, h_idx_pos % HISTORY_CHUNK_SIZE)
-            hist_records.append(ph_items)
+                ev_raw = src.get_p(r, "price_evidence_status")
+                raw_mq_eff = src.get_p(r, "menu_quote_effective_price")
+                enc_mq_eff = num_enc(raw_mq_eff)
+                has_vprice = (ev_raw == "VERIFIED_MENU" and raw_mq_eff is not None and float(raw_mq_eff) > 0)
+                default_mq_eff = rel_eff if has_vprice else None
+                cols_data["mq_eff_ex"].append(0 if enc_mq_eff == default_mq_eff else [compact_num_enc(enc_mq_eff)])
 
-    return shop_records, hist_records, shop_chunk_coords, hist_chunk_coords
+                raw_eff = src.get_p(r, "effective_price")
+                if raw_eff == raw_p:
+                    cols_data["eff_p"].append(0)
+                elif raw_eff is None:
+                    cols_data["eff_p"].append(-1)
+                elif raw_eff == raw_mq_eff:
+                    cols_data["eff_p"].append(1)
+                else:
+                    cols_data["eff_p"].append([compact_num_enc(num_enc(raw_eff))])
+
+                raw_qty = src.get_p(r, "quantity")
+                cols_data["qty_ex"].append(0 if raw_qty == rel_qty else [raw_qty])
+
+                raw_mq_qty = src.get_p(r, "menu_quote_quantity")
+                default_mq_qty = rel_qty if has_vprice else None
+                cols_data["mq_qty_ex"].append(0 if raw_mq_qty == default_mq_qty else [raw_mq_qty])
+
+                raw_ptype = src.get_p(r, "promo_type")
+                cols_data["ptype_ex"].append(0 if raw_ptype == rel_promo else [tok(raw_ptype, pools.ptype_map)])
+
+                raw_mq_ptype = src.get_p(r, "menu_quote_promo_type")
+                cols_data["mq_ptype_ex"].append(0 if raw_mq_ptype == raw_ptype else [tok(raw_mq_ptype, pools.ptype_map)])
+
+                p_url = src.get_p(r, "order_url")
+                if p_url == store_order_url:
+                    cols_data["order_url"].append(None)
+                elif p_url is None:
+                    cols_data["order_url"].append([0])
+                else:
+                    cols_data["order_url"].append(short_url_enc(p_url))
+
+                listed_tok = tok(p[7], pools.ts_map)
+                first_tok = tok(src.get_p(r, "first_seen"), pools.ts_map)
+                raw_listed_tok = tok(src.get_p(r, "listing_started_at"), pools.ts_map)
+                cols_data["first_ex"].append(0 if first_tok == listed_tok else [first_tok])
+                cols_data["listed_ex"].append(0 if raw_listed_tok == listed_tok else [raw_listed_tok])
+                cols_data["last"].append(tok(src.get_p(r, "last_seen"), pools.ts_map))
+                cols_data["mstreak"].append(int(src.get_p(r, "missing_streak", 0) or 0))
+
+                rp_raw = src.get_p(r, "recent_prices")
+                if rp_raw is None:
+                    cols_data["rprices"].append(-1)
+                else:
+                    rp_s = str(rp_raw)
+                    if rp_s == "[]":
+                        cols_data["rprices"].append(1)
+                    elif raw_p is not None and rp_s == f"[{float(raw_p)}]":
+                        cols_data["rprices"].append(0)
+                    else:
+                        cols_data["rprices"].append(rp_s)
+
+                cw_avail_flag = 0 if "is_available" not in cw else (1 if cw["is_available"] is True else (2 if cw["is_available"] is False else 3))
+                cw_sold_flag = 0 if "is_sold_out" not in cw else (1 if cw["is_sold_out"] is True else (2 if cw["is_sold_out"] is False else 3))
+                bflags = (
+                    (1 if src.get_p(r, "status") == "active" else 0)
+                    | ((1 if int(src.get_p(r, "is_open") or 0) == 1 else 0) << 1)
+                    | ((1 if int(src.get_p(r, "delivery_available") or 0) == 1 else 0) << 2)
+                    | ((1 if int(src.get_p(r, "is_price_drop") or 0) == 1 else 0) << 3)
+                    | ((1 if int(src.get_p(r, "seven_day_is_price_deal") or 0) == 1 else 0) << 4)
+                    | ((1 if int(src.get_p(r, "archive_is_price_deal") or 0) == 1 else 0) << 5)
+                    | (cw_avail_flag << 6)
+                    | (cw_sold_flag << 8)
+                    | ((1 if int(src.get_p(r, "is_price_deal") or 0) == 1 else 0) << 10)
+                    | ((1 if int(src.get_p(r, "price_novel_vs_previous_3") or 0) == 1 else 0) << 11)
+                )
+                cols_data["bflags"].append(bflags)
+                cols_data["ev_status"].append(tok(ev_raw, pools.ev_map))
+
+                enc_ref = num_enc(src.get_p(r, "reference_price"))
+                enc_sd_ref = num_enc(src.get_p(r, "seven_day_reference_price"))
+                cols_data["ref_p"].append(-99 if enc_ref == enc_p else compact_num_enc(enc_ref))
+                cols_data["sd_ref"].append(-99 if enc_sd_ref == enc_ref else (-98 if enc_sd_ref == enc_p else compact_num_enc(enc_sd_ref)))
+
+                dpct_v = num_enc(p[5])
+                dsav_v = num_enc(p[6])
+                enc_sd_pct = num_enc(src.get_p(r, "seven_day_discount_pct"))
+                enc_sd_amt = num_enc(src.get_p(r, "seven_day_discount_amount"))
+                enc_d_pct = num_enc(src.get_p(r, "discount_pct", 0.0))
+                enc_d_amt = num_enc(src.get_p(r, "discount_amount", 0.0))
+
+                cols_data["sd_pct_ex"].append(0 if enc_sd_pct == dpct_v else [enc_sd_pct])
+                cols_data["sd_amt_ex"].append(0 if enc_sd_amt == dsav_v else [enc_sd_amt])
+                cols_data["d_pct_ex"].append(0 if enc_d_pct == enc_sd_pct else [enc_d_pct])
+                cols_data["d_amt_ex"].append(0 if enc_d_amt == enc_sd_amt else [enc_d_amt])
+
+                cols_data["pdir"].append(tok(src.get_p(r, "price_direction"), pools.pdir_map))
+                cols_data["pchg_amt"].append(num_enc(src.get_p(r, "price_change_amount")))
+                cols_data["pchg_pct"].append(num_enc(src.get_p(r, "price_change_percent")))
+                cols_data["ar_ref"].append(num_enc(src.get_p(r, "archive_reference_price")))
+                cols_data["ar_pct"].append(num_enc(src.get_p(r, "archive_discount_pct")))
+                cols_data["ar_amt"].append(num_enc(src.get_p(r, "archive_discount_amount")))
+                cols_data["ar_cnt"].append(int(src.get_p(r, "archive_evidence_count") or 0))
+
+                disp_raw = cw.get("display_original_price_cents") if "display_original_price_cents" in cw else None
+                raw_vd = src.get_p(r, "verified_discount_pct")
+                pred_vd = _predict_vd_pct(
+                    ev_raw,
+                    disp_raw,
+                    float(raw_mq_eff) if raw_mq_eff is not None else None,
+                    float(raw_p) if raw_p is not None else None,
+                    float(raw_eff) if raw_eff is not None else None,
+                )
+                if raw_vd is not None and float(raw_vd) == pred_vd:
+                    cols_data["vd_pct_ex"].append(0)
+                else:
+                    cols_data["vd_pct_ex"].append([num_enc(raw_vd)])
+
+                cols_data["cw_disp"].append(
+                    opt_cw_enc(cw, "display_original_price_cents", lambda v: [compact_num_enc(v)])
+                )
+                cols_data["cw_npromo"].append(opt_cw_enc(cw, "native_promo_type", lambda v: pools.npromo_map[str(v)]))
+                cols_data["cw_avail"].append(opt_cw_enc(cw, "availability_state", lambda v: pools.avail_map[str(v)]))
+                cols_data["cw_clabel"].append(opt_cw_enc(cw, "cart_promo_label", lambda v: pools.clabel_map[str(v)]))
+                cols_data["cw_puuid"].append(opt_cw_enc(cw, "promotion_uuid", intern_lu))
+                cols_data["cw_cuuid"].append(opt_cw_enc(cw, "cart_campaign_uuid", intern_lu))
+
+                secs_enc = opt_cw_enc(cw, "section_uuids", lambda arr: [intern_lu(u) for u in arr])
+                if isinstance(secs_enc, list) and len(secs_enc) == 1:
+                    secs_enc = secs_enc[0]
+                sec_key = tuple(secs_enc) if isinstance(secs_enc, list) else secs_enc
+                if sec_key not in sec_combo_map:
+                    sec_combo_map[sec_key] = len(sec_combos)
+                    sec_combos.append(secs_enc)
+                cols_data["cw_secs"].append(sec_combo_map[sec_key])
+
+                if "subsection_uuids" not in cw:
+                    cols_data["cw_subsecs"].append(-1)
+                elif cw["subsection_uuids"] is None:
+                    cols_data["cw_subsecs"].append(-2)
+                elif "section_uuids" in cw and cw["subsection_uuids"] == cw["section_uuids"]:
+                    cols_data["cw_subsecs"].append(-3)
+                else:
+                    cols_data["cw_subsecs"].append([intern_lu(u) for u in cw["subsection_uuids"]])
+
+                extra_cw = {k: v for k, v in cw.items() if k not in KNOWN_CW_KEYS}
+                cols_data["cw_extra"].append(json.dumps(extra_cw, ensure_ascii=False, sort_keys=True) if extra_cw else None)
+
+                if old_ord in ph_map:
+                    ph_items.append((new_ord, ph_map[old_ord], enc_p))
+
+            cols_packed = [
+                bytes(puuid_is_seq),
+                leb128_encode(puuid_nonseq_refs),
+                col_encode(local_map, allow_split_ex=True),
+                col_encode(cols_data["desc_refs"], allow_split_ex=True),
+                col_encode(cols_data["price_ex"], allow_split_ex=True),
+                col_encode(cols_data["mq_p_ex"], allow_split_ex=True),
+                col_encode(cols_data["mq_eff_ex"], allow_split_ex=True),
+                col_encode(cols_data["eff_p"], allow_split_ex=True),
+                col_encode(cols_data["qty_ex"], allow_split_ex=True),
+                col_encode(cols_data["mq_qty_ex"], allow_split_ex=True),
+                col_encode(cols_data["ptype_ex"], allow_split_ex=True),
+                col_encode(cols_data["mq_ptype_ex"], allow_split_ex=True),
+                col_encode(cols_data["order_url"], allow_split_ex=True),
+                col_encode(cols_data["first_ex"], allow_split_ex=True),
+                col_encode(cols_data["listed_ex"], allow_split_ex=True),
+                col_encode(cols_data["last"], allow_split_ex=True),
+                col_encode(cols_data["mstreak"], allow_split_ex=True),
+                col_encode(cols_data["rprices"], allow_split_ex=True),
+                col_encode(cols_data["bflags"], allow_split_ex=True),
+                col_encode(cols_data["ev_status"], allow_split_ex=True),
+                col_encode(cols_data["ref_p"], allow_split_ex=True),
+                col_encode(cols_data["sd_ref"], allow_split_ex=True),
+                col_encode(cols_data["sd_pct_ex"], allow_split_ex=True),
+                col_encode(cols_data["sd_amt_ex"], allow_split_ex=True),
+                col_encode(cols_data["d_pct_ex"], allow_split_ex=True),
+                col_encode(cols_data["d_amt_ex"], allow_split_ex=True),
+                col_encode(cols_data["pdir"], allow_split_ex=True),
+                col_encode(cols_data["pchg_amt"], allow_split_ex=True),
+                col_encode(cols_data["pchg_pct"], allow_split_ex=True),
+                col_encode(cols_data["ar_ref"], allow_split_ex=True),
+                col_encode(cols_data["ar_pct"], allow_split_ex=True),
+                col_encode(cols_data["ar_amt"], allow_split_ex=True),
+                col_encode(cols_data["ar_cnt"], allow_split_ex=True),
+                col_encode(cols_data["vd_pct_ex"], allow_split_ex=True),
+                col_encode(cols_data["cw_disp"], allow_split_ex=True),
+                col_encode(cols_data["cw_npromo"], allow_split_ex=True),
+                col_encode(cols_data["cw_avail"], allow_split_ex=True),
+                col_encode(cols_data["cw_clabel"], allow_split_ex=True),
+                col_encode(cols_data["cw_puuid"], allow_split_ex=True),
+                col_encode(cols_data["cw_cuuid"], allow_split_ex=True),
+                sec_combos,
+                col_encode(cols_data["cw_secs"], allow_split_ex=True),
+                col_encode(cols_data["cw_subsecs"], allow_split_ex=True),
+                col_encode(cols_data["cw_extra"], allow_split_ex=True),
+            ]
+            chunk_recs.append([[st_first, st_last, st_open, st_status, st_mstreak], cols_packed])
+
+            if ph_items:
+                h_idx_pos = len(hist_records)
+                hist_chunk_coords[store_id] = (h_idx_pos // HISTORY_CHUNK_SIZE + 1, h_idx_pos % HISTORY_CHUNK_SIZE)
+                ph_items.sort(key=lambda item: item[0])
+                shop_masks = []
+                mask_map = {}
+                ords, nvars, mids, menus = [], [], [], []
+                ex_m, ex_p, ex_buy, ex_free, ex_raw = [], [], [], [], []
+                for new_ord, variants, cur_p in ph_items:
+                    ords.append(new_ord)
+                    nvars.append(len(variants))
+                    for fields, mask in variants:
+                        m_trim = bytes(mask).rstrip(b"\x00")
+                        if m_trim not in mask_map:
+                            mask_map[m_trim] = len(shop_masks)
+                            shop_masks.append(m_trim)
+                        mids.append(mask_map[m_trim])
+                        menu, kind, buy, free, received, original, payable = fields
+                        if kind == 0 and buy == 1 and free == 0 and received == 1 and original == menu and payable == menu:
+                            menus.append(None if menu == cur_p else compact_num_enc(menu))
+                        elif kind == 1 and received == buy + free and original == menu * received and payable == menu * buy:
+                            menus.append(-1)
+                            ex_m.append(None if menu == cur_p else compact_num_enc(menu))
+                            ex_buy.append(buy)
+                            ex_free.append(free)
+                        elif kind == 2 and buy == 1 and free == 0 and received == 1 and original == menu:
+                            menus.append(-2)
+                            ex_m.append(None if menu == cur_p else compact_num_enc(menu))
+                            ex_p.append(compact_num_enc(payable))
+                        else:
+                            menus.append(-3)
+                            ex_raw.append([menu, kind, buy, free, received, original, payable])
+                hist_records.append([
+                    shop_masks,
+                    col_encode(ords, allow_split_ex=True),
+                    col_encode(nvars, allow_split_ex=True),
+                    col_encode(mids, allow_split_ex=True),
+                    col_encode(menus, allow_split_ex=True),
+                    col_encode(ex_m, allow_split_ex=True),
+                    col_encode(ex_p, allow_split_ex=True),
+                    col_encode(ex_buy, allow_split_ex=True),
+                    col_encode(ex_free, allow_split_ex=True),
+                    ex_raw,
+                ])
+
+        shop_chunks_raw.append([
+            pack_uuids_122(chunk_seq_uuids),
+            pack_uuids_122(chunk_rep_uuids),
+            front_encode_bytes([adaptive_cjk_encode(d, c1_chars, c2_chars) for d in chunk_descs]),
+            chunk_recs,
+        ])
+
+    return (
+        shop_chunks_raw,
+        hist_records,
+        shop_chunk_coords,
+        hist_chunk_coords,
+        shared_uuid_list,
+        shared_desc_list,
+        c1_chars,
+        c2_chars,
+        active_entries,
+    )
 
 
-def _build_frontend_index_shops(
+def _build_frontend_index_v3(
     src: _OverlaySource,
     pools: _TokenPools,
     shop_chunk_coords: dict[int, tuple[int, int]],
     hist_chunk_coords: dict[int, tuple[int, int]],
-) -> tuple[list, int]:
-    index_shops = []
-    searchable_total = 0
+    active_entries: list,
+) -> tuple[dict, int]:
     tok = pools.tok_or_neg1
+    ordered_by_sid = {int(s[0]): sprods for _, _, _, s, sprods in active_entries}
+    searchable_total = 0
+
+    head_ids, head_first, head_last, head_total_menu = [], [], [], []
+    head_addr, head_url_rem = [], []
+    head_sc_id, head_sc_pos, head_hc_id, head_hc_pos = [], [], [], []
+
+    flat_counts = []
+    flat_names_d, flat_cats_d, flat_pids = [], [], []
+    flat_flags, flat_listed = bytearray(), bytearray()
+    dpct_ex_idx, dpct_ex_val = [], []
+    dsav_ex_idx, dsav_ex_val = [], []
+    vpct_ex_idx, vpct_ex_val = [], []
+    global_i = prev_dp = prev_ds = prev_vp = 0
+    first_eq_listed = True
 
     for s in src.f_shops:
         store_id = int(s[0])
-        sid = src.store_rows[store_id]
-        _, prows = src.raw_stores[sid]
-        total_menu = len(s[11])
-        sprods = [p for p in s[11] if s[8] and (int(p[4]) & 1)]
+        sid_bytes = src.store_rows[store_id]
+        _, prows = src.raw_stores[sid_bytes]
+        sprods = ordered_by_sid.get(store_id, [])
         searchable_total += len(sprods)
         sc_id, sc_pos = shop_chunk_coords.get(store_id, (0, 0))
         hc_id, hc_pos = hist_chunk_coords.get(store_id, (0, 0))
 
-        s_head = [
-            store_id, s[1], s[2], s[3], s[4], s[5], s[6], s[7], int(s[8]),
-            tok(s[9], pools.ts_map), tok(s[10], pools.ts_map),
-            total_menu, s[12], short_url_enc(s[13]),
-            sc_id, sc_pos, hc_id, hc_pos,
-        ]
-        if sprods:
-            names_col, cats_col, pids_col, flags_col = [], [], [], []
-            dpct_col, dsav_col, listed_col, ptype_col = [], [], [], []
-            vprice_col, vpct_col = [], []
-            for p in sprods:
-                old_ord = int(p[0])
-                r = prows[old_ord]
-                names_col.append(tok(src.get_p(r, "product_name"), pools.name_map))
-                cats_col.append(tok(src.get_p(r, "category"), pools.cat_map))
-                pids_col.append(pools.pid_remap[int(p[3])])
-                flags_col.append(
-                    (int(p[4]) & 15)
-                    | ((1 if p[8] else 0) << 4)
-                    | ((1 if p[9] else 0) << 5)
-                    | ((1 if p[10] else 0) << 6)
-                )
-                dpct_col.append(num_enc(p[5]))
-                dsav_col.append(num_enc(p[6]))
-                listed_col.append(tok(p[7], pools.ts_map))
-                ptype_col.append(tok(p[11], pools.ptype_map))
+        head_ids.append(store_id)
+        head_first.append(tok(s[9], pools.ts_map))
+        head_last.append(tok(s[10], pools.ts_map))
+        head_total_menu.append(len(s[11]))
+        head_addr.append(s[12])
+        head_url_rem.append(_encode_store_url(s[13], s[1], sid_bytes))
+        head_sc_id.append(sc_id)
+        head_sc_pos.append(sc_pos)
+        head_hc_id.append(hc_id)
+        head_hc_pos.append(hc_pos)
 
-                ev = src.get_p(r, "price_evidence_status")
-                mq_eff = src.get_p(r, "menu_quote_effective_price")
-                vd_pct = src.get_p(r, "verified_discount_pct")
-                is_vmenu = (ev == "VERIFIED_MENU")
-                vprice_col.append(num_enc(mq_eff) if (is_vmenu and mq_eff is not None and float(mq_eff) > 0) else None)
-                vpct_col.append(num_enc(vd_pct) if (p[9] and is_vmenu and vd_pct is not None and float(vd_pct) > 0) else 0)
+        flat_counts.append(len(sprods))
+        prev_name = 0
+        prev_cat = 0
+        for p in sprods:
+            r = prows[int(p[0])]
+            nm = tok(src.get_p(r, "product_name"), pools.name_map)
+            ct = tok(src.get_p(r, "category"), pools.cat_map)
+            flat_names_d.append(nm - prev_name)
+            flat_cats_d.append(ct - prev_cat)
+            prev_name, prev_cat = nm, ct
+            flat_pids.append(pools.pid_remap[int(p[3])])
 
-            p_pack = [
-                len(sprods),
-                col_encode(names_col), col_encode(cats_col), col_encode(pids_col),
-                col_encode(flags_col), col_encode(dpct_col), col_encode(dsav_col),
-                col_encode(listed_col), col_encode(ptype_col),
-                col_encode(vprice_col), col_encode(vpct_col),
-            ]
-        else:
-            p_pack = [0]
-        index_shops.append([s_head, p_pack])
+            ev = src.get_p(r, "price_evidence_status")
+            mq_eff = src.get_p(r, "menu_quote_effective_price")
+            vd_pct = src.get_p(r, "verified_discount_pct")
+            is_vmenu = (ev == "VERIFIED_MENU")
+            has_vprice = bool(is_vmenu and mq_eff is not None and float(mq_eff) > 0)
 
-    return index_shops, searchable_total
+            flag_byte = (
+                (int(p[4]) & 15)
+                | ((1 if p[8] else 0) << 4)
+                | ((1 if p[9] else 0) << 5)
+                | ((1 if p[10] else 0) << 6)
+                | ((1 if has_vprice else 0) << 7)
+            )
+            flat_flags.append(flag_byte)
+            listed_t = tok(p[7], pools.ts_map)
+            flat_listed.append(listed_t)
+            if first_eq_listed and tok(src.get_p(r, "first_seen"), pools.ts_map) != listed_t:
+                first_eq_listed = False
+
+            dpct_v = num_enc(p[5])
+            if dpct_v != 0:
+                dpct_ex_idx.append(global_i - prev_dp)
+                prev_dp = global_i
+                dpct_ex_val.append(dpct_v)
+            dsav_v = num_enc(p[6])
+            if dsav_v != 0:
+                dsav_ex_idx.append(global_i - prev_ds)
+                prev_ds = global_i
+                dsav_ex_val.append(dsav_v)
+            vpct_v = num_enc(vd_pct) if (p[9] and is_vmenu and vd_pct is not None and float(vd_pct) > 0) else 0
+            if vpct_v != 0:
+                vpct_ex_idx.append(global_i - prev_vp)
+                prev_vp = global_i
+                vpct_ex_val.append(vpct_v // 100 if (type(vpct_v) is int and vpct_v % 100 == 0) else [vpct_v])
+
+            global_i += 1
+
+    index_obj = {
+        "v": 3,
+        "first_eq_listed": first_eq_listed,
+        "ts": pools.sorted_ts,
+        "ptype": pools.sorted_ptype,
+        "ev": pools.sorted_ev,
+        "pdir": pools.sorted_pdir,
+        "avail": pools.sorted_avail,
+        "npromo": pools.sorted_npromo,
+        "clabel": pools.sorted_clabel,
+        "heads": [
+            head_ids, head_first, head_last, head_total_menu, head_addr,
+            head_url_rem, head_sc_id, head_sc_pos, head_hc_id, head_hc_pos,
+        ],
+        "counts": flat_counts,
+        "names": zigzag_leb128_encode(flat_names_d),
+        "cats": zigzag_leb128_encode(flat_cats_d),
+        "pids": leb128_encode(flat_pids),
+        "flags": bytes(flat_flags),
+        "listed": col_encode(list(flat_listed), allow_split_ex=True),
+        "dpct": [leb128_encode(dpct_ex_idx), dpct_ex_val],
+        "dsav": [leb128_encode(dsav_ex_idx), dsav_ex_val],
+        "vpct": [leb128_encode(vpct_ex_idx), vpct_ex_val],
+    }
+    return index_obj, searchable_total
 
 
 def _write_compacted_sqlite(
@@ -560,6 +923,7 @@ def _write_compacted_sqlite(
     pid_remap: dict[int, int],
     index_payload: bytes,
     dict_entries: dict[str, bytes],
+    uuid_chunk_blobs: list[bytes],
     shop_chunk_blobs: list[bytes],
     hist_chunk_blobs: list[bytes],
     meta_rows: dict,
@@ -579,7 +943,7 @@ def _write_compacted_sqlite(
                 CREATE TABLE relational_meta(key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;
                 CREATE TABLE relational_stores(
                   id INTEGER PRIMARY KEY,
-                  uuid BLOB NOT NULL UNIQUE,
+                  uuid BLOB NOT NULL,
                   name TEXT,
                   city TEXT,
                   locality TEXT,
@@ -594,11 +958,11 @@ def _write_compacted_sqlite(
                   original_cents INTEGER NOT NULL,
                   effective_cents INTEGER NOT NULL,
                   quantity INTEGER NOT NULL,
-                  promotion TEXT NOT NULL,
-                  UNIQUE(original_cents, effective_cents, quantity, promotion)
+                  promotion TEXT NOT NULL
                 );
                 CREATE TABLE relational_frontend_index(key TEXT PRIMARY KEY, payload BLOB NOT NULL) WITHOUT ROWID;
                 CREATE TABLE dictionary(key TEXT PRIMARY KEY, payload BLOB NOT NULL) WITHOUT ROWID;
+                CREATE TABLE uuid_chunks(id INTEGER PRIMARY KEY, payload BLOB NOT NULL);
                 CREATE TABLE shop_chunks(id INTEGER PRIMARY KEY, payload BLOB NOT NULL);
                 CREATE TABLE history_chunks(id INTEGER PRIMARY KEY, payload BLOB NOT NULL);
             """)
@@ -620,6 +984,8 @@ def _write_compacted_sqlite(
             out.execute("INSERT INTO relational_frontend_index VALUES('shops', ?)", (index_payload,))
             for k, blob in sorted(dict_entries.items()):
                 out.execute("INSERT INTO dictionary VALUES(?, ?)", (k, blob))
+            for idx, blob in enumerate(uuid_chunk_blobs, 1):
+                out.execute("INSERT INTO uuid_chunks VALUES(?, ?)", (idx, blob))
             for idx, blob in enumerate(shop_chunk_blobs, 1):
                 out.execute("INSERT INTO shop_chunks VALUES(?, ?)", (idx, blob))
             for idx, blob in enumerate(hist_chunk_blobs, 1):
@@ -629,7 +995,6 @@ def _write_compacted_sqlite(
                     "INSERT INTO relational_meta VALUES(?, ?)",
                     (k, json.dumps(v, ensure_ascii=False, sort_keys=True)),
                 )
-            out.execute("ANALYZE")
             out.commit()
             out.execute("VACUUM")
         finally:
@@ -648,33 +1013,42 @@ def _compact_from_source(
     store_full_rows: list[tuple] | None = None,
 ) -> dict:
     pools = _build_token_pools(loaded)
-    shop_records, hist_records, shop_chunk_coords, hist_chunk_coords = _pack_shop_and_history_records(loaded, pools)
-    index_shops, searchable_total = _build_frontend_index_shops(loaded, pools, shop_chunk_coords, hist_chunk_coords)
-
-    index_payload = enc.compress(_pack({
-        "v": 2,
-        "ts": pools.sorted_ts,
-        "ptype": pools.sorted_ptype,
-        "ev": pools.sorted_ev,
-        "pdir": pools.sorted_pdir,
-        "avail": pools.sorted_avail,
-        "npromo": pools.sorted_npromo,
-        "clabel": pools.sorted_clabel,
-        "rprices": pools.sorted_rprices,
-        "shops": index_shops,
-    }))
+    (
+        shop_chunks_raw,
+        hist_records,
+        shop_chunk_coords,
+        hist_chunk_coords,
+        shared_uuid_list,
+        shared_desc_list,
+        c1_chars,
+        c2_chars,
+        active_entries,
+    ) = _pack_v3_records(loaded, pools)
+    index_obj, searchable_total = _build_frontend_index_v3(
+        loaded, pools, shop_chunk_coords, hist_chunk_coords, active_entries
+    )
+    index_payload = enc.compress(_pack(index_obj))
 
     dict_entries = {
-        "product_name": enc.compress(_pack([1, front_encode_utf8(pools.sorted_names)])),
-        "category": enc.compress(_pack([1, front_encode_utf8(pools.sorted_cats)])),
+        "__cjk": enc.compress(_pack([c1_chars, c2_chars])),
+        "product_name": enc.compress(_pack(
+            front_encode_bytes([adaptive_cjk_encode(s, c1_chars, c2_chars) for s in pools.sorted_names])
+        )),
+        "category": enc.compress(_pack(
+            front_encode_bytes([adaptive_cjk_encode(s, c1_chars, c2_chars) for s in pools.sorted_cats])
+        )),
+        "shared_descs": enc.compress(_pack(
+            front_encode_bytes([adaptive_cjk_encode(s, c1_chars, c2_chars) for s in shared_desc_list])
+        )),
         "__crawl_batches": enc.compress(_pack(loaded.dicts["__crawl_batches"])),
         "__batch_keys": enc.compress(_pack(loaded.dicts["__batch_keys"])),
         "__metadata": enc.compress(_pack(loaded.dicts["__metadata"])),
     }
-    shop_chunk_blobs = [
-        enc.compress(_pack(shop_records[i:i + SHOP_CHUNK_SIZE]))
-        for i in range(0, len(shop_records), SHOP_CHUNK_SIZE)
+    uuid_chunk_blobs = [
+        enc.compress(_pack(pack_uuids_122(shared_uuid_list[i:i + UUID_CHUNK_SIZE])))
+        for i in range(0, len(shared_uuid_list), UUID_CHUNK_SIZE)
     ]
+    shop_chunk_blobs = [enc.compress(_pack(chunk)) for chunk in shop_chunks_raw]
     hist_chunk_blobs = [
         enc.compress(_pack(hist_records[i:i + HISTORY_CHUNK_SIZE]))
         for i in range(0, len(hist_records), HISTORY_CHUNK_SIZE)
@@ -685,6 +1059,7 @@ def _compact_from_source(
     counts["prices"] = len(pools.pid_remap)
     counts["searchable_links"] = searchable_total
     counts["frontend_index_bytes"] = len(index_payload)
+    counts["uuid_chunks"] = len(uuid_chunk_blobs)
     counts["shop_chunks"] = len(shop_chunk_blobs)
     counts["history_chunks"] = len(hist_chunk_blobs)
     meta_rows["counts"] = counts
@@ -697,6 +1072,7 @@ def _compact_from_source(
         pools.pid_remap,
         index_payload,
         dict_entries,
+        uuid_chunk_blobs,
         shop_chunk_blobs,
         hist_chunk_blobs,
         meta_rows,
@@ -714,6 +1090,7 @@ def _compact_from_source(
         "definitions": counts.get("definitions"),
         "observations": counts.get("observations"),
         "frontend_index_bytes": len(index_payload),
+        "uuid_chunks": len(uuid_chunk_blobs),
         "shop_chunks": len(shop_chunk_blobs),
         "history_chunks": len(hist_chunk_blobs),
     }
@@ -744,6 +1121,25 @@ def build_direct_compact_web_v2(
     return _compact_from_source(file, loaded, enc, store_full_rows=store_full_rows)
 
 
+def _decode_dict_strings(dict_rows: dict[str, bytes], dec: zstd.ZstdDecompressor):
+    if "__cjk" in dict_rows:
+        c1_chars, c2_chars = _unpack(dec.decompress(dict_rows["__cjk"]))
+        names = [
+            adaptive_cjk_decode(b, c1_chars, c2_chars)
+            for b in front_decode_bytes(_unpack(dec.decompress(dict_rows["product_name"])))
+        ]
+        cats = [
+            adaptive_cjk_decode(b, c1_chars, c2_chars)
+            for b in front_decode_bytes(_unpack(dec.decompress(dict_rows["category"])))
+        ]
+        return names, cats
+    names_obj = _unpack(dec.decompress(dict_rows["product_name"]))
+    cats_obj = _unpack(dec.decompress(dict_rows["category"]))
+    names = front_decode_utf8(names_obj[1]) if isinstance(names_obj, list) and len(names_obj) == 2 and names_obj[0] == 1 else names_obj
+    cats = front_decode_utf8(cats_obj[1]) if isinstance(cats_obj, list) and len(cats_obj) == 2 and cats_obj[0] == 1 else cats_obj
+    return names, cats
+
+
 def validate_compact_web_v2(db: sqlite3.Connection, meta_data: dict) -> None:
     """Validate referential and structural integrity of a compact-web-v2 SQLite DB."""
     dec = zstd.ZstdDecompressor()
@@ -757,57 +1153,102 @@ def validate_compact_web_v2(db: sqlite3.Connection, meta_data: dict) -> None:
     if not required_dicts.issubset(dict_rows):
         raise ValueError("Missing required dictionary entries in compact-web-v2")
 
-    names_obj = _unpack(dec.decompress(dict_rows["product_name"]))
-    cats_obj = _unpack(dec.decompress(dict_rows["category"]))
-    names = front_decode_utf8(names_obj[1]) if isinstance(names_obj, list) and len(names_obj) == 2 and names_obj[0] == 1 else names_obj
-    cats = front_decode_utf8(cats_obj[1]) if isinstance(cats_obj, list) and len(cats_obj) == 2 and cats_obj[0] == 1 else cats_obj
+    names, cats = _decode_dict_strings(dict_rows, dec)
 
     rows = db.execute("SELECT payload FROM relational_frontend_index WHERE key='shops'").fetchall()
     if len(rows) != 1:
         raise ValueError("No canonical compressed product inventory")
     idx = _unpack(dec.decompress(rows[0][0]))
-    if not isinstance(idx, dict) or idx.get("v") != 2:
+    if not isinstance(idx, dict) or idx.get("v") not in (2, 3):
         raise ValueError("Invalid compact-web-v2 frontend index envelope")
-
-    shops = idx.get("shops", [])
-    if len(shops) != counts.get("stores"):
-        raise ValueError("Compressed store count mismatch")
-    total_links = sum(int(s[0][11]) for s in shops)
-    searchable_links = sum(int(s[1][0]) for s in shops)
-    if total_links != counts.get("links") or searchable_links != counts.get("searchable_links"):
-        raise ValueError("Compressed product inventory count mismatch")
 
     prices = {row[0] for row in db.execute("SELECT id FROM relational_prices")}
     store_ids = {row[0] for row in db.execute("SELECT id FROM relational_stores")}
-    if {int(s[0][0]) for s in shops} != store_ids:
-        raise ValueError("Compressed product store IDs differ from SQL stores")
-
-    shop_chunk_counts = {
-        int(cid): len(_unpack(dec.decompress(blob)))
-        for cid, blob in db.execute("SELECT id, payload FROM shop_chunks")
-    }
     hist_chunk_counts = {
         int(cid): len(_unpack(dec.decompress(blob)))
         for cid, blob in db.execute("SELECT id, payload FROM history_chunks")
     }
 
-    if len(shop_chunk_counts) != counts.get("shop_chunks") or len(hist_chunk_counts) != counts.get("history_chunks"):
+    if idx.get("v") == 2:
+        shops = idx.get("shops", [])
+        if len(shops) != counts.get("stores"):
+            raise ValueError("Compressed store count mismatch")
+        total_links = sum(int(s[0][11]) for s in shops)
+        searchable_links = sum(int(s[1][0]) for s in shops)
+        if total_links != counts.get("links") or searchable_links != counts.get("searchable_links"):
+            raise ValueError("Compressed product inventory count mismatch")
+        if {int(s[0][0]) for s in shops} != store_ids:
+            raise ValueError("Compressed product store IDs differ from SQL stores")
+        shop_chunk_counts = {
+            int(cid): len(_unpack(dec.decompress(blob)))
+            for cid, blob in db.execute("SELECT id, payload FROM shop_chunks")
+        }
+        if len(shop_chunk_counts) != counts.get("shop_chunks") or len(hist_chunk_counts) != counts.get("history_chunks"):
+            raise ValueError("Chunk table count mismatch")
+        for s_head, p_pack in shops:
+            n = int(p_pack[0])
+            sc_id, sc_pos, hc_id, hc_pos = int(s_head[14]), int(s_head[15]), int(s_head[16]), int(s_head[17])
+            if n > 0:
+                if sc_id not in shop_chunk_counts or not (0 <= sc_pos < shop_chunk_counts[sc_id]):
+                    raise ValueError("Invalid shop_chunks pointer")
+                if hc_id != 0 and (hc_id not in hist_chunk_counts or not (0 <= hc_pos < hist_chunk_counts[hc_id])):
+                    raise ValueError("Invalid history_chunks pointer")
+                pids = col_decode(p_pack[3], n)
+                if any(int(pid) not in prices for pid in pids):
+                    raise ValueError("Missing SQL price referenced by product")
+                name_toks = col_decode(p_pack[1], n)
+                if any(t >= len(names) or t < -1 for t in name_toks):
+                    raise ValueError("Out-of-bounds product_name token")
+                cat_toks = col_decode(p_pack[2], n)
+                if any(t >= len(cats) or t < -1 for t in cat_toks):
+                    raise ValueError("Out-of-bounds category token")
+        return
+
+    # v3 validation
+    heads = idx["heads"]
+    sids = heads[0]
+    if len(sids) != counts.get("stores"):
+        raise ValueError("Compressed store count mismatch")
+    if {int(sid) for sid in sids} != store_ids:
+        raise ValueError("Compressed product store IDs differ from SQL stores")
+    item_counts = idx["counts"]
+    total_links = sum(int(x) for x in heads[3])
+    searchable_links = sum(int(x) for x in item_counts)
+    if total_links != counts.get("links") or searchable_links != counts.get("searchable_links"):
+        raise ValueError("Compressed product inventory count mismatch")
+
+    shop_chunk_counts = {
+        int(cid): len(_unpack(dec.decompress(blob))[3])
+        for cid, blob in db.execute("SELECT id, payload FROM shop_chunks")
+    }
+    uuid_chunk_rows = list(db.execute("SELECT id, payload FROM uuid_chunks ORDER BY id"))
+    if (len(uuid_chunk_rows) != counts.get("uuid_chunks")
+            or len(shop_chunk_counts) != counts.get("shop_chunks")
+            or len(hist_chunk_counts) != counts.get("history_chunks")):
         raise ValueError("Chunk table count mismatch")
 
-    for s_head, p_pack in shops:
-        n = int(p_pack[0])
-        sc_id, sc_pos, hc_id, hc_pos = int(s_head[14]), int(s_head[15]), int(s_head[16]), int(s_head[17])
+    names_d = zigzag_leb128_decode(idx["names"], searchable_links)
+    cats_d = zigzag_leb128_decode(idx["cats"], searchable_links)
+    pids = leb128_decode(idx["pids"], searchable_links)
+
+    off = 0
+    for i, n in enumerate(item_counts):
+        sc_id, sc_pos = int(heads[6][i]), int(heads[7][i])
+        hc_id, hc_pos = int(heads[8][i]), int(heads[9][i])
         if n > 0:
             if sc_id not in shop_chunk_counts or not (0 <= sc_pos < shop_chunk_counts[sc_id]):
                 raise ValueError("Invalid shop_chunks pointer")
             if hc_id != 0 and (hc_id not in hist_chunk_counts or not (0 <= hc_pos < hist_chunk_counts[hc_id])):
                 raise ValueError("Invalid history_chunks pointer")
-            pids = col_decode(p_pack[3], n)
-            if any(int(pid) not in prices for pid in pids):
-                raise ValueError("Missing SQL price referenced by product")
-            name_toks = col_decode(p_pack[1], n)
-            if any(t >= len(names) or t < -1 for t in name_toks):
-                raise ValueError("Out-of-bounds product_name token")
-            cat_toks = col_decode(p_pack[2], n)
-            if any(t >= len(cats) or t < -1 for t in cat_toks):
-                raise ValueError("Out-of-bounds category token")
+            nm = 0
+            ct = 0
+            for j in range(n):
+                nm += names_d[off + j]
+                ct += cats_d[off + j]
+                if nm >= len(names) or nm < -1:
+                    raise ValueError("Out-of-bounds product_name token")
+                if ct >= len(cats) or ct < -1:
+                    raise ValueError("Out-of-bounds category token")
+                if pids[off + j] not in prices:
+                    raise ValueError("Missing SQL price referenced by product")
+        off += n

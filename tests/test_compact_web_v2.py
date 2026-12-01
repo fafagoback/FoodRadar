@@ -27,6 +27,21 @@ from compact_web_v2 import (
     short_url_dec,
     short_url_enc,
 )
+from compact_web_v2_codecs import (
+    adaptive_cjk_build_table,
+    adaptive_cjk_decode,
+    adaptive_cjk_encode,
+    compact_num_dec,
+    compact_num_enc,
+    front_decode_bytes,
+    front_encode_bytes,
+    leb128_decode,
+    leb128_encode,
+    pack_uuids_122,
+    unpack_uuids_122,
+    zigzag_leb128_decode,
+    zigzag_leb128_encode,
+)
 from publish_relational_overlay_v9 import validate
 from relational_overlay_v9 import build as build_overlay
 from serving_state import ensure_schema_and_migrations
@@ -69,6 +84,27 @@ class TestCompactWebV2(unittest.TestCase):
             "https://example.com/other",
         ):
             self.assertEqual(short_url_dec(short_url_enc(u)), u)
+
+    def test_v3_codecs_are_lossless(self):
+        ints = [0, 1, 127, 128, 16384, 102528]
+        self.assertEqual(leb128_decode(leb128_encode(ints), len(ints)), ints)
+        sints = [0, -1, 1, -128, 127, -62664, 62664]
+        self.assertEqual(zigzag_leb128_decode(zigzag_leb128_encode(sints), len(sints)), sints)
+
+        for v in (None, 0, 100, 12000, 4450, [33.333333333333336]):
+            self.assertEqual(compact_num_dec(compact_num_enc(v)), v)
+
+        uuids = [uuid.uuid4().bytes, uuid.uuid5(uuid.NAMESPACE_URL, "a").bytes, uuid.uuid1().bytes, b"fallback-str"]
+        self.assertEqual(unpack_uuids_122(pack_uuids_122(uuids)), uuids)
+
+        samples = ["🔥脆皮雞排", "招牌紅茶拿鐵(大)", "🍱商業午餐A", ""]
+        c1, c2 = adaptive_cjk_build_table(samples)
+        encoded_bytes = [adaptive_cjk_encode(s, c1, c2) for s in samples]
+        self.assertEqual([adaptive_cjk_decode(b, c1, c2) for b in front_decode_bytes(front_encode_bytes(encoded_bytes))], samples)
+
+        sparse = [0] * 20 + [99] + [0] * 15 + [42] + [0] * 10
+        enc_col = col_encode(sparse, allow_split_ex=True)
+        self.assertEqual(col_decode(enc_col, len(sparse)), sparse)
 
     def test_end_to_end_slim_and_publish_validation_preserves_counts_and_all_fields(self):
         with tempfile.TemporaryDirectory() as td:
@@ -217,6 +253,7 @@ class TestCompactWebV2(unittest.TestCase):
                     "relational_prices",
                     "dictionary",
                     "relational_frontend_index",
+                    "uuid_chunks",
                     "shop_chunks",
                     "history_chunks",
                 ):
