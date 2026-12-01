@@ -131,14 +131,33 @@ jobs:
         shell: bash
         run: |
           if [[ "$FR_CLEANUP_DRY_RUN" == true ]]; then
-            python3 src/hf_retention.py cleanup --dry-run
+            python3 - <<'PY'
+          import os,sys
+          sys.path.insert(0,"src")
+          from huggingface_hub import HfApi
+          from hf_retention import REPO,cleanup
+          api=HfApi(token=os.environ["HF_TOKEN"])
+          if api.file_exists(REPO,"State/current/receipt.json",repo_type="dataset"):
+              sys.path.insert(0,"src/fr_db")
+              from hf_cleanup import cleanup as shared_cleanup
+              shared_cleanup(api=api,apply=False)
+          else:
+              cleanup(api,dry=True)
+          PY
           else
             python3 - <<'PY'
           import os,sys
           sys.path.insert(0,"src")
           from huggingface_hub import HfApi
-          from hf_retention import cleanup
-          done=cleanup(HfApi(token=os.environ["HF_TOKEN"]))
+          from hf_retention import REPO,cleanup
+          api=HfApi(token=os.environ["HF_TOKEN"])
+          if api.file_exists(REPO,"State/current/receipt.json",repo_type="dataset"):
+              sys.path.insert(0,"src/fr_db")
+              from hf_cleanup import cleanup as shared_cleanup
+              shared_cleanup(api=api,apply=True)
+              done=True
+          else:
+              done=cleanup(api)
           with open(os.environ["GITHUB_OUTPUT"],"a") as f:
               f.write("completed="+str(done is True).lower()+"\n")
           PY

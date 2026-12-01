@@ -25,7 +25,7 @@ class ParallelDBWorkerTests(unittest.TestCase):
         workflow=(ROOT/".github/workflows/crawl.yml").read_text(encoding="utf-8")
         db_section=workflow.split("  db_workers:",1)[1].split("  db_recovery_plan:",1)[0]
         self.assertNotIn("heartbeat", db_section.lower())
-        self.assertIn("python scripts/db_stage_worker.py finalize", db_section)
+        self.assertIn("python src/fr_db/db_worker.py finalize", db_section)
         self.assertEqual(db_section.count("uses: actions/upload-artifact@v4"), 1)
 
     def test_refills_while_slow_store_runs_and_preserves_live_source(self):

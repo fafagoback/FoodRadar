@@ -1,0 +1,108 @@
+"""Post-deployment cleanup: retain one live .db, immutable Raw <=60 days.
+
+Never delete the active SQLite, current incremental state, or unexpired Raw.
+Delete only this completed run's temporary HF derived Raw indexing outputs.
+"""
+from __future__ import annotations
+import argparse
+import json
+import os
+import re
+from datetime import datetime,timedelta,timezone
+from pathlib import Path
+from huggingface_hub import HfApi,CommitOperationDelete,hf_hub_download
+
+REPO=json.loads((Path(__file__).resolve().parents[2]/"config.json").read_text())["hf_repo_id"]
+TW=timezone(timedelta(hours=8))
+RAW_FILE=re.compile(r"Raw/(\d{14})/.+")
+STATE_VERSION=re.compile(r"State/versions/(\d{14})/.+")
+SQLITE=re.compile(r".*\.db$")
+POINTER="DB/current.json"
+STATE_POINTER="State/current/receipt.json"
+
+
+def selection(paths,db_pointer,state_pointer,source_run,now=None):
+    if not db_pointer or not state_pointer:
+        raise ValueError("No active SQLite and exact incremental state")
+    if db_pointer.get("format")!="foodradar-relational-overlay-v9":
+        raise ValueError("Cannot prune non-Gemini SQLite data")
+    if db_pointer.get("batch")!=state_pointer.get("batch_id") or (
+            db_pointer.get("sha256")!=state_pointer.get("db",{}).get("sha256")):
+        raise ValueError("DB/State pointer provenance mismatch")
+    live=db_pointer["path"]
+    if live not in paths:
+        raise ValueError("HF live SQLite disappeared")
+    all_dbs=sorted(p for p in paths if SQLITE.fullmatch(p))
+    if not all_dbs:
+        raise ValueError("No active SQLite")
+    protected_state={row["path"] for row in state_pointer["state"].values()}
+    if not protected_state.issubset(paths):
+        raise ValueError("Active per-store state disappeared")
+    cutoff=(now or datetime.now(TW)).astimezone(TW)-timedelta(days=60)
+    targets=set(p for p in all_dbs if p!=live)
+    run_prefix=f"Stage/db/{source_run}/"
+    for path in paths:
+        match=RAW_FILE.fullmatch(path)
+        if match:
+            captured=datetime.strptime(match.group(1),"%Y%m%d%H%M%S").replace(tzinfo=TW)
+            if captured<cutoff and match.group(1)<=db_pointer["batch"]:
+                targets.add(path)
+        match=STATE_VERSION.fullmatch(path)
+        if match and path not in protected_state:
+            targets.add(path)
+        if path.startswith("State/current/") and path != STATE_POINTER:
+            targets.add(path)
+        if path.startswith(run_prefix):
+            targets.add(path)
+    if targets & ({live}|protected_state):
+        raise ValueError("Cleanup would delete an active DB or state")
+    return sorted(targets)
+
+
+def cleanup(source_run=None,api=None,apply=False):
+    if source_run is not None and not str(source_run).isdecimal():
+        raise ValueError("Invalid DB source run")
+    api=api or HfApi(token=os.environ["HF_TOKEN"])
+    revision=api.repo_info(repo_id=REPO,repo_type="dataset",revision="main").sha
+    paths=set(api.list_repo_files(REPO,repo_type="dataset",revision=revision))
+    def read(name):
+        if name not in paths:
+            raise ValueError("Required live release pointer missing: "+name)
+        file=hf_hub_download(REPO,name,repo_type="dataset",revision=revision,token=api.token)
+        return json.loads(Path(file).read_text(encoding="utf-8"))
+    db,state=read(POINTER),read(STATE_POINTER)
+    source_run=source_run or state.get("source_run_id")
+    if not isinstance(source_run,str) or not source_run.isdecimal():
+        raise ValueError("Current active State does not declare its verified 01 source run")
+    targets=selection(paths,db,state,source_run)
+    if state.get("source_run_id")!=source_run:
+        raise ValueError("Cleanup source run differs from currently deployed release")
+    print("FRT_HF_POSTDEPLOY_CLEANUP="+json.dumps({
+        "mode":"apply" if apply else "dry-run","obsolete_files":len(targets),
+        "protected_sqlite":db["path"],"raw_retention_days":60},ensure_ascii=False),flush=True)
+    if not apply:
+        return targets
+    # Check lease and live pointer before every bounded delete batch.
+    for offset in range(0,len(targets),100):
+        revision=api.repo_info(repo_id=REPO,repo_type="dataset",revision="main").sha
+        if read(POINTER)!=db or read(STATE_POINTER)!=state:
+            raise RuntimeError("Production changed while cleaning old files")
+        portion=targets[offset:offset+100]
+        api.create_commit(REPO,repo_type="dataset",revision="main",parent_commit=revision,
+                          operations=[CommitOperationDelete(path_in_repo=path) for path in portion],
+                          commit_message="FRT post-Pages verified obsolete DB/State/Raw cleanup")
+    remaining=api.list_repo_files(REPO,repo_type="dataset")
+    sqlites=[p for p in remaining if SQLITE.fullmatch(p)]
+    if sqlites != [db["path"]]:
+        raise RuntimeError("FRT retained multiple SQLite database files")
+    print("FRT_HF_VERIFIED_ONE_LIVE_DB="+json.dumps({
+        "database":sqlites[0],"removed_files":len(targets)}),flush=True)
+    return targets
+
+
+if __name__=="__main__":
+    p=argparse.ArgumentParser()
+    p.add_argument("--source-run")
+    p.add_argument("--apply",action="store_true")
+    a=p.parse_args()
+    cleanup(a.source_run,apply=a.apply)

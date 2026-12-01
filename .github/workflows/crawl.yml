@@ -47,6 +47,8 @@ jobs:
           python -m unittest discover -s tests -p 'test_db_stage_source.py' -v
           python -m unittest discover -s tests -p 'test_db_stage_integration.py' -v
           python -m unittest discover -s tests -p 'test_db_stage_gap.py' -v
+          python -m unittest discover -s src/fr_db -p 'test_dynamic_db.py' -v
+          python -m unittest discover -s src/fr_db/tests -v
           python -m unittest discover -s tests -p 'test_relational_overlay_v9.py' -v
           python -m unittest discover -s tests -p 'test_compact_web_v2.py' -v
           python -m unittest discover -s tests -p 'test_fixed_threads.py' -v
@@ -393,13 +395,14 @@ jobs:
         run: python scripts/action_summary.py crawl
 
   db_plan:
-    name: 00｜驗證 HF Raw，建立專屬 DB 共享工作池
+    name: 00｜驗證 HF Raw 及既有 State，建立共用店家任務池
     needs: [ingest,report]
-    if: ${{ always() && ((needs.ingest.result == 'success' && needs.report.result == 'success') || (github.event_name == 'workflow_dispatch' && inputs.mode == 'replay')) }}
+    if: ${{ always() && ((needs.ingest.result == 'success' && needs.report.result == 'success') || (github.event_name == 'workflow_dispatch' && (inputs.mode == 'replay' || inputs.mode == 'rebuild_db'))) }}
     runs-on: ubuntu-latest
     outputs:
-      source_run_id: ${{ steps.inputs.outputs.source_run_id }}
-      batch_id: ${{ steps.inputs.outputs.batch_id }}
+      active: ${{ steps.plan.outputs.active }}
+      matrix: ${{ steps.plan.outputs.matrix }}
+      batch_id: ${{ steps.plan.outputs.batch_id }}
     env:
       GH_TOKEN: ${{ github.token }}
       FR_DB_SAME_RUN: '1'
@@ -409,6 +412,8 @@ jobs:
       BATCH: ${{ inputs.mode == 'replay' && inputs.batch_id || needs.ingest.outputs.batch_id }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/download-artifact@v4
         if: ${{ github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && (inputs.mode == 'crawl' || inputs.mode == 'resume')) }}
         with:
@@ -425,6 +430,7 @@ jobs:
           fi
           python scripts/db_stage_source.py --path data/fr-db-source.json --source-run "$SOURCE_RUN" --source-sha "$SOURCE_SHA" --output "$GITHUB_OUTPUT"
       - name: 固定同一次原始資料來源
+        if: ${{ inputs.mode != 'rebuild_db' }}
         id: inputs
         run: |
           test -n "$SOURCE_RUN" && test -n "$BATCH"
@@ -445,22 +451,96 @@ jobs:
           python -m unittest discover -s tests -p 'test_relational_overlay_v9.py' -v
           python -m unittest discover -s tests -p 'test_compact_web_v2.py' -v
       - name: 核對既存 HF Raw，絕不呼叫 UE
+        if: ${{ inputs.mode != 'rebuild_db' }}
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
         run: python scripts/db_stage_hf.py --source-run-id "$SOURCE_RUN" --batch-id "$BATCH"
-      - name: 清除已結束的舊 DB 任務、從爬蟲名冊逐筆派工
-        run: python scripts/db_stage_plan.py --source-run-id "$SOURCE_RUN" --batch-id "$BATCH"
+      - name: 選擇已驗證 Raw 與既有 State，保留歷史相容性
+        id: plan
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          MODE: ${{ inputs.mode }}
+        run: |
+          set -euo pipefail
+          if [[ "$MODE" == rebuild_db ]]; then
+            python src/fr_db/hf_plan.py plan --rebuild
+          else
+            python src/fr_db/hf_plan.py plan --through-batch "$BATCH"
+          fi
       - uses: actions/upload-artifact@v4
         with:
-          name: fr-db-plan
-          path: data/db-stage-plan.json
-          retention-days: 3
+          name: frt-db-stage-plan
+          path: data/frt-db-plan.json
+          retention-days: 7
           if-no-files-found: error
-  db_workers:
-    name: DB 工作機 ${{ matrix.index }}
+
+  raw_index:
+    name: 驗證歷史 HF Raw ${{ matrix.batch }}（只串流一次）
     needs: [db_plan]
-    # workflow_dispatch skips resolve_source; do not inherit its skip into worker matrix.
-    if: ${{ always() && needs.db_plan.result == 'success' }}
+    if: ${{ always() && needs.db_plan.result == 'success' && needs.db_plan.outputs.active == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix: ${{ fromJSON(needs.db_plan.outputs.matrix) }}
+    env:
+      HF_TOKEN: ${{ secrets.HF_TOKEN }}
+      BATCH: ${{ matrix.batch }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python3 -m pip install -r requirements.txt
+      - uses: actions/download-artifact@v4
+        with:
+          name: frt-db-stage-plan
+          path: data
+      - name: 每批 Raw 只串流驗證一次，建立共用店家區段索引
+        run: python src/fr_db/hf_index.py --batch "$BATCH"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: frt-hf-index-${{ matrix.batch }}
+          path: data/hf-stage/${{ matrix.batch }}/receipt.json
+          retention-days: 7
+          if-no-files-found: error
+
+  db_seed:
+    name: 唯一店家任務池｜歷史及產品不跨工作機拆分
+    needs: [db_plan, raw_index]
+    if: ${{ always() && needs.db_plan.result == 'success' && needs.db_plan.outputs.active == 'true' && needs.raw_index.result == 'success' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python3 -m pip install -r requirements.txt
+      - uses: actions/download-artifact@v4
+        with:
+          name: frt-db-stage-plan
+          path: data
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: frt-hf-index-*
+          path: data/frt-index-receipts
+          merge-multiple: false
+      - name: 核對封存檔、索引、店家名冊並以 Supabase 分批派工
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: python src/fr_db/hf_plan.py seed --plan data/frt-db-plan.json --receipts data/frt-index-receipts
+      - uses: actions/upload-artifact@v4
+        with:
+          name: frt-db-seeded-plan
+          path: data/frt-db-plan.json
+          retention-days: 7
+          if-no-files-found: error
+
+  db_workers:
+    name: DB 工作機 ${{ matrix.index }}｜FR 價格/ABA/上下架
+    needs: [db_seed]
+    if: ${{ always() && needs.db_seed.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 350
     strategy:
@@ -469,79 +549,63 @@ jobs:
       matrix:
         index: [1,2,3,4,5,6,7,8,9,10,11,12,13,14,15]
     env:
-      GH_TOKEN: ${{ github.token }}
+      HF_TOKEN: ${{ secrets.HF_TOKEN }}
       INDEX: ${{ matrix.index }}
-      SOURCE_RUN: ${{ needs.db_plan.outputs.source_run_id }}
-      BATCH: ${{ needs.db_plan.outputs.batch_id }}
+      FR_DB_WAVE: '0'
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-      - run: pip install -r requirements.txt
-      - uses: actions/download-artifact@v4
+      - run: python3 -m pip install -r requirements.txt
+      - name: 下載共用 DB 計畫及驗證索引參考（不下載歷史資料包）
+        uses: actions/download-artifact@v4
         with:
-          name: fr-db-plan
-          path: data
-      - name: 誰先完成誰立刻補領下一家店（不等待其他機器）
-        id: worker
-        shell: bash
+          name: frt-db-seeded-plan
+          path: data/frt-input
+      - name: 共用池動態領取；先解析 Raw，再讀取該店歷史及完成保留與 State 壓縮
+        run: python src/fr_db/db_worker.py worker --index "$INDEX" --plan data/frt-input/frt-db-plan.json
+      - name: 整理可驗證暫存成果
+        id: receipt
         run: |
           set -euo pipefail
-          echo "name=$(printf 'db-worker-%s-%02d' "$GITHUB_RUN_ID" "$INDEX")" >> "$GITHUB_OUTPUT"
-          echo "folder=$(printf 'data/db-worker-%02d' "$INDEX")" >> "$GITHUB_OUTPUT"
-          python scripts/db_stage_worker.py worker --index "$INDEX" --source-run-id "$SOURCE_RUN" --batch-id "$BATCH"
-      - name: 各台結果先完整上傳 GitHub Artifact
+          padded=$(printf '%02d' "$INDEX")
+          echo "artifact=frt-db-output-$GITHUB_RUN_ID-$padded" >> "$GITHUB_OUTPUT"
+          mkdir -p data/db-worker-upload
+          cp "data/frt-db-worker-$padded/stores.jsonl.zst" data/db-worker-upload/
+          cp "data/frt-db-worker-$padded/finalize.json" data/db-worker-upload/
+          cp "data/frt-db-worker-$padded/state.frames.zst" data/db-worker-upload/
+      - name: 先上傳成果
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ steps.worker.outputs.name }}
-          path: ${{ steps.worker.outputs.folder }}
-          retention-days: 3
+          name: ${{ steps.receipt.outputs.artifact }}
+          path: data/db-worker-upload/
+          retention-days: 7
           if-no-files-found: error
-      - name: 上傳成功後批次確認每家店完成（無心跳）
-        run: python scripts/db_stage_worker.py finalize --index "$INDEX"
+      - name: 上傳完成後才確認 Supabase 任務
+        run: python src/fr_db/db_worker.py finalize --index "$INDEX"
+
   db_recovery_plan:
-    name: DB 故障接手｜確認 15 台全部結束才重派
-    needs: [db_plan,db_workers]
-    if: ${{ !cancelled() && needs.db_plan.result == 'success' && needs.db_workers.result != 'success' }}
+    name: 只補失敗、未提交的店家
+    needs: [db_seed, db_workers]
+    if: ${{ always() && needs.db_seed.result == 'success' && (needs.db_workers.result == 'success' || needs.db_workers.result == 'failure') }}
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    outputs:
+      active: ${{ steps.check.outputs.active }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-      - run: pip install -r requirements.txt
-      - name: 已確定所有工作機停止，逐批釋放未完成店家
-        run: |
-          python - <<'PY'
-          import json,sys
-          sys.path.insert(0,'src')
-          from db_task_pool import DBTaskPool
-          pool=DBTaskPool()
-          before=pool.status()
-          moved=0
-          for page in range(10000):
-              result=pool.requeue()
-              count=int(result['requeued'])
-              left=int(result['remaining'])
-              moved+=count
-              if left==0:
-                  break
-              if count==0:
-                  raise RuntimeError("DB recovery cannot advance")
-          else:
-              raise RuntimeError("Too many DB recovery pages")
-          print('DB_AFTER_WORKERS_STOPPED_REQUEUED='+json.dumps({
-              'before':before,'requeued':moved,'remaining':left
-          },ensure_ascii=False),flush=True)
-          PY
+      - run: python3 -m pip install -r requirements.txt
+      - name: 檢查上傳後未確認或出錯店家（最多三次）
+        id: check
+        run: python src/fr_db/recover_db.py
 
   db_recovery_workers:
-    name: DB 接手工作機 ${{ matrix.index }}
-    needs: [db_plan,db_recovery_plan]
-    # workflow_dispatch skips resolve_source; do not inherit its skip into worker matrix.
-    if: ${{ !cancelled() && needs.db_recovery_plan.result == 'success' }}
+    name: 接手 DB 工作機 ${{ matrix.index }}｜只補店家任務
+    needs: [db_seed, db_recovery_plan]
+    if: ${{ always() && needs.db_seed.result == 'success' && needs.db_recovery_plan.result == 'success' && needs.db_recovery_plan.outputs.active == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 350
     strategy:
@@ -550,124 +614,105 @@ jobs:
       matrix:
         index: [1,2,3,4,5,6,7,8,9,10,11,12,13,14,15]
     env:
-      GH_TOKEN: ${{ github.token }}
+      HF_TOKEN: ${{ secrets.HF_TOKEN }}
       INDEX: ${{ matrix.index }}
-      SOURCE_RUN: ${{ needs.db_plan.outputs.source_run_id }}
-      BATCH: ${{ needs.db_plan.outputs.batch_id }}
-      FR_DB_WAVE: '1'
+      FR_DB_WAVE: '2'
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-      - run: pip install -r requirements.txt
-      - uses: actions/download-artifact@v4
+      - run: python3 -m pip install -r requirements.txt
+      - name: 下載共用 DB 計畫及驗證索引參考（不下載歷史資料包）
+        uses: actions/download-artifact@v4
         with:
-          name: fr-db-plan
-          path: data
-      - name: 接手未完成店家，誰先完成誰立即補領
-        id: worker
-        shell: bash
+          name: frt-db-seeded-plan
+          path: data/frt-input
+      - name: 執行失敗店家接手
+        run: python src/fr_db/db_worker.py worker --index "$INDEX" --plan data/frt-input/frt-db-plan.json
+      - name: 整理接手成果
+        id: receipt
         run: |
           set -euo pipefail
-          echo "name=$(printf 'db-worker-%s-%02d-w01' "$GITHUB_RUN_ID" "$INDEX")" >> "$GITHUB_OUTPUT"
-          echo "folder=$(printf 'data/db-worker-%02d' "$INDEX")" >> "$GITHUB_OUTPUT"
-          python scripts/db_stage_worker.py worker --index "$INDEX" --source-run-id "$SOURCE_RUN" --batch-id "$BATCH"
-      - name: 接手結果先完整上傳 GitHub Artifact
+          padded=$(printf '%02d' "$INDEX")
+          echo "artifact=frt-db-output-$GITHUB_RUN_ID-$padded-w02" >> "$GITHUB_OUTPUT"
+          mkdir -p data/db-worker-upload
+          cp "data/frt-db-worker-$padded/stores.jsonl.zst" data/db-worker-upload/
+          cp "data/frt-db-worker-$padded/finalize.json" data/db-worker-upload/
+          cp "data/frt-db-worker-$padded/state.frames.zst" data/db-worker-upload/
+      - name: 上傳接手成果
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ steps.worker.outputs.name }}
-          path: ${{ steps.worker.outputs.folder }}
-          retention-days: 3
+          name: ${{ steps.receipt.outputs.artifact }}
+          path: data/db-worker-upload/
+          retention-days: 7
           if-no-files-found: error
-      - name: 上傳成功後批次確認每家店完成（無心跳）
-        run: python scripts/db_stage_worker.py finalize --index "$INDEX"
+      - name: 暫存成果上傳後確認店家
+        run: python src/fr_db/db_worker.py finalize --index "$INDEX"
+
   db_merge:
     name: DB 16｜驗收、合併、壓縮及 HF 發布
-    needs: [db_plan,db_workers,db_recovery_plan,db_recovery_workers]
-    # Never claim success if the whole 15-worker stage was skipped or failed.
-    if: ${{ always() && !cancelled() && ((github.event_name == 'workflow_dispatch' && inputs.mode == 'rebuild_db') || (needs.db_plan.result == 'success' && (needs.db_workers.result == 'success' || needs.db_recovery_workers.result == 'success'))) }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 150
-    outputs:
-      published_batch: ${{ steps.db_release.outputs.batch }}
+    needs: [db_plan, db_seed, db_workers, db_recovery_plan, db_recovery_workers]
+    if: ${{ always() && !cancelled() && needs.db_plan.result == 'success' && needs.db_plan.outputs.active == 'true' && needs.db_seed.result == 'success' && needs.db_recovery_plan.result == 'success' && (needs.db_recovery_plan.outputs.active == 'false' || needs.db_recovery_workers.result == 'success') }}
     concurrency:
       group: foodradar-database-publisher
       cancel-in-progress: false
-    permissions:
-      contents: read
-      actions: write
-      id-token: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
     env:
-      SOURCE_RUN: ${{ needs.db_plan.outputs.source_run_id }}
-      BATCH: ${{ needs.db_plan.outputs.batch_id }}
       HF_TOKEN: ${{ secrets.HF_TOKEN }}
     steps:
       - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-      - run: pip install -r requirements.txt
+      - run: python3 -m pip install -r requirements.txt
       - uses: actions/download-artifact@v4
-        if: ${{ inputs.mode != 'rebuild_db' }}
         with:
-          name: fr-db-plan
+          name: frt-db-seeded-plan
           path: data
       - uses: actions/download-artifact@v4
-        if: ${{ inputs.mode != 'rebuild_db' }}
         with:
-          pattern: db-worker-${{ github.run_id }}-*
+          pattern: frt-db-output-*
           path: data/db-artifacts
           merge-multiple: false
-      - name: 恢復既有 State（一次）
-        run: python src/hf_retention.py restore
-      - name: 驗收工作機成果並更新增量 State
-        if: ${{ inputs.mode != 'rebuild_db' }}
-        run: python scripts/db_stage_merge.py --source-run-id "$SOURCE_RUN" --batch-id "$BATCH"
-      - name: 離線重建模式確認既有 State 批次與契約
-        if: ${{ inputs.mode == 'rebuild_db' }}
+      - name: 逐筆驗證店家、商品、歷史、SHA；不重算 Raw/價格/ABA
+        run: python src/fr_db/db_16.py
+      - name: 清除已驗證且已合併的工作機本機暫存
         run: |
-          python - <<'PY'
-          import os,json,sys,re
-          from pathlib import Path
-          sys.path.insert(0,'src')
-          from state_checkpoint import compatible_direct_contract
-          meta=json.loads(Path('data/state-checkpoint/manifest.json').read_text())
-          batch=meta.get('batch_id','')
-          if not re.fullmatch(r'[0-9]{14}',batch) or not compatible_direct_contract(meta):
-              raise ValueError('Existing State is incompatible; use verified Raw replay instead')
-          with open(os.environ['GITHUB_ENV'],'a') as f:
-              f.write('BATCH='+batch+'\n')
-          PY
-      - name: 使用本機 State 直接製作最終 Compact SQLite
+          set -euo pipefail
+          test -s data/db16/working.sqlite
+          test -s data/db16/report.json
+          rm -rf -- data/db-artifacts
+          df -h .
+      - name: 沿用前 15 台已清理與壓縮的歷史，建立全域字典及正式 SQLite
         run: |
-          python scripts/build_compact_web_db.py --checkpoint data/state-checkpoint --output data/relational-release.db --report data/relational-build.json --defer-final-validation
-      - name: 驗證最終 SQLite 並發布 HF 正式資料庫
-        id: db_release
-        run: |
-          python scripts/publish_relational_overlay_v9.py --file data/relational-release.db --activate --expected-batch "$BATCH" --report data/relational-published.json
-          echo "batch=$BATCH" >> "$GITHUB_OUTPUT"
-      - name: 保存正式批次供獨立 02 讀取
-        run: echo "$BATCH" > data/fr-published-batch.txt
+          set -euo pipefail
+          python src/fr_db/prepare_release.py --working-db data/db16/working.sqlite --plan data/frt-db-plan.json --output data/frt-release
+          cp data/db16/report.json data/frt-release/db16-report.json
+      - name: 驗證 SQLite 完整性、HF Range，原子啟用 SQLite 與增量 State
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: python src/fr_db/publish_release.py --release data/frt-release --report data/frt-release/published.json
+      - name: 保存正式批次供 02 網站部署
+        run: python -c 'import json; print(json.load(open("data/frt-release/state/receipt.json"))["batch_id"])' > data/fr-published-batch.txt
       - uses: actions/upload-artifact@v4
         with:
           name: fr-published-batch
           path: data/fr-published-batch.txt
           retention-days: 3
           if-no-files-found: error
-      - name: 保存 DB 製作報告（不保存重複 DB）
-        if: always()
+      - name: 保存正式壓縮及 HF 發布證據
         uses: actions/upload-artifact@v4
         with:
-          name: fr-db-build-audit
+          name: frt-publish-report
           path: |
-            data/relational-build.json
-            data/relational-published.json
-          if-no-files-found: ignore
-          retention-days: 5
-
+            data/frt-release/db16-report.json
+            data/frt-release/report.json
+            data/frt-release/published.json
+            data/frt-release/state/receipt.json
+          retention-days: 14
+          if-no-files-found: error
   final_gate:
     name: 01｜確認正式 DB 已發布
     needs: [discover_once,crawl_shard,plan_recovery,recover_shard,ingest,report,db_plan,db_workers,db_recovery_plan,db_recovery_workers,db_merge]
@@ -682,6 +727,7 @@ jobs:
       DB_WORKERS: ${{ needs.db_workers.result }}
       DB_RECOVERY_WORKERS: ${{ needs.db_recovery_workers.result }}
       DB_MERGE: ${{ needs.db_merge.result }}
+      DB_ACTIVE: ${{ needs.db_plan.outputs.active }}
       RECOVERY: ${{ needs.recover_shard.result }}
       FR_REPLAY_ONLY: ${{ inputs.mode == 'replay' && '1' || '0' }}
       FR_RESUME_ONLY: ${{ inputs.mode == 'resume' && '1' || '0' }}
@@ -692,15 +738,15 @@ jobs:
         run: |
           set -euo pipefail
           if [[ "$FR_REBUILD_ONLY" == 1 ]]; then
-            required=(DB_MERGE)
+            required=(DB_PLAN)
           elif [[ "$FR_RESUME_ONLY" == 1 ]]; then
-            required=(INGEST REPORT DB_PLAN DB_MERGE)
+            required=(INGEST REPORT DB_PLAN)
           elif [[ "$FR_REPLAY_ONLY" == 1 ]]; then
-            required=(DB_PLAN DB_MERGE)
+            required=(DB_PLAN)
           else
-            required=(DISCOVERY PLAN_RECOVERY INGEST REPORT DB_PLAN DB_MERGE)
+            required=(DISCOVERY PLAN_RECOVERY INGEST REPORT DB_PLAN)
           fi
-          if [[ "$FR_REBUILD_ONLY" != 1 && "$DB_WORKERS" != success && "$DB_RECOVERY_WORKERS" != success ]]; then
+          if [[ "$DB_ACTIVE" == true && "$DB_WORKERS" != success && "$DB_RECOVERY_WORKERS" != success ]]; then
             echo "::error::原本 15 台 DB 工作機和故障接手都沒有成功"
             exit 1
           fi
@@ -710,6 +756,13 @@ jobs:
               exit 1
             fi
           done
+          if [[ "$DB_ACTIVE" == true && "$DB_MERGE" != success ]]; then
+            echo "::error::DB 合併或正式發布失敗"
+            exit 1
+          fi
+          if [[ "$DB_ACTIVE" == false ]]; then
+            echo '無新 Raw，保留現有正式 DB' >> "$GITHUB_STEP_SUMMARY"
+          fi
           if [[ "$FR_REPLAY_ONLY" != 1 && "$FR_RESUME_ONLY" != 1 && "$FR_REBUILD_ONLY" != 1 && "$RECOVERY" != success && "$RECOVERY" != skipped ]]; then
             echo "::error::故障接手異常：$RECOVERY"
             exit 1
@@ -725,6 +778,7 @@ jobs:
           fi
 
       - name: 啟動獨立 02 網站部署
+        if: ${{ env.DB_ACTIVE == 'true' }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh workflow run pages.yml --repo "$GITHUB_REPOSITORY" --ref main -f source_run_id="$GITHUB_RUN_ID"

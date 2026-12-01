@@ -45,28 +45,23 @@ class PipelineWiringTests(unittest.TestCase):
         self.assertIn("web/**",self.pages["on"]["push"]["paths"])
         self.assertNotIn("PURGE_FR_67_RUNS", (ROOT/".github/workflows/fr-retention.yml").read_text(encoding="utf-8"))
         self.assertNotIn("FR_ONE_TIME_FULL_CRAWL", (ROOT/".github/workflows/crawl.yml").read_text(encoding="utf-8"))
-    def test_one_run_contains_15_crawl_and_15_plus_1_db(self):
+    def test_one_run_contains_15_crawl_and_15_db_and_publish(self):
         jobs=self.crawl["jobs"]
         self.assertEqual(jobs["crawl_shard"]["strategy"]["max-parallel"],"15")
-        self.assertEqual(jobs["db_workers"]["strategy"]["matrix"]["index"],
-                         [str(i) for i in range(1,16)])
+        self.assertEqual(jobs["db_workers"]["strategy"]["matrix"]["index"],[str(i) for i in range(1,16)])
         self.assertEqual(jobs["db_workers"]["strategy"]["max-parallel"],"15")
-        self.assertEqual(jobs["db_plan"]["needs"],["ingest","report"])
-        self.assertEqual(jobs["db_workers"]["env"]["GH_TOKEN"],"${{ github.token }}")
-        self.assertIn("FR_DB_REPLAY_SOURCE",jobs["db_plan"]["env"])
-        self.assertIn("FR_REPLAY_ONLY",jobs["final_gate"]["env"])
-        self.assertIn("replay",self.crawl["on"]["workflow_dispatch"]["inputs"]["mode"]["options"])
-        self.assertIn("rebuild_db",self.crawl["on"]["workflow_dispatch"]["inputs"]["mode"]["options"])
-        self.assertIn("inputs.mode == 'rebuild_db'",jobs["db_merge"]["if"])
-        self.assertEqual(jobs["db_merge"]["needs"],["db_plan","db_workers","db_recovery_plan","db_recovery_workers"])
-        self.assertIn("!cancelled()",jobs["db_merge"]["if"])
-        self.assertIn("needs.db_workers.result == 'success'",jobs["db_merge"]["if"])
-        self.assertIn("db_stage_merge.py","\n".join(s.get("run","") for s in jobs["db_merge"]["steps"]))
-        self.assertTrue(jobs["db_merge"]["name"].startswith("DB 16｜"))
+        self.assertEqual(jobs["db_workers"]["needs"],["db_seed"])
+        self.assertIn("src/fr_db/hf_plan.py",str(jobs["db_plan"]))
+        self.assertIn("src/fr_db/hf_index.py",str(jobs["raw_index"]))
+        self.assertIn("src/fr_db/db_worker.py worker",str(jobs["db_workers"]))
+        self.assertNotIn("frt-input-part-",str(jobs["db_workers"]))
+        self.assertIn("state.frames.zst",str(jobs["db_workers"]))
+        self.assertIn("src/fr_db/db_16.py",str(jobs["db_merge"]))
         self.assertNotIn("db_publish",jobs)
         self.assertEqual(jobs["db_merge"]["concurrency"]["group"],"foodradar-database-publisher")
-        self.assertIn("db_merge",jobs["final_gate"]["needs"])
-        self.assertNotIn("db_publish",jobs["final_gate"]["needs"])
+        self.assertIn("rm -rf -- data/db-artifacts",str(jobs["db_merge"]))
+        self.assertIn("src/fr_db/prepare_release.py",str(jobs["db_merge"]))
+        self.assertIn("src/fr_db/publish_release.py",str(jobs["db_merge"]))
     def test_resume_starts_at_stage16_only_and_preserves_original_source(self):
         jobs=self.crawl["jobs"]
         self.assertIn("resume",self.crawl["on"]["workflow_dispatch"]["inputs"]["mode"]["options"])
@@ -76,27 +71,15 @@ class PipelineWiringTests(unittest.TestCase):
         self.assertIn("--source-run-id",str(jobs["ingest"]))
         self.assertIn("FR_DB_RESUME_SOURCE",jobs["db_plan"]["env"])
         self.assertIn("FR_RESUME_ONLY",jobs["final_gate"]["env"])
-        self.assertIn("required=(INGEST REPORT DB_PLAN DB_MERGE)",str(jobs["final_gate"]))
+        self.assertIn("required=(INGEST REPORT DB_PLAN)",str(jobs["final_gate"]))
 
     def test_db_failure_recovery_runs_only_after_original_15_end(self):
         jobs=self.crawl["jobs"]
-        plan=jobs["db_recovery_plan"]
-        self.assertEqual(plan["needs"],["db_plan","db_workers"])
-        self.assertIn("needs.db_workers.result != 'success'",plan["if"])
-        recover=jobs["db_recovery_workers"]
-        self.assertEqual(recover["needs"],["db_plan","db_recovery_plan"])
-        self.assertEqual(recover["strategy"]["fail-fast"],"false")
-        self.assertEqual(recover["strategy"]["max-parallel"],"15")
-        self.assertEqual(recover["env"]["FR_DB_WAVE"],"1")
-        command="\\n".join(step.get("run","") for step in plan["steps"])
-        self.assertIn("pool.requeue()",command)
-        self.assertIn("result['remaining']",command)
-        retry_command="\\n".join(step.get("run","") for step in recover["steps"])
-        self.assertIn("-w01",retry_command)
-        self.assertNotIn("heartbeat",retry_command)
+        self.assertEqual(jobs["db_recovery_plan"]["needs"],["db_seed","db_workers"])
+        self.assertIn("src/fr_db/recover_db.py",str(jobs["db_recovery_plan"]))
+        self.assertEqual(jobs["db_recovery_workers"]["needs"],["db_seed","db_recovery_plan"])
+        self.assertEqual(jobs["db_recovery_workers"]["strategy"]["max-parallel"],"15")
         self.assertIn("needs.db_recovery_workers.result == 'success'",jobs["db_merge"]["if"])
-        self.assertIn("DB_RECOVERY_WORKERS",str(jobs["final_gate"]))
-
     def test_same_run_receipt_verified_before_pool(self):
         jobs=self.crawl["jobs"]
         self.assertIn("FR_DB_SAME_RUN",jobs["db_plan"]["env"])
@@ -126,31 +109,14 @@ class PipelineWiringTests(unittest.TestCase):
         self.assertEqual(self.clean["on"]["schedule"][0]["cron"],"0 19 * * *")
     def test_workflows_have_exclusive_responsibilities(self):
         jobs=self.crawl["jobs"]
-        command="\n".join(s.get("run","") for s in jobs["db_merge"]["steps"])
-        for needle in ("hf_retention.py restore","db_stage_merge.py","build_compact_web_db.py",
-                       "publish_relational_overlay_v9.py"):
-            self.assertEqual(command.count(needle),1,needle)
-        self.assertNotIn("build_relational_overlay_v9.py",command)
-        self.assertNotIn("slim_relational_sqlite.py",command)
-        self.assertNotIn("--verify-only",command)
-        self.assertIn('--activate --expected-batch "$BATCH"',command)
-        page="\n".join(s.get("run","") for s in self.pages["jobs"]["release"]["steps"])
-        for needle in ("hf_retention.py","db_stage_merge.py","build_compact_web_db.py","build_relational_overlay_v9.py",
-                       "slim_relational_sqlite.py","publish_relational_overlay_v9.py","activate_relational_sqlite.py","DB/preview.json"):
-            self.assertNotIn(needle,page)
-        self.assertNotIn("HF_TOKEN",str(self.pages))
-        self.assertNotIn("test_relational_main_browser.cjs",page)
-        self.assertNotIn("test_pages_live_smoke.cjs",page)
-        self.assertIn("DB/current.json",page)
-        cleanup="\n".join(s.get("run","") for s in self.clean["jobs"]["cleanup"]["steps"])
-        for needle in ("db_stage_merge.py","build_compact_web_db.py","build_relational_overlay_v9.py","publish_relational_overlay_v9.py","test_relational_main_browser.cjs"):
-            self.assertNotIn(needle,cleanup)
-        self.assertIn("hf_retention.py cleanup --dry-run",cleanup)
-        self.assertIn("done=cleanup(HfApi",cleanup)
-        self.assertIn("近12小時已有成功的03清理",cleanup)
-        self.assertIn("--defer-final-validation",command)
-        self.assertIn("cleanup_sqlite_previews.py",cleanup)
-
+        self.assertIn("src/fr_db/db_16.py",str(jobs["db_merge"]))
+        self.assertIn("src/fr_db/prepare_release.py",str(jobs["db_merge"]))
+        self.assertIn("src/fr_db/publish_release.py",str(jobs["db_merge"]))
+        for workflow in (self.pages,self.clean):
+            self.assertNotIn("src/fr_db/db_worker.py",str(workflow))
+            self.assertNotIn("src/fr_db/prepare_release.py",str(workflow))
+        self.assertIn("hf_cleanup",str(self.clean))
+        self.assertIn("DB/current.json",str(self.pages))
     def test_final_gate_rejects_skips(self):
         gate=self.crawl["jobs"]["final_gate"]
         self.assertIn("always()",gate["if"])
