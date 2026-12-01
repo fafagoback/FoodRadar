@@ -32,7 +32,7 @@ env:
   FR_QUEUE_BACKEND: sb
 jobs:
   offline_verify:
-    name: 離線驗證｜15 台、16/17、SQLite及三步驟接線（不爬取）
+    name: 離線驗證｜15 台爬蟲、15＋1 台 DB、SQLite 及三步驟接線（不爬取）
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'verify' }}
     runs-on: ubuntu-latest
     steps:
@@ -583,7 +583,7 @@ jobs:
       - name: 上傳成功後批次確認每家店完成（無心跳）
         run: python scripts/db_stage_worker.py finalize --index "$INDEX"
   db_merge:
-    name: 17｜驗收、更新 State、製作及發布最終 SQLite
+    name: DB 16｜驗收、合併、壓縮及 HF 發布
     needs: [db_plan,db_workers,db_recovery_plan,db_recovery_workers]
     # Never claim success if the whole 15-worker stage was skipped or failed.
     if: ${{ always() && !cancelled() && ((github.event_name == 'workflow_dispatch' && inputs.mode == 'rebuild_db') || (needs.db_plan.result == 'success' && (needs.db_workers.result == 'success' || needs.db_recovery_workers.result == 'success'))) }}
@@ -717,11 +717,11 @@ jobs:
           if [[ "$FR_REBUILD_ONLY" == 1 ]]; then
             echo '## FR 01 既有 State → 最終 SQLite（零 UE 請求）' >> "$GITHUB_STEP_SUMMARY"
           elif [[ "$FR_RESUME_ONLY" == 1 ]]; then
-            echo '## FR 01 從第16台接續：舊爬蟲 Artifact → HF Raw → 15 台 DB → 第17台 → SQLite（未重爬 UE）' >> "$GITHUB_STEP_SUMMARY"
+            echo '## FR 01 從第16台接續：舊爬蟲 Artifact → HF Raw → 15 台 DB → DB16 合併及發布 SQLite（未重爬 UE）' >> "$GITHUB_STEP_SUMMARY"
           elif [[ "$FR_REPLAY_ONLY" == 1 ]]; then
-            echo '## FR 01 HF Raw 接續完成：舊爬蟲來源 → 15 台 DB → 第17台 → SQLite（未重爬 UE）' >> "$GITHUB_STEP_SUMMARY"
+            echo '## FR 01 HF Raw 接續完成：舊爬蟲來源 → 15 台 DB → DB16 合併及發布 SQLite（未重爬 UE）' >> "$GITHUB_STEP_SUMMARY"
           else
-            echo '## FR 01 成功：15 台爬蟲 → 第16台 HF Raw → 15 台 DB → 第17台 → SQLite' >> "$GITHUB_STEP_SUMMARY"
+            echo '## FR 01 成功：15 台爬蟲 → 第16台 HF Raw → 15 台 DB → DB16 合併及發布 SQLite' >> "$GITHUB_STEP_SUMMARY"
           fi
 
       - name: 啟動獨立 02 網站部署

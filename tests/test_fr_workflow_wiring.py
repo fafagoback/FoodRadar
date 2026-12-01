@@ -45,7 +45,7 @@ class PipelineWiringTests(unittest.TestCase):
         self.assertIn("web/**",self.pages["on"]["push"]["paths"])
         self.assertNotIn("PURGE_FR_67_RUNS", (ROOT/".github/workflows/fr-retention.yml").read_text(encoding="utf-8"))
         self.assertNotIn("FR_ONE_TIME_FULL_CRAWL", (ROOT/".github/workflows/crawl.yml").read_text(encoding="utf-8"))
-    def test_one_run_contains_15_crawl_and_15_db_and_17(self):
+    def test_one_run_contains_15_crawl_and_15_plus_1_db(self):
         jobs=self.crawl["jobs"]
         self.assertEqual(jobs["crawl_shard"]["strategy"]["max-parallel"],"15")
         self.assertEqual(jobs["db_workers"]["strategy"]["matrix"]["index"],
@@ -62,6 +62,11 @@ class PipelineWiringTests(unittest.TestCase):
         self.assertIn("!cancelled()",jobs["db_merge"]["if"])
         self.assertIn("needs.db_workers.result == 'success'",jobs["db_merge"]["if"])
         self.assertIn("db_stage_merge.py","\n".join(s.get("run","") for s in jobs["db_merge"]["steps"]))
+        self.assertTrue(jobs["db_merge"]["name"].startswith("DB 16｜"))
+        self.assertNotIn("db_publish",jobs)
+        self.assertEqual(jobs["db_merge"]["concurrency"]["group"],"foodradar-database-publisher")
+        self.assertIn("db_merge",jobs["final_gate"]["needs"])
+        self.assertNotIn("db_publish",jobs["final_gate"]["needs"])
     def test_resume_starts_at_stage16_only_and_preserves_original_source(self):
         jobs=self.crawl["jobs"]
         self.assertIn("resume",self.crawl["on"]["workflow_dispatch"]["inputs"]["mode"]["options"])
