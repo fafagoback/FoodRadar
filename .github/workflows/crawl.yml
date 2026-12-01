@@ -587,6 +587,7 @@ jobs:
         with:
           name: ${{ steps.receipt.outputs.artifact }}
           path: data/db-worker-upload/
+          compression-level: 0
           retention-days: 7
           if-no-files-found: error
       - name: 上傳完成後才確認 Supabase 任務
@@ -652,6 +653,7 @@ jobs:
         with:
           name: ${{ steps.receipt.outputs.artifact }}
           path: data/db-worker-upload/
+          compression-level: 0
           retention-days: 7
           if-no-files-found: error
       - name: 暫存成果上傳後確認店家
