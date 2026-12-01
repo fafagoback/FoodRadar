@@ -54,6 +54,7 @@ jobs:
           python -m unittest discover -s tests -p 'test_batch_crawl.py' -v
           python -m unittest discover -s tests -p 'test_catalog_complete.py' -v
           python -m unittest discover -s tests -p 'test_stream_raw_io.py' -v
+          python -m unittest discover -s tests -p 'test_sb_discovery_evidence.py' -v
           python -m unittest discover -s tests -p 'test_sb_thread_contract.py' -v
           python -m unittest discover -s tests -p 'test_sb_task_pool_transport.py' -v
           python -m unittest discover -s tests -p 'test_db_task_pool.py' -v
@@ -118,12 +119,16 @@ jobs:
           cache-dependency-path: requirements.txt
       - name: 安裝程式所需套件
         run: pip install -r requirements.txt
+      - name: 驗證 SB 單一名單及重跑批次隔離
+        run: python -m unittest discover -s tests -p 'test_sb_discovery_evidence.py' -v
       - name: 掃描設定座標並儲存原始 HTTP
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
         run: python src/distributed_crawl.py discover --dynamic
       - name: 建立本次共用店家任務池
         run: python src/dynamic_crawl.py init
+      - name: 僅保留原始探索 HTTP 證據（店家任務名單只在 SB）
+        run: python src/discovery_evidence.py data/discovery/discovery.json
       - name: 啟動固定 15 台工作機（固定 8 執行緒）
         id: plan
         env:
@@ -135,7 +140,7 @@ jobs:
           epoch=$(sha256sum data/discovery/discovery.json | cut -c1-16)
           printf 'batch_count=%s\nmatrix=%s\nepoch=%s\n' "$count" "$matrix" "$epoch" >> "$GITHUB_OUTPUT"
           echo "共用任務池由固定 $count 台工作機動態領取，每台最多 8 個執行緒，不使用學習值" >> "$GITHUB_STEP_SUMMARY"
-      - name: 上傳全機器共用店家清單
+      - name: 上傳原始探索 HTTP 證據（不含店家名單）
         uses: actions/upload-artifact@v4
         with:
           name: foodradar-shared-feed-${{ steps.plan.outputs.epoch }}
@@ -169,7 +174,7 @@ jobs:
           cache-dependency-path: requirements-crawl.txt
       - name: 安裝程式所需套件
         run: pip install -r requirements-crawl.txt
-      - name: 下載同一份店家清單
+      - name: 下載原始探索 HTTP 證據
         uses: actions/download-artifact@v4
         with:
           name: foodradar-shared-feed-${{ needs.discover_once.outputs.epoch }}
@@ -247,7 +252,7 @@ jobs:
           cache-dependency-path: requirements-crawl.txt
       - name: 安裝程式所需套件
         run: pip install -r requirements-crawl.txt
-      - name: 下載同一份店家清單
+      - name: 下載原始探索 HTTP 證據
         uses: actions/download-artifact@v4
         with:
           name: foodradar-shared-feed-${{ needs.discover_once.outputs.epoch }}

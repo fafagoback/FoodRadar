@@ -70,6 +70,7 @@ def capture_worker(config, index, discovery_file, queue=None, root=ROOT,
     queue = queue or runtime_queue()
     state = queue.read()
     verify_queue(state, shared, digest, ids)
+    ids = state["tasks"]
     if state.get("catalog_groups"):
         raise ValueError("Store-only workers cannot consume a legacy split-catalog run")
     base = root / "data" / f"worker-batch-{index}"

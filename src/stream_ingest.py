@@ -110,14 +110,38 @@ def recovery_evidence(gh, run_id):
         raise ValueError("Recovery source lacks all 15 durable finalized workers")
     plan = [j for j in jobs if j["name"] == "檢查是否需要故障接手"]
     recovery = [j for j in jobs if j["name"].startswith("接手 01")]
-    ingest = [j for j in jobs if j["name"].startswith("第十六台")]
+    ingest = [j for j in jobs if j["name"].startswith(("第十六台", "16｜"))]
+    discovery_jobs = [j for j in jobs if j["name"].startswith("統一探索設定範圍")]
+    if len(discovery_jobs) != 1 or discovery_jobs[0]["conclusion"] != "success":
+        raise ValueError("Recovery source lacks successful discovery for its latest attempt")
     if (len(plan) != 1 or plan[0]["conclusion"] != "success"
             or not recovery or any(j["conclusion"] != "skipped" for j in recovery)
             or len(ingest) != 1 or ingest[0]["conclusion"] != "failure"):
         raise ValueError("Recovery requires original zero-recovery plan and failed ingest")
     # Never assign an old observation the date of the repair.
     batch = datetime.fromisoformat(ingest[0]["started_at"].replace("Z", "+00:00")).astimezone(TW).strftime("%Y%m%d%H%M%S")
-    return run["head_sha"], run["run_attempt"], batch
+    return (run["head_sha"], run["run_attempt"], batch,
+            discovery_jobs[0]["started_at"], discovery_jobs[0]["completed_at"])
+
+
+def select_feed_artifact(artifacts, *, epoch=None, started_at=None, completed_at=None):
+    """Select the current SB epoch, or the exact discovery job time on legacy recovery."""
+    prefix = "foodradar-shared-feed-"
+    if epoch is not None:
+        if re.fullmatch(r"[a-f0-9]{16}", epoch) is None:
+            raise ValueError("Invalid SB epoch")
+        matches = [a for a in artifacts if a["name"] == prefix + epoch and not a["expired"]]
+    else:
+        if not started_at or not completed_at:
+            raise ValueError("Missing exact discovery job time for recovery")
+        start = datetime.fromisoformat(started_at.replace("Z", "+00:00"))
+        end = datetime.fromisoformat(completed_at.replace("Z", "+00:00"))
+        matches = [a for a in artifacts if re.fullmatch(prefix + r"[a-f0-9]{16}", a["name"])
+                   and not a["expired"]
+                   and start <= datetime.fromisoformat(a["created_at"].replace("Z", "+00:00")) <= end]
+    if len(matches) != 1:
+        raise ValueError("Missing or ambiguous Feed evidence for the selected batch")
+    return matches[0]
 
 
 def read_worker(archive, names, state, artifact, expected, writer, reports_dir):
@@ -201,9 +225,14 @@ def run(source_run_id=None):
         raise ValueError("Invalid source run ID")
     gh = GitHubSource(os.environ["GITHUB_REPOSITORY"], os.environ["GH_TOKEN"])
     if reuse:
-        sha, attempt, batch = recovery_evidence(gh, source_run)
+        sha, attempt, batch, discovery_start, discovery_end = recovery_evidence(gh, source_run)
+        state = None
     else:
         sha, attempt, batch = os.environ["GITHUB_SHA"], int(os.environ.get("GITHUB_RUN_ATTEMPT", "1")), None
+        # Read the only live store roster before selecting any GitHub artifact.
+        state = runtime_queue().read()
+        if state["run_id"] != source_run or state["source_sha"] != sha:
+            raise ValueError("SB task pool belongs to another crawl")
     stage = ROOT / "data/raw-stage"
     stage.mkdir(parents=True, exist_ok=False)
     reports_dir = ROOT / "data/worker-summaries"
@@ -211,10 +240,9 @@ def run(source_run_id=None):
     discovery = ROOT / "data/discovery"
     discovery.mkdir(parents=True, exist_ok=False)
     artifacts = gh.pages("/actions/runs/" + source_run + "/artifacts", "artifacts")
-    feeds = [a for a in artifacts if a["name"].startswith("foodradar-shared-feed-") and not a["expired"]]
-    if len(feeds) != 1:
-        raise ValueError("Missing or ambiguous immutable discovery artifact")
-    with gh.zip(feeds[0], stage) as (z, names):
+    feed = (select_feed_artifact(artifacts, started_at=discovery_start, completed_at=discovery_end)
+            if reuse else select_feed_artifact(artifacts, epoch=state["epoch"]))
+    with gh.zip(feed, stage) as (z, names):
         for name in names:
             if name != "discovery.json" and not (name.startswith("raw/feed/") and name.endswith(".body")):
                 raise ValueError("Unexpected feed ZIP member: " + name)
@@ -230,14 +258,14 @@ def run(source_run_id=None):
             state = {"run_id": source_run, "source_sha": sha, "epoch": digest[:16]}
             accepted = None
         else:
-            state = runtime_queue().read()
             verify_queue(state, shared, digest, ids)
+            ids = state["tasks"]
             if state["pending"] or state["leased"] or state.get("local_done") or state.get("catalog_groups") or set(state["completed"]) != set(ids):
                 raise ValueError("Task pool not fully finalized as whole stores")
             accepted = defaultdict(dict)
             for sid, lease in state["completed"].items():
                 accepted[lease["batch_name"]][sid] = lease
-    if feeds[0]["name"] != "foodradar-shared-feed-" + state["epoch"]:
+    if feed["name"] != "foodradar-shared-feed-" + state["epoch"]:
         raise ValueError("Discovery artifact epoch mismatch")
     workers = [a for a in artifacts if a["name"].startswith("fr-worker-" + state["epoch"] + "-") and not a["expired"]]
     if len({a["name"] for a in workers}) != len(workers):
@@ -302,7 +330,7 @@ def run(source_run_id=None):
         (folder / "shard.json").write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
     verified=merge_shards(config, parts, count=15, discovery_file=discovery_file, upload_raw=True,
                  prepared_archive=archive_path, verified_checks=checks_by_worker,
-                 batch_override=batch)
+                 batch_override=batch, expected_store_ids=ids)
     if not reuse and source_run==os.environ.get("GITHUB_RUN_ID"):
         receipt={"source_run_id":str(source_run),"source_sha":os.environ["GITHUB_SHA"],
                  "batch_id":verified["batch"],"stores":verified["captured_stores"]}

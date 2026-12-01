@@ -1,0 +1,154 @@
+"""Persist Feed HTTP evidence, not a second production task roster.
+
+Supabase owns the store task roster and priority. Store request metadata is
+reconstructed from the unchanged original HTTP bodies; no Uber calls are made.
+Legacy manifests remain readable for old Raw recovery and offline fixtures.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import uuid
+from pathlib import Path
+
+from discovery_coverage import merge_store_points, validate_points
+from feed_core import extract_stores_from_feed
+from menu_core import canonical_store_uuid
+
+ROSTER_SOURCE = "sb"
+PRIVATE_FIELDS = {"stores", "workload_weights", "section_workload_weights"}
+PAGE_NAME = re.compile(r"page-(\d{4,})-attempt-(\d{2,})-status-(\d+)\.body")
+
+
+def compact_bytes(manifest):
+    if manifest.get("roster_source") != ROSTER_SOURCE:
+        raise ValueError("Not an SB discovery evidence manifest")
+    return json.dumps({k: v for k, v in manifest.items() if k not in PRIVATE_FIELDS},
+                      ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+
+
+def manifest_digest(path, manifest=None):
+    raw = path.read_bytes()
+    doc = json.loads(raw) if manifest is None else manifest
+    return hashlib.sha256(compact_bytes(doc) if doc.get("roster_source") == ROSTER_SOURCE
+                          else raw).hexdigest()
+
+
+def reconstruct_stores(manifest, raw_root):
+    """Read the actual accepted Feed pages in the same order as discovery."""
+    coverage = manifest["discovery_coverage"]
+    points = validate_points(coverage["plan"])
+    reports = coverage["reports"]
+    if [p["id"] for p in points] != [r["point_id"] for r in reports]:
+        raise ValueError("Feed evidence point mismatch")
+    checks = manifest["raw_checksums"]
+    if not isinstance(checks, dict) or not checks:
+        raise ValueError("Missing original Feed HTTP evidence")
+    existing = {p.relative_to(raw_root).as_posix() for p in raw_root.rglob("*.body")}
+    if set(checks) != existing:
+        raise ValueError("Feed HTTP evidence file mismatch")
+    # Validate before interpreting even a single stored body.
+    for rel, digest in checks.items():
+        path = raw_root / rel
+        if hashlib.sha256(path.read_bytes()).hexdigest() != digest:
+            raise ValueError("Feed HTTP evidence checksum mismatch: " + rel)
+    all_stores = {}
+    for point, report in zip(points, reports):
+        pid = point["id"]
+        directory = raw_root / "feed" / "shard-00" / pid
+        by_page = {}
+        for file in directory.glob("*.body"):
+            match = PAGE_NAME.fullmatch(file.name)
+            if match is None:
+                raise ValueError("Unexpected Feed HTTP evidence filename")
+            page, attempt, status = map(int, match.groups())
+            by_page.setdefault(page, []).append((attempt, status, file))
+        if set(by_page) != set(range(1, report["pages"] + 1)):
+            raise ValueError("Feed HTTP evidence page gap")
+        found = {}
+        offset = 0
+        for page in range(1, report["pages"] + 1):
+            accepted = False
+            for _, status, file in sorted(by_page[page]):
+                if status != 200:
+                    continue
+                try:
+                    data = json.loads(file.read_bytes()).get("data")
+                    if not isinstance(data, dict) or "feedItems" not in data:
+                        continue
+                    meta = data.get("meta")
+                    if not isinstance(meta, dict) or not isinstance(meta.get("hasMore"), bool):
+                        continue
+                    items = data["feedItems"]
+                    extracted = extract_stores_from_feed(items)
+                except (ValueError, TypeError, KeyError, AttributeError, OverflowError):
+                    continue
+                # Match live scan_single_point, including metadata enrichment
+                # from earlier successful HTTP attempts whose pagination stalled.
+                for store in extracted:
+                    key = store["store_uuid"] or store["store_url"]
+                    if not key:
+                        continue
+                    if key not in found:
+                        found[key] = {**store, "discovered_points": [{
+                            "point_id": pid, "lat": point["latitude"],
+                            "lon": point["longitude"], "county": point.get("county", "台灣")} ]}
+                    else:
+                        for field in ("name", "store_lat", "store_lon", "rating_score", "rating_count", "image_url"):
+                            if store.get(field) and not found[key].get(field):
+                                found[key][field] = store[field]
+                next_offset = meta.get("offset", offset)
+                if meta["hasMore"] and (next_offset == offset or len(items) == 0):
+                    continue
+                if meta["hasMore"] != (page < report["pages"]):
+                    raise ValueError("Feed HTTP evidence pagination mismatch")
+                offset = next_offset
+                accepted = True
+                break
+            if not accepted:
+                raise ValueError("No accepted Feed HTTP response for page " + str(page))
+        if len(found) != report["stores"]:
+            raise ValueError("Feed HTTP evidence store count mismatch")
+        for item in found.values():
+            sid = str(uuid.UUID(canonical_store_uuid(item["store_uuid"], item["store_url"])))
+            if sid not in all_stores:
+                all_stores[sid] = {**item, "store_uuid": sid}
+            else:
+                merge_store_points(all_stores[sid], item)
+    if not all_stores:
+        raise ValueError("Empty reconstructed Feed evidence")
+    return [all_stores[sid] for sid in sorted(all_stores)]
+
+
+def read_manifest(path):
+    doc = json.loads(path.read_bytes())
+    if doc.get("roster_source") == ROSTER_SOURCE and "stores" not in doc:
+        if PRIVATE_FIELDS & doc.keys():
+            raise ValueError("Duplicate task data in published Feed evidence")
+        doc["stores"] = reconstruct_stores(doc, path.parent / "raw")
+    return doc
+
+
+def compact_for_upload(path):
+    doc = json.loads(path.read_bytes())
+    if doc.get("roster_source") != ROSTER_SOURCE:
+        raise ValueError("Refusing to upload a legacy duplicate task roster")
+    # Verify full metadata parity before deleting the transient local seed.
+    if reconstruct_stores(doc, path.parent / "raw") != doc["stores"]:
+        raise ValueError("Feed evidence reconstruction differs from seeded stores")
+    data = compact_bytes(doc)
+    if hashlib.sha256(data).hexdigest() != manifest_digest(path, doc):
+        raise ValueError("Feed evidence identity changed")
+    temp = path.with_suffix(".tmp")
+    temp.write_bytes(data)
+    os.replace(temp, path)
+    return hashlib.sha256(data).hexdigest()
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("path", type=Path)
+    print("FR_FEED_EVIDENCE_SHA256=" + compact_for_upload(parser.parse_args().path))

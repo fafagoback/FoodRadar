@@ -23,6 +23,7 @@ from menu_core import global_limiter
 from raw_capture import fetch_store_raw, CheckpointStorageError
 from catalog_broker import CatalogBroker, validate_group
 from artifact_budget import ArtifactBudget
+from discovery_evidence import manifest_digest, read_manifest, ROSTER_SOURCE
 
 HELPER = ROOT / ".github/actions/fr-dynamic-crawl/artifact.cjs"
 
@@ -37,9 +38,11 @@ def runtime_queue():
 
 
 def shared_identity(path):
-    raw = path.read_bytes()
-    shared = json.loads(raw)
-    digest = hashlib.sha256(raw).hexdigest()
+    shared = read_manifest(path)
+    digest = manifest_digest(path, shared)
+    if (shared.get("roster_source") == ROSTER_SOURCE
+            and shared.get("run_attempt") != int(os.environ.get("GITHUB_RUN_ATTEMPT", "1"))):
+        raise ValueError("Feed evidence belongs to another run attempt")
     if (shared.get("assignment_mode") != "dynamic"
             or shared.get("owner_count") != 15 or shared.get("ownership") is not None
             or shared.get("run_id") != os.environ.get("GITHUB_RUN_ID")

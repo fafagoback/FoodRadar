@@ -29,6 +29,7 @@ from release_policy import failure_budget_allows
 from worker_threads import MAX_WORKER_THREADS, run_fixed
 from crawl_batches import plan_batches, MAX_BATCHES, MAX_PARALLEL
 from crawl_transport import TransportPool
+from discovery_evidence import manifest_digest, read_manifest, ROSTER_SOURCE
 
 ROOT = Path(__file__).resolve().parents[1]
 TW = timezone(timedelta(hours=8))
@@ -263,19 +264,21 @@ def save_shared_discovery(config: dict, root: Path = ROOT, dynamic=False):
         "feed_pages": pages, "stores": [stores[sid] for sid in sorted(stores)],
         "raw_checksums": bodies, "discovery_coverage":coverage,
     }
+    if dynamic and os.environ.get("FR_QUEUE_BACKEND") == "sb":
+        manifest["roster_source"] = ROSTER_SOURCE
+        manifest["run_attempt"] = int(os.environ.get("GITHUB_RUN_ATTEMPT", "1"))
     path = folder / "discovery.json"
     path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf8")
     print("FOODRADAR_SHARED_FEED=" + json.dumps({
         "shops": len(stores), "feed_pages": pages, "raw_bodies": len(bodies),
-        "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+        "sha256": manifest_digest(path, manifest),
     }, ensure_ascii=False), flush=True)
     return manifest
 
 
 def load_shared_discovery(path: Path, config: dict, raw: Path, shard: int):
     """Validate identical, checksum-verified original feed data in each worker."""
-    manifest_bytes = path.read_bytes()
-    manifest = json.loads(manifest_bytes)
+    manifest = read_manifest(path)
     if (manifest.get("format") != "foodradar-shared-feed-v1"
             or manifest.get("run_id") != os.getenv("GITHUB_RUN_ID", "local")
             or manifest.get("source_sha") != os.getenv("GITHUB_SHA", "local")
@@ -337,7 +340,7 @@ def load_shared_discovery(path: Path, config: dict, raw: Path, shard: int):
         if destination.exists():
             raise FileExistsError("Discovery HTTP Raw already exists in shard zero")
         shutil.copytree(feed_root / "feed", destination)
-    return stores, manifest["feed_pages"], hashlib.sha256(manifest_bytes).hexdigest(), ownership
+    return stores, manifest["feed_pages"], manifest_digest(path, manifest), ownership
 
 
 def capture_shard(config: dict, index: int, count: int, root: Path = ROOT,
@@ -529,7 +532,7 @@ def merge_shards(config: dict, input_dir: Path, count: int = 15,
                  repair_missing: bool = False, strict: bool = False,
                  discovery_file: Path | None = None,
                  prepared_archive: Path | None = None, verified_checks=None,
-                 batch_override: str | None = None):
+                 batch_override: str | None = None, expected_store_ids=None):
     if (prepared_archive is None) != (verified_checks is None):
         raise ValueError("Prepared archive requires verified worker checks")
     if not 1 <= count <= MAX_BATCHES:
@@ -617,12 +620,20 @@ def merge_shards(config: dict, input_dir: Path, count: int = 15,
                 or any(x != shared_ownership_maps[0] for x in shared_ownership_maps)):
             raise ValueError("Matrix workers used different discovery lists or checksums")
     if discovery_file is not None:
-        expected_digest = hashlib.sha256(discovery_file.read_bytes()).hexdigest()
+        expected_digest = manifest_digest(discovery_file)
         if shared_digests != {expected_digest}:
             raise ValueError("Worker results do not match current discovery digest")
         expected = json.loads(discovery_file.read_bytes())
+        if expected.get("roster_source") == ROSTER_SOURCE and "stores" not in expected:
+            if expected_store_ids is None:
+                raise ValueError("Missing authoritative SB roster for compact Feed evidence")
+            expected_ids = set(expected_store_ids)
+        else:
+            expected_ids = {s["store_uuid"] for s in expected["stores"]}
+            if expected_store_ids is not None and expected_ids != set(expected_store_ids):
+                raise ValueError("Legacy Feed roster differs from authoritative roster")
         if (run_ids != {expected.get("run_id")} or source_shas != {expected.get("source_sha")}
-                or {s["store_uuid"] for s in expected["stores"]} != all_discovered
+                or expected_ids != all_discovered
                 or expected["owner_count"] != count
                 or (expected.get("assignment_mode") != "dynamic"
                     and shared_ownership_maps[0] != expected["ownership"])
