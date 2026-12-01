@@ -437,6 +437,10 @@ REVIEWED_FRAMED_RAW_TRANSITIONS = {
         "229c8ad3fee0031b6fb290092f01c7eb86fdd6742a05c4e449c44e109a38ba9d",
         "03ff7191e793860b924c7ba1e95110bc485454b3b01197d4e7a4dada323529fc",
     ),
+    "hub-google/Foodradar-TW": (
+        "03188ab6f4d72fe17ff7aa556202aa4e9832aa77387d8f004c6df4010b13bdbb",
+        "73999c831d541318c7c14377aa17b459e2394ff7549d991a17ceb50d334809d6",
+    ),
 }
 
 def compatible_direct_contract(meta,root=ROOT):
