@@ -20,7 +20,8 @@ import requests
 from crawl_queue import artifact_name
 from distributed_crawl import ROOT, TW, load_shared_discovery, merge_shards
 from dynamic_crawl import shared_identity, verify_queue, runtime_queue, validate_task_document, worker_reports
-from raw_io import RawWriter, digest_file, disk_report, safe_name
+from raw_archive import FramedRawWriter
+from raw_io import digest_file, disk_report, safe_name
 
 
 class GitHubSource:
@@ -169,9 +170,9 @@ def read_worker(archive, names, state, artifact, expected, writer, reports_dir):
         raise ValueError("Worker roster or summary is not whole-store capture")
     if expected is not None and set(records) != set(expected):
         raise ValueError("Artifact differs from finalized task pool roster")
-    # Group ZIP members once, not an O(number of stores * files) scan.
+    has_framed = "worker.frames.zst" in names and "worker.index.json" in names
     folders = defaultdict(set)
-    for path in names - {"batch.json", "summary.json"}:
+    for path in names - {"batch.json", "summary.json", "worker.frames.zst", "worker.index.json"}:
         pieces = path.split("/", 2)
         if len(pieces) != 3 or pieces[0] != "tasks":
             raise ValueError("Unexpected worker ZIP member: " + path)
@@ -194,23 +195,35 @@ def read_worker(archive, names, state, artifact, expected, writer, reports_dir):
         doc = json.loads(archive.read(prefix + "task.json"))
         claimed = doc["responses"]
         actual_names = folders[folder]
-        if actual_names != {"task.json"} | {"raw/" + key for key in claimed}:
+        expected_set = {"task.json"} if has_framed else ({"task.json"} | {"raw/" + key for key in claimed})
+        if actual_names != expected_set:
             raise ValueError("Task ZIP member list mismatch")
         validate_task_document(doc, state, sid, lease, claimed)
         if doc["store"].get("catalog_deferred") or doc["store"].get("catalog_deferred_children"):
             raise ValueError("Deferred catalogs are not whole-store results")
-        # Store metadata first, followed by its catalog pages. Physical order
-        # follows manifest order, enabling local indexed reads during replay.
-        ordered = sorted(claimed, key=lambda key: (key != doc["store"].get("response_path"), key))
-        for relative in ordered:
-            if relative in checks:
+        if not has_framed:
+            ordered = sorted(claimed, key=lambda key: (key != doc["store"].get("response_path"), key))
+            members = [(rel, archive.read(prefix + "raw/" + rel), claimed[rel]) for rel in ordered]
+            writer.add_store_group(sid, members)
+        for rel, sha in claimed.items():
+            if rel in checks:
                 raise ValueError("Duplicate raw body within worker")
-            body = archive.read(prefix + "raw/" + relative)
-            writer.add(relative, body, claimed[relative])
-            checks[relative] = claimed[relative]
+            checks[rel] = sha
         stores.append(doc["store"])
     if set(folders) != expected_folders:
         raise ValueError("Unexpected or missing task folders")
+    if has_framed:
+        worker_index = json.loads(archive.read("worker.index.json"))
+        if set(worker_index.get("stores") or {}) != set(records):
+            raise ValueError("Worker frame index store roster mismatch")
+        with tempfile.NamedTemporaryFile(dir=reports_dir.parent, suffix=".frames.zst", delete=False) as tf:
+            tmp_frames = Path(tf.name)
+            with archive.open("worker.frames.zst") as src:
+                shutil.copyfileobj(src, tf, length=1024 * 1024)
+        try:
+            writer.append_verified_worker_frames(tmp_frames, worker_index, checks)
+        finally:
+            tmp_frames.unlink(missing_ok=True)
     folder = reports_dir / name
     folder.mkdir(parents=True, exist_ok=False)
     (folder / "summary.json").write_text(json.dumps(summary), encoding="utf-8")
@@ -279,11 +292,12 @@ def run(source_run_id=None):
             raise ValueError("Finalized worker artifact is missing")
     workers.sort(key=lambda a: tuple(map(int, re.search(r"-(\d+)-w(\d+)$", a["name"]).groups())))
     owners, by_worker, checks_by_worker = {}, defaultdict(list), defaultdict(dict)
-    archive_path = stage / "capture.tar.gz"
+    archive_path = stage / "capture.frames.zst"
+    index_path = stage / "capture.index.json.zst"
     disk_report("before_stream", stage, source_run=source_run, reuse=reuse)
-    with RawWriter(archive_path) as writer:
-        for name, checksum in shared["raw_checksums"].items():
-            writer.add(name, (discovery / "raw" / name).read_bytes(), checksum)
+    with FramedRawWriter(archive_path, index_path) as writer:
+        for name, checksum in sorted(shared["raw_checksums"].items()):
+            writer.add_non_db(name, (discovery / "raw" / name).read_bytes(), checksum)
             checks_by_worker[0][name] = checksum
         shutil.rmtree(discovery / "raw")
         for a in workers:
@@ -307,6 +321,7 @@ def run(source_run_id=None):
                         archive_bytes=archive_path.stat().st_size)
         if set(owners) != set(ids):
             raise ValueError("Worker artifacts do not cover exactly the original discovery roster")
+        writer.finalize(batch_id=batch or "")
         response_checks = writer.checks
         raw_bytes = writer.raw_bytes
     disk_report("archive_complete", stage, raw_bytes=raw_bytes,
@@ -351,7 +366,7 @@ def run(source_run_id=None):
             if not sha256 or sha256 != existing["archive_sha256"]:
                 raise ValueError("Existing HF Raw archive SHA256 not verified")
     verified=merge_shards(config, parts, count=15, discovery_file=discovery_file, upload_raw=existing is None,
-                 prepared_archive=archive_path, verified_checks=checks_by_worker,
+                 prepared_archive=archive_path, prepared_index=index_path, verified_checks=checks_by_worker,
                  batch_override=batch, expected_store_ids=ids)
     receipt={"source_run_id":str(source_run),"source_sha":sha,
              "batch_id":verified["batch"],"stores":verified["captured_stores"],

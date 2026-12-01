@@ -39,7 +39,10 @@ def runtime_queue():
 
 def shared_identity(path):
     shared = read_manifest(path)
-    digest = manifest_digest(path, shared)
+    if shared.get("format") == "foodradar-worker-roster-v1":
+        digest = shared["epoch"]
+    else:
+        digest = manifest_digest(path, shared)
     if (shared.get("roster_source") == ROSTER_SOURCE
             and shared.get("run_attempt") != int(os.environ.get("GITHUB_RUN_ATTEMPT", "1"))):
         raise ValueError("Feed evidence belongs to another run attempt")

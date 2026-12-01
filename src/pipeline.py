@@ -55,9 +55,12 @@ def raw_manifest_should_replay(meta: dict, manifest_path: str, folder: str) -> b
         return False
     if not (is_complete or is_partial):
         raise ValueError(f"Invalid immutable Raw completeness marker: {manifest_path}")
-    if (meta.get("format") != "foodradar-immutable-http-body-v1"
+    if (meta.get("format") not in ("foodradar-immutable-http-body-v1", "foodradar-immutable-http-body-v2")
             or not str(meta.get("archive_path") or "").startswith(f"{folder}/{batch}/")):
         raise ValueError(f"Invalid immutable Raw source path: {manifest_path}")
+    if meta.get("format") == "foodradar-immutable-http-body-v2":
+        if not str(meta.get("index_path") or "").startswith(f"{folder}/{batch}/") or not meta.get("index_sha256"):
+            raise ValueError(f"Invalid framed Raw index path: {manifest_path}")
     if is_partial:
         from release_policy import validate_partial_manifest
         validate_partial_manifest(meta)

@@ -41,8 +41,8 @@ def obsolete(files, protected):
                   if CANDIDATE.fullmatch(path) and path not in protected)
 
 def prune(api,*,dry=False):
-    if REPO!="hub-google/FoodRadar":
-        raise ValueError("Only FR SQL previews may be pruned here")
+    if REPO not in ("hub-google/FoodRadar","hub-google/Foodradar-TW"):
+        raise ValueError("Only FR/FRT SQL previews may be pruned here")
     config()
     revision,files=snapshot(api)
     keep=referenced(files,lambda name:read(name,revision))

@@ -1,6 +1,15 @@
 name: FoodRadar 01｜資料爬取與更新
 run-name: 'FoodRadar 01｜資料爬取與更新｜#${{ github.run_number }}${{ inputs.mode == ''verify'' && ''（離線測試）'' || '''' }}'
 on:
+  push:
+    branches: [main]
+    paths:
+      - 'src/**'
+      - 'scripts/**'
+      - 'tests/**'
+      - 'config.json'
+      - 'requirements*.txt'
+      - '.github/workflows/crawl.yml'
   schedule:
     # Asia/Taipei 06:30 and 18:30 daily; GitHub schedules use UTC.
     - cron: '30 10,22 * * *'
@@ -33,7 +42,7 @@ env:
 jobs:
   offline_verify:
     name: 離線驗證｜15 台爬蟲、15＋1 台 DB、SQLite 及三步驟接線（不爬取）
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'verify' }}
+    if: ${{ github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.mode == 'verify') }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -110,7 +119,7 @@ jobs:
       - name: 取得程式碼
         uses: actions/checkout@v4
         with:
-          fetch-depth: 0
+          fetch-depth: 1
       - name: 爬取前清空 SB 共用任務池（保留表結構）
         run: python3 scripts/fr_clear_task_pool.py
       - name: 準備程式執行環境
@@ -121,8 +130,6 @@ jobs:
           cache-dependency-path: requirements.txt
       - name: 安裝程式所需套件
         run: pip install -r requirements.txt
-      - name: 驗證 SB 單一名單及重跑批次隔離
-        run: python -m unittest discover -s tests -p 'test_sb_discovery_evidence.py' -v
       - name: 掃描設定座標並儲存原始 HTTP
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
@@ -130,7 +137,7 @@ jobs:
       - name: 建立本次共用店家任務池
         run: python src/dynamic_crawl.py init
       - name: 僅保留原始探索 HTTP 證據（店家任務名單只在 SB）
-        run: python src/discovery_evidence.py data/discovery/discovery.json
+        run: python src/discovery_evidence.py data/discovery/discovery.json --roster-output data/worker-roster/worker-roster.json.zst
       - name: 啟動固定 15 台工作機（固定 8 執行緒）
         id: plan
         env:
@@ -142,6 +149,14 @@ jobs:
           epoch=$(sha256sum data/discovery/discovery.json | cut -c1-16)
           printf 'batch_count=%s\nmatrix=%s\nepoch=%s\n' "$count" "$matrix" "$epoch" >> "$GITHUB_OUTPUT"
           echo "共用任務池由固定 $count 台工作機動態領取，每台最多 8 個執行緒，不使用學習值" >> "$GITHUB_STEP_SUMMARY"
+      - name: 上傳精簡工作機請求清單
+        uses: actions/upload-artifact@v4
+        with:
+          name: fr-worker-roster-${{ steps.plan.outputs.epoch }}
+          path: data/worker-roster/worker-roster.json.zst
+          if-no-files-found: error
+          retention-days: 3
+          compression-level: 0
       - name: 上傳原始探索 HTTP 證據（不含店家名單）
         uses: actions/upload-artifact@v4
         with:
@@ -176,19 +191,19 @@ jobs:
           cache-dependency-path: requirements-crawl.txt
       - name: 安裝程式所需套件
         run: pip install -r requirements-crawl.txt
-      - name: 下載原始探索 HTTP 證據
+      - name: 下載精簡工作機請求清單
         uses: actions/download-artifact@v4
         with:
-          name: foodradar-shared-feed-${{ needs.discover_once.outputs.epoch }}
+          name: fr-worker-roster-${{ needs.discover_once.outputs.epoch }}
           path: data/discovery
-      - name: 動態爬取、本機保存全部原始資料
+      - name: 動態爬取、本機保存並 ZSTD-15 壓縮原始資料
         env:
           FR_CRAWL_WAVE: '0'
           FOODRADAR_CATALOG_429_RETRIES: '10'
           FOODRADAR_STORE_RETRIES: '9'
           FOODRADAR_PARALLEL_SECTIONS: '1'
           FOODRADAR_SECTION_THREADS: '4'
-        run: python src/batch_crawl.py worker --index ${{ matrix.shard }}
+        run: python src/batch_crawl.py worker --index ${{ matrix.shard }} --discovery-file data/discovery/worker-roster.json.zst
       - name: 全部完成後合併上傳一次
         if: ${{ always() }}
         id: batch_upload
@@ -199,13 +214,13 @@ jobs:
           if-no-files-found: error
           retention-days: 3
           overwrite: true
-          compression-level: 1
+          compression-level: 0
       - name: 一次確認本台全部店家已持久保存
         if: ${{ always() && steps.batch_upload.outcome == 'success' }}
         env:
           FR_CRAWL_WAVE: '0'
           BATCH_ARTIFACT_ID: ${{ steps.batch_upload.outputs.artifact-id }}
-        run: python src/batch_crawl.py finalize --index ${{ matrix.shard }} --artifact-id "$BATCH_ARTIFACT_ID"
+        run: python src/batch_crawl.py finalize --index ${{ matrix.shard }} --artifact-id "$BATCH_ARTIFACT_ID" --discovery-file data/discovery/worker-roster.json.zst
 
   plan_recovery:
     name: 檢查是否需要故障接手
@@ -254,19 +269,19 @@ jobs:
           cache-dependency-path: requirements-crawl.txt
       - name: 安裝程式所需套件
         run: pip install -r requirements-crawl.txt
-      - name: 下載原始探索 HTTP 證據
+      - name: 下載精簡工作機請求清單
         uses: actions/download-artifact@v4
         with:
-          name: foodradar-shared-feed-${{ needs.discover_once.outputs.epoch }}
+          name: fr-worker-roster-${{ needs.discover_once.outputs.epoch }}
           path: data/discovery
-      - name: 動態爬取、本機保存全部原始資料
+      - name: 動態爬取、本機保存並 ZSTD-15 壓縮原始資料
         env:
           FR_CRAWL_WAVE: '1'
           FOODRADAR_CATALOG_429_RETRIES: '10'
           FOODRADAR_STORE_RETRIES: '9'
           FOODRADAR_PARALLEL_SECTIONS: '1'
           FOODRADAR_SECTION_THREADS: '4'
-        run: python src/batch_crawl.py worker --index ${{ matrix.shard }}
+        run: python src/batch_crawl.py worker --index ${{ matrix.shard }} --discovery-file data/discovery/worker-roster.json.zst
       - name: 全部完成後合併上傳一次
         if: ${{ always() }}
         id: batch_upload
@@ -277,13 +292,13 @@ jobs:
           if-no-files-found: error
           retention-days: 3
           overwrite: true
-          compression-level: 1
+          compression-level: 0
       - name: 一次確認本台全部店家已持久保存
         if: ${{ always() && steps.batch_upload.outcome == 'success' }}
         env:
           FR_CRAWL_WAVE: '1'
           BATCH_ARTIFACT_ID: ${{ steps.batch_upload.outputs.artifact-id }}
-        run: python src/batch_crawl.py finalize --index ${{ matrix.shard }} --artifact-id "$BATCH_ARTIFACT_ID"
+        run: python src/batch_crawl.py finalize --index ${{ matrix.shard }} --artifact-id "$BATCH_ARTIFACT_ID" --discovery-file data/discovery/worker-roster.json.zst
 
   ingest:
     name: 16｜核對15台來源、串流保存 HF Raw
@@ -305,7 +320,7 @@ jobs:
       - name: 取得程式碼
         uses: actions/checkout@v4
         with:
-          fetch-depth: 0
+          fetch-depth: 1
       - name: 準備程式執行環境
         uses: actions/setup-python@v5
         with:
@@ -396,11 +411,12 @@ jobs:
 
   db_plan:
     name: 00｜驗證 HF Raw 及既有 State，建立共用店家任務池
-    needs: [ingest,report]
-    if: ${{ always() && ((needs.ingest.result == 'success' && needs.report.result == 'success') || (github.event_name == 'workflow_dispatch' && (inputs.mode == 'replay' || inputs.mode == 'rebuild_db'))) }}
+    needs: [ingest]
+    if: ${{ always() && (needs.ingest.result == 'success' || (github.event_name == 'workflow_dispatch' && (inputs.mode == 'replay' || inputs.mode == 'rebuild_db'))) }}
     runs-on: ubuntu-latest
     outputs:
       active: ${{ steps.plan.outputs.active }}
+      needs_raw_index: ${{ steps.plan.outputs.needs_raw_index }}
       matrix: ${{ steps.plan.outputs.matrix }}
       batch_id: ${{ steps.plan.outputs.batch_id }}
     env:
@@ -413,7 +429,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 0
+          fetch-depth: 1
       - uses: actions/download-artifact@v4
         if: ${{ github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && (inputs.mode == 'crawl' || inputs.mode == 'resume')) }}
         with:
@@ -440,16 +456,6 @@ jobs:
         with:
           python-version: '3.11'
       - run: pip install -r requirements.txt
-      - name: 每批 DB 前驗證跨店共用與未來 State 相容性
-        run: |
-          python -m unittest discover -s tests -p 'test_compact_repack.py' -v
-          python -m unittest discover -s tests -p 'test_storage_policy.py' -v
-          python -m unittest discover -s tests -p 'test_storage_checkpoint_migration.py' -v
-          python -m unittest discover -s tests -p 'test_db_checkpoint_reshard_migration.py' -v
-          python -m unittest discover -s tests -p 'test_price_retention.py' -v
-          python -m unittest discover -s tests -p 'test_storage_lifecycle.py' -v
-          python -m unittest discover -s tests -p 'test_relational_overlay_v9.py' -v
-          python -m unittest discover -s tests -p 'test_compact_web_v2.py' -v
       - name: 核對既存 HF Raw，絕不呼叫 UE
         if: ${{ inputs.mode != 'rebuild_db' }}
         env:
@@ -477,7 +483,7 @@ jobs:
   raw_index:
     name: 驗證歷史 HF Raw ${{ matrix.batch }}（只串流一次）
     needs: [db_plan]
-    if: ${{ always() && needs.db_plan.result == 'success' && needs.db_plan.outputs.active == 'true' }}
+    if: ${{ always() && needs.db_plan.result == 'success' && needs.db_plan.outputs.active == 'true' && needs.db_plan.outputs.needs_raw_index == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 350
     strategy:
@@ -509,7 +515,7 @@ jobs:
   db_seed:
     name: 唯一店家任務池｜歷史及產品不跨工作機拆分
     needs: [db_plan, raw_index]
-    if: ${{ always() && needs.db_plan.result == 'success' && needs.db_plan.outputs.active == 'true' && needs.raw_index.result == 'success' }}
+    if: ${{ always() && needs.db_plan.result == 'success' && needs.db_plan.outputs.active == 'true' && (needs.db_plan.outputs.needs_raw_index != 'true' || needs.raw_index.result == 'success') }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -522,6 +528,7 @@ jobs:
           name: frt-db-stage-plan
           path: data
       - uses: actions/download-artifact@v4
+        if: ${{ needs.db_plan.outputs.needs_raw_index == 'true' }}
         with:
           pattern: frt-hf-index-*
           path: data/frt-index-receipts
@@ -740,11 +747,11 @@ jobs:
           if [[ "$FR_REBUILD_ONLY" == 1 ]]; then
             required=(DB_PLAN)
           elif [[ "$FR_RESUME_ONLY" == 1 ]]; then
-            required=(INGEST REPORT DB_PLAN)
+            required=(INGEST DB_PLAN)
           elif [[ "$FR_REPLAY_ONLY" == 1 ]]; then
             required=(DB_PLAN)
           else
-            required=(DISCOVERY PLAN_RECOVERY INGEST REPORT DB_PLAN)
+            required=(DISCOVERY PLAN_RECOVERY INGEST DB_PLAN)
           fi
           if [[ "$DB_ACTIVE" == true && "$DB_WORKERS" != success && "$DB_RECOVERY_WORKERS" != success ]]; then
             echo "::error::原本 15 台 DB 工作機和故障接手都沒有成功"

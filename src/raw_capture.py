@@ -41,10 +41,15 @@ from raw_io import seekable_archive, digest_file, disk_report
 
 
 @contextmanager
-def open_seekable_raw_archive(path):
+def open_seekable_raw_archive(path, index_path=None):
     """Seek within the compressed archive without expanding it to disk."""
-    with seekable_archive(path) as archive:
-        yield archive
+    if index_path is not None or Path(path).name.endswith(".frames.zst"):
+        from raw_archive import open_raw_archive
+        with open_raw_archive(path, index_path=index_path) as archive:
+            yield archive
+    else:
+        with seekable_archive(path) as archive:
+            yield archive
 
 
 def capture_response(directory: Path, filename: str, response) -> str:
@@ -217,7 +222,8 @@ def fetch_store_raw(store: dict, root: Path, max_retries: int = 5, session_facto
 def archive_and_upload(root: Path, config: dict, batch: str,
                        stores: list[dict], pages: int, complete: bool,
                        partial_replayable: bool = False, *,
-                       prepared_archive=None, verified_responses=None) -> dict:
+                       prepared_archive=None, prepared_index=None,
+                       verified_responses=None) -> dict:
     """Commit unmodified response bodies. Manifest is separate capture metadata."""
     from huggingface_hub import CommitOperationAdd, HfApi
 
@@ -231,8 +237,8 @@ def archive_and_upload(root: Path, config: dict, batch: str,
         from release_policy import require_failure_budget
         require_failure_budget(len(failed), len(stores))
     folder = config["hf_folder"].strip("/")
-    if config["hf_repo_id"] != "hub-google/FoodRadar" or folder != "Raw":
-        raise ValueError("Raw must go to independent hub-google/FoodRadar dataset /Raw")
+    if config["hf_repo_id"] not in ("hub-google/FoodRadar", "hub-google/Foodradar-TW") or folder != "Raw":
+        raise ValueError("Raw must go to dedicated FoodRadar/Foodradar-TW dataset /Raw")
     prefix = f"{folder}/{batch}"
     if (prepared_archive is None) != (verified_responses is None):
         raise ValueError("Prepared Raw must have verified responses")
@@ -245,8 +251,12 @@ def archive_and_upload(root: Path, config: dict, batch: str,
         names = list(responses)
     if not names:
         raise RuntimeError("No actual response bodies to archive")
+    is_framed = prepared_index is not None
+    raw_content_digest = hashlib.sha256(
+        json.dumps(responses, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
     record = {
-        "format": "foodradar-immutable-http-body-v1",
+        "format": "foodradar-immutable-http-body-v2" if is_framed else "foodradar-immutable-http-body-v1",
         "batch_id": batch,
         "complete": bool(complete),
         "partial_replayable": bool(partial_replayable),
@@ -256,6 +266,7 @@ def archive_and_upload(root: Path, config: dict, batch: str,
         "feed_pages": pages,
         "stores": stores,
         "responses": responses,
+        "raw_content_digest": raw_content_digest,
         "captured_count": len(names),
     }
     if prepared_archive is None:
@@ -266,8 +277,14 @@ def archive_and_upload(root: Path, config: dict, batch: str,
                 archive.add(path, arcname=path.relative_to(root).as_posix())
     else:
         archive_path = Path(prepared_archive)
-    record["archive_sha256"] = digest_file(archive_path)
-    record["archive_path"] = f"{prefix}/capture.tar.gz"
+    archive_sha = digest_file(archive_path)
+    record["archive_sha256"] = archive_sha
+    record["archive_path"] = f"{prefix}/capture.frames.zst" if is_framed else f"{prefix}/capture.tar.gz"
+    if is_framed:
+        index_path = Path(prepared_index)
+        record["frames_sha256"] = archive_sha
+        record["index_path"] = f"{prefix}/capture.index.json.zst"
+        record["index_sha256"] = digest_file(index_path)
     payload = json.dumps(record, ensure_ascii=False, separators=(",", ":")).encode()
     operations = [
         CommitOperationAdd(path_in_repo=record["archive_path"],
@@ -275,6 +292,9 @@ def archive_and_upload(root: Path, config: dict, batch: str,
         CommitOperationAdd(path_in_repo=f"{prefix}/manifest.json",
                            path_or_fileobj=payload),
     ]
+    if is_framed:
+        operations.append(CommitOperationAdd(
+            path_in_repo=record["index_path"], path_or_fileobj=str(prepared_index)))
     if complete:
         operations.append(CommitOperationAdd(
             path_in_repo=f"{folder}/latest.json", path_or_fileobj=payload))

@@ -9,7 +9,10 @@ import hashlib
 import io
 import json
 import os
-import resource
+try:
+    import resource
+except ImportError:
+    resource = None
 import shutil
 import sqlite3
 import sys
@@ -65,68 +68,73 @@ def merge_artifacts(directory, registry, working_file, plan, *, flush_every=250)
         for path in sorted(directory.glob("frt-db-output-*/stores.jsonl.zst")):
             artifact=path.parent.name
             artifacts+=1
-            with path.open("rb") as fp:
-                with zstd.ZstdDecompressor().stream_reader(fp) as stream:
-                    with io.TextIOWrapper(stream,encoding="utf-8") as records:
-                        for line in records:
-                            payload=line.encode("utf-8")
-                            record=json.loads(line)
-                            sid=record["store_uuid"]
-                            source=expected.get(sid)
-                            if source is None or source["artifact"]!=artifact:
-                                # A failed/recovered worker may have uploaded
-                                # uncommitted evidence, never ingest those rows.
-                                continue
-                            if sid in seen or hashlib.sha256(payload).hexdigest()!=source["sha256"]:
-                                raise ValueError("Duplicate or corrupted store contribution")
-                            shop=record.get("shop")
-                            if cutoff:
-                                retention=record.get("retention") or {}
-                                if retention.get("cutoff")!=cutoff or "frame" not in record:
-                                    raise ValueError("Missing common worker retention proof")
-                                counts["retired_observations"]+=int(retention["removed_observations"])
-                                for key,value in retention["lifecycle"].items():
-                                    counts[key]+=int(value)
-                                if record["frame"]:
-                                    offset,size,sha,compressed_sha=record["frame"]
-                                    if offset<0 or size<=0:
-                                        raise ValueError("Invalid worker State frame")
-                                    with (path.parent/"state.frames.zst").open("rb") as data:
-                                        data.seek(offset)
-                                        frame=data.read(size)
-                                    if len(frame)!=size or hashlib.sha256(frame).hexdigest()!=compressed_sha:
-                                        raise ValueError("Corrupted worker State frame")
-                                    shop=load_shop(sid,{sid:[0,size,sha]},lambda a,b:frame[a:a+b])
-                                    state_index[sid]=[final_pack.tell(),size,sha]
-                                    final_pack.write(frame)
-                            if shop:
-                                if shop[0]["store_uuid"]!=sid or any(
-                                    p["store_uuid"]!=sid for p in shop[1]):
-                                    raise ValueError("Cross-store product or quote")
-                                if any(str(quote[1])!=sid for quote in shop[2]):
-                                    raise ValueError("Cross-store price history")
-                                # Data is precomputed by 01-15; write only.
-                                part.put_shop(*shop)
-                                counts["stores"]+=1
-                                counts["products"]+=len(shop[1])
-                                counts["history_prices"]+=len(shop[2])
-                            else:
-                                counts["excluded_no_history"]+=1
-                            for batch, batch_count in record.get("counts",{}).items():
-                                if batch not in by_batch:
-                                    raise ValueError("Unknown historical batch in worker output")
-                                by_batch[batch].update(batch_count)
-                            seen.add(sid)
-                            if len(seen)%flush_every==0:
-                                part.flush()
-                                print("FRT_DB16_WRITE_PROGRESS="+json.dumps({
-                                    "stores_verified":len(seen),"total":len(expected),
-                                    "sqlite_bytes":working_file.stat().st_size,
-                                    "elapsed_seconds":round(time.monotonic()-started,2),
-                                    "peak_memory_mib":round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss/1024,1),
-                                    "cpu_seconds":round(time.process_time()-cpu_started,2),
-                                    "available_disk_gib":round(shutil.disk_usage(working_file.parent).free/1024**3,2)
-                                }),flush=True)
+            frames_path=path.parent/"state.frames.zst"
+            frames_fp=frames_path.open("rb") if frames_path.is_file() else None
+            try:
+                with path.open("rb") as fp:
+                    with zstd.ZstdDecompressor().stream_reader(fp) as stream:
+                        with io.TextIOWrapper(stream,encoding="utf-8") as records:
+                            for line in records:
+                                payload=line.encode("utf-8")
+                                record=json.loads(line)
+                                sid=record["store_uuid"]
+                                source=expected.get(sid)
+                                if source is None or source["artifact"]!=artifact:
+                                    # A failed/recovered worker may have uploaded
+                                    # uncommitted evidence, never ingest those rows.
+                                    continue
+                                if sid in seen or hashlib.sha256(payload).hexdigest()!=source["sha256"]:
+                                    raise ValueError("Duplicate or corrupted store contribution")
+                                shop=record.get("shop")
+                                if cutoff:
+                                    retention=record.get("retention") or {}
+                                    if retention.get("cutoff")!=cutoff or "frame" not in record:
+                                        raise ValueError("Missing common worker retention proof")
+                                    counts["retired_observations"]+=int(retention["removed_observations"])
+                                    for key,value in retention["lifecycle"].items():
+                                        counts[key]+=int(value)
+                                    if record["frame"]:
+                                        offset,size,sha,compressed_sha=record["frame"]
+                                        if offset<0 or size<=0 or frames_fp is None:
+                                            raise ValueError("Invalid worker State frame")
+                                        frames_fp.seek(offset)
+                                        frame=frames_fp.read(size)
+                                        if len(frame)!=size or hashlib.sha256(frame).hexdigest()!=compressed_sha:
+                                            raise ValueError("Corrupted worker State frame")
+                                        shop=load_shop(sid,{sid:[0,size,sha]},lambda a,b:frame[a:a+b])
+                                        state_index[sid]=[final_pack.tell(),size,sha]
+                                        final_pack.write(frame)
+                                if shop:
+                                    if shop[0]["store_uuid"]!=sid or any(
+                                        p["store_uuid"]!=sid for p in shop[1]):
+                                        raise ValueError("Cross-store product or quote")
+                                    if any(str(quote[1])!=sid for quote in shop[2]):
+                                        raise ValueError("Cross-store price history")
+                                    # Data is precomputed by 01-15; write only.
+                                    part.put_shop(*shop)
+                                    counts["stores"]+=1
+                                    counts["products"]+=len(shop[1])
+                                    counts["history_prices"]+=len(shop[2])
+                                else:
+                                    counts["excluded_no_history"]+=1
+                                for batch, batch_count in record.get("counts",{}).items():
+                                    if batch not in by_batch:
+                                        raise ValueError("Unknown historical batch in worker output")
+                                    by_batch[batch].update(batch_count)
+                                seen.add(sid)
+                                if len(seen)%flush_every==0:
+                                    part.flush()
+                                    print("FRT_DB16_WRITE_PROGRESS="+json.dumps({
+                                        "stores_verified":len(seen),"total":len(expected),
+                                        "sqlite_bytes":working_file.stat().st_size,
+                                        "elapsed_seconds":round(time.monotonic()-started,2),
+                                        "peak_memory_mib":round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss/1024,1) if resource else 0.0,
+                                        "cpu_seconds":round(time.process_time()-cpu_started,2),
+                                        "available_disk_gib":round(shutil.disk_usage(working_file.parent).free/1024**3,2)
+                                    }),flush=True)
+            finally:
+                if frames_fp is not None:
+                    frames_fp.close()
         if seen!=set(expected):
             missing=set(expected)-seen
             raise RuntimeError(f"DB 16 received incomplete durable worker results: {len(missing)} stores missing")
@@ -172,7 +180,7 @@ def merge_artifacts(directory, registry, working_file, plan, *, flush_every=250)
             "sqlite_uncompressed_bytes":working_file.stat().st_size,
             "run_seconds":round(time.monotonic()-started,3),
             "cpu_seconds":round(time.process_time()-cpu_started,3),
-            "peak_memory_mib":round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss/1024,1),
+            "peak_memory_mib":round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss/1024,1) if resource else 0.0,
         }
         return metrics
     finally:

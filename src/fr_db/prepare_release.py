@@ -5,6 +5,7 @@ No per-run compression experiments or arbitrary capacity target.
 from __future__ import annotations
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -33,7 +34,10 @@ def prepare(working_db, plan, directory):
     state_dir.mkdir(exist_ok=True)
     report=json.loads((working_db.parent/"report.json").read_text())
     for name in ("stores.pack.zst","stores.index.json.zst"):
-        shutil.copyfile(working_db.parent/"state"/name,state_dir/name)
+        src=working_db.parent/"state"/name
+        dst=state_dir/name
+        try:os.replace(src,dst)
+        except OSError:shutil.copyfile(src,dst)
     packed_index=read_index((state_dir/"stores.index.json.zst").read_bytes())
     state=open_collection([working_db])
     try:

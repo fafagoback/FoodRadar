@@ -84,7 +84,7 @@ def latest_raw_workload_weights(config, section_weights=None):
                 config["hf_repo_id"], config["hf_folder"].strip("/") + "/" + pointer,
                 repo_type="dataset", token=os.environ["HF_TOKEN"]))
             manifest = json.loads(latest.read_text(encoding="utf-8"))
-            if manifest.get("format") == "foodradar-immutable-http-body-v1":
+            if manifest.get("format") in ("foodradar-immutable-http-body-v1", "foodradar-immutable-http-body-v2"):
                 candidates.append(manifest)
         except Exception as exc:
             print("FOODRADAR_LOAD_POINTER_UNAVAILABLE=" + json.dumps({
@@ -133,7 +133,7 @@ def latest_raw_promotion_baseline(config):
                     repo, f"{folder}/{pointer}", repo_type="dataset",
                     token=os.environ["HF_TOKEN"]))
                 manifest = json.loads(blob.read_text(encoding="utf8"))
-                if manifest.get("format") == "foodradar-immutable-http-body-v1":
+                if manifest.get("format") in ("foodradar-immutable-http-body-v1", "foodradar-immutable-http-body-v2"):
                     candidates.append(manifest)
             except Exception as exc:
                 # A missing/corrupt optional pointer is not evidence of a
@@ -531,7 +531,9 @@ def merge_shards(config: dict, input_dir: Path, count: int = 15,
                  root: Path = ROOT, upload_raw: bool = True,
                  repair_missing: bool = False, strict: bool = False,
                  discovery_file: Path | None = None,
-                 prepared_archive: Path | None = None, verified_checks=None,
+                 prepared_archive: Path | None = None,
+                 prepared_index: Path | None = None,
+                 verified_checks=None,
                  batch_override: str | None = None, expected_store_ids=None):
     if (prepared_archive is None) != (verified_checks is None):
         raise ValueError("Prepared archive requires verified worker checks")
@@ -738,6 +740,7 @@ def merge_shards(config: dict, input_dir: Path, count: int = 15,
         options = {}
         if prepared_archive is not None:
             options = {"prepared_archive": prepared_archive,
+                       "prepared_index": prepared_index,
                        "verified_responses": {name: digest for m in metadata
                                               for name, digest in m["responses"].items()}}
         archive_and_upload(raw, config, batch, stores,

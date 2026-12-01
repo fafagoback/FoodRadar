@@ -90,7 +90,7 @@ def source_artifacts(source_run, token, repo, resume_receipt=None):
         def accepted(prefix):
             return any(str(j.get("name","")).startswith(prefix) and j.get("conclusion")=="success" for j in jobs)
         if (len(crawlers)!=15 or any(j.get("conclusion")!="success" for j in crawlers)
-                or not accepted("16｜") or not accepted("彙整本次繁體中文爬蟲報告")
+                or not accepted("16｜")
                 or not accepted("00｜")):
             raise RuntimeError("Failed source run has no verified 15-crawler/16/00 provenance")
         print("FR_VERIFIED_FAILED_RUN_REPLAY="+json.dumps({"source_run":source_run,

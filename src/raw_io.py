@@ -140,9 +140,10 @@ def local_verified_archive(config, meta, root):
     if not marker.is_file():
         return None
     row = json.loads(marker.read_text())
+    expected_sha = meta.get("frames_sha256") or meta.get("archive_sha256")
     if (row.get("repo_id") != config["hf_repo_id"]
             or row.get("archive_path") != meta.get("archive_path")
-            or row.get("sha256") != meta.get("archive_sha256")):
+            or row.get("sha256") != expected_sha):
         return None
     path = Path(row["local_path"])
     if not path.is_file() or digest_file(path) != row["sha256"]:

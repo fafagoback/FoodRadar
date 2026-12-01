@@ -10,7 +10,10 @@ import hashlib
 import io
 import json
 import os
-import resource
+try:
+    import resource
+except ImportError:
+    resource = None
 import shutil
 import sys
 import time
@@ -151,7 +154,7 @@ def work(index, plan):
         "history_prices":total_quotes,"failed_tasks":len(failed),"threads":threads,
         "run_seconds":round(time.monotonic()-started,3),"idle_seconds":round(idle,3),
         "cpu_seconds":round(time.process_time()-cpu_started,3),
-        "peak_memory_mib":round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss/1024,1),
+        "peak_memory_mib":round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss/1024,1) if resource else 0.0,
         "available_disk_gib":round(shutil.disk_usage(folder).free/(1024**3),2),
     }
     report = {"worker":index,"artifact":artifact,"source_run_id":run_id,

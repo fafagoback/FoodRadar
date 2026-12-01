@@ -52,7 +52,7 @@ def selection(paths,db_pointer,state_pointer,source_run,now=None):
             targets.add(path)
         if path.startswith("State/current/") and path != STATE_POINTER:
             targets.add(path)
-        if path.startswith(run_prefix):
+        if path.startswith("Stage/db/"):
             targets.add(path)
     if targets & ({live}|protected_state):
         raise ValueError("Cleanup would delete an active DB or state")

@@ -125,12 +125,26 @@ class StoreEvidence:
     def __init__(self, frames, read_range):
         self.frames = frames
         self.read_range = read_range
+        self._frame_cache = {}
 
     def getmembers(self):
         return [tarfile.TarInfo(name) for name in self.frames]
 
     def extractfile(self, member):
-        offset, size, _, original = self.frames[member.name]
+        entry = self.frames[member.name]
+        if len(entry) == 5:
+            foff, fsize, ioff, isize, _ = entry
+            key = (foff, fsize)
+            if key not in self._frame_cache:
+                compressed = self.read_range(foff, fsize)
+                if len(compressed) != fsize:
+                    raise ValueError("Truncated store evidence")
+                self._frame_cache[key] = zstandard.ZstdDecompressor().decompress(compressed)
+            body = self._frame_cache[key][ioff:ioff + isize]
+            if len(body) != isize:
+                raise ValueError("Store evidence size mismatch")
+            return io.BytesIO(body)
+        offset, size, _, original = entry
         compressed = self.read_range(offset, size)
         if len(compressed) != size:
             raise ValueError("Truncated store evidence")
@@ -150,7 +164,7 @@ def decode_store_task(task, read_range):
     documents = documents_from_hf_raw(
         StoreEvidence(frames, read_range),
         {"stores": task["captures"], "complete": True, "batch_id": task["batch_id"],
-         "responses": {name: frame[2] for name, frame in frames.items()}},
+         "responses": {name: (frame[4] if len(frame) == 5 else frame[2]) for name, frame in frames.items()}},
         quarantined_store_uuids=quarantined,
     )
     if len(documents) > 1:

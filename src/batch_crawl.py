@@ -76,9 +76,12 @@ def capture_worker(config, index, discovery_file, queue=None, root=ROOT,
     base = root / "data" / f"worker-batch-{index}"
     tasks = base / "tasks"
     tasks.mkdir(parents=True, exist_ok=False)
-    discovered, _, _, owners = load_shared_discovery(discovery_file, config, base, -1)
-    if owners is not None:
-        raise ValueError("Static ownership is not allowed")
+    if shared.get("format") == "foodradar-worker-roster-v1":
+        discovered = {s["store_uuid"]: s for s in shared["stores"]}
+    else:
+        discovered, _, _, owners = load_shared_discovery(discovery_file, config, base, -1)
+        if owners is not None:
+            raise ValueError("Static ownership is not allowed")
     wave = int(os.getenv("FR_CRAWL_WAVE", "0"))
     owner = f"{index}-{uuid.uuid4().hex}"
     # Fixed maximum, never read from Supabase or a prior run.
@@ -256,6 +259,25 @@ def capture_worker(config, index, discovery_file, queue=None, root=ROOT,
         (base / "batch.json").write_text(
             json.dumps(manifest, sort_keys=True), encoding="utf8"
         )
+        # Compress completed stores' raw bodies into ZSTD-15 frames locally on the worker.
+        if finished and not section_finished:
+            import shutil
+            from raw_archive import FramedRawWriter
+            with FramedRawWriter(base / "worker.frames.zst") as fw:
+                for sid, token in sorted(finished.items()):
+                    folder = tasks / artifact_name(state, sid, {"token": token})
+                    doc = json.loads((folder / "task.json").read_text(encoding="utf8"))
+                    claimed = doc["responses"]
+                    ordered = sorted(claimed, key=lambda k: (k != doc["store"].get("response_path"), k))
+                    members = [(rel, (folder / "raw" / rel).read_bytes(), claimed[rel]) for rel in ordered]
+                    fw.add_store_group(sid, members)
+                    shutil.rmtree(folder / "raw")
+                res = fw.finalize()
+            (base / "worker.index.json").write_text(
+                json.dumps({"format": "fr-worker-frames-v1", "stores": res["index"]["stores"]},
+                           ensure_ascii=False, separators=(",", ":")),
+                encoding="utf8",
+            )
     counts = dict(sorted(raw_http_counts.items()))
     recorded = sum(v for k, v in counts.items() if k != "retry_response")
     summary = {"run_id": state["run_id"], "source_sha": state["source_sha"],

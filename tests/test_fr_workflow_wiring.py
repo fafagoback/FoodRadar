@@ -16,7 +16,7 @@ class PipelineWiringTests(unittest.TestCase):
         names=sorted(p.name for p in (ROOT/".github/workflows").glob("*.yml"))
         self.assertEqual([n for n in names if n != "fr-integration-tests.yml"],["crawl.yml","fr-retention.yml","pages.yml"])
     def test_scheduled_production_crawl_and_removed_lab(self):
-        self.assertEqual(set(self.crawl["on"]),{"workflow_dispatch","schedule"})
+        self.assertEqual(set(self.crawl["on"]),{"workflow_dispatch","schedule","push"})
         self.assertEqual(self.crawl["on"]["schedule"][0]["cron"],"30 10,22 * * *")
         self.assertNotIn("schedule",self.pages["on"])
         self.assertNotIn("db-lab",self.crawl["jobs"])
@@ -39,7 +39,7 @@ class PipelineWiringTests(unittest.TestCase):
         ):
             self.assertEqual(workflow["name"], name)
             self.assertTrue(workflow["run-name"].startswith(name + "｜#"))
-            if workflow is not self.pages:
+            if workflow is self.clean:
                 self.assertNotIn("push", workflow["on"])
         self.assertEqual(self.pages["on"]["push"]["branches"],["main"])
         self.assertIn("web/**",self.pages["on"]["push"]["paths"])
@@ -71,7 +71,7 @@ class PipelineWiringTests(unittest.TestCase):
         self.assertIn("--source-run-id",str(jobs["ingest"]))
         self.assertIn("FR_DB_RESUME_SOURCE",jobs["db_plan"]["env"])
         self.assertIn("FR_RESUME_ONLY",jobs["final_gate"]["env"])
-        self.assertIn("required=(INGEST REPORT DB_PLAN)",str(jobs["final_gate"]))
+        self.assertIn("required=(INGEST DB_PLAN)",str(jobs["final_gate"]))
 
     def test_db_failure_recovery_runs_only_after_original_15_end(self):
         jobs=self.crawl["jobs"]

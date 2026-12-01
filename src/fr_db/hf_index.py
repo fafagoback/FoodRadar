@@ -62,7 +62,8 @@ def read_index(index_file):
     with zstd.ZstdDecompressor().stream_reader(index_file) as compressed:
         with io.TextIOWrapper(compressed, encoding="utf-8") as stream:
             result = json.load(stream)
-    if result.get("format") != "frt-store-evidence-index-v1" or not BATCH.fullmatch(result.get("batch_id", "")):
+    fmt = result.get("format")
+    if fmt not in ("frt-store-evidence-index-v1", "foodradar-raw-frames-index-v2") or not BATCH.fullmatch(result.get("batch_id", "")):
         raise ValueError("Invalid verified evidence index")
     if len(result.get("stores", {})) != len(set(result["stores"])):
         raise ValueError("Duplicated canonical stores")
@@ -70,10 +71,12 @@ def read_index(index_file):
 
 
 class RemoteRange:
-    """HTTP range reader for one immutable, checksum-addressed staging pack."""
+    """HTTP range reader for one immutable, checksum-addressed Raw/State/Stage pack."""
     def __init__(self, repo, path, token=None, session=None):
-        if (not (path.startswith("Stage/db/") or path.startswith("State/versions/"))
-                or ".." in path or not path.endswith(".zst")):
+        if (".." in path or not path.endswith(".zst") or not (
+                path.startswith("Stage/db/")
+                or path.startswith("State/versions/")
+                or re.fullmatch(r"Raw/\d{14}/capture\.frames\.zst", path))):
             raise ValueError("Unsafe staging path")
         self.url = "https://huggingface.co/datasets/" + quote(repo, safe="/") + "/resolve/main/" + quote(path, safe="/")
         self.session = session or requests.Session()

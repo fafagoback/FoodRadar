@@ -106,12 +106,24 @@ def plan(mode, through_batch, target, rebuild=False):
         selected=[]
     verified=[]
     weights,rosters={},{}
+    direct_raw={}
+    legacy_batches=[]
     for batch in selected:
         path=f"Raw/{batch}/manifest.json"
         manifest=json.loads(Path(hf_hub_download(repo,path,repo_type="dataset",token=token)).read_text())
         if not raw_manifest_should_replay(manifest,path,"Raw"):continue
         if manifest.get("batch_id")!=batch or not manifest.get("archive_sha256"):
             raise ValueError("Invalid HF Raw manifest identity")
+        if manifest.get("format")=="foodradar-immutable-http-body-v2":
+            direct_raw[batch]={
+                "format":"foodradar-raw-index-v2",
+                "batch_id":batch,
+                "frames":{"path":manifest["archive_path"],"sha256":manifest["frames_sha256"]},
+                "index":{"path":manifest["index_path"],"sha256":manifest["index_sha256"],
+                         "bytes":api.get_paths_info(repo,[manifest["index_path"]],repo_type="dataset")[0].size},
+            }
+        else:
+            legacy_batches.append(batch)
         tasks,_=manifest_tasks(manifest)
         rosters[batch]=set(tasks)
         verified.append(batch)
@@ -126,7 +138,8 @@ def plan(mode, through_batch, target, rebuild=False):
     if not run_id.isdecimal():
         raise ValueError("Invalid workflow identity")
     output = {"format":"frt-db-plan-v1", "source_run_id":run_id,
-              "selected_batches":selected, "previous":previous,
+              "selected_batches":selected, "direct_raw":direct_raw, "legacy_batches":legacy_batches,
+              "previous":previous,
               "batch_id":selected[-1] if selected else (previous or {}).get("batch_id"),
               "repo":repo}
     if active:
@@ -151,7 +164,8 @@ def plan(mode, through_batch, target, rebuild=False):
     if location := os.environ.get("GITHUB_OUTPUT"):
         with Path(location).open("a", encoding="utf-8") as stream:
             stream.write("active=" + ("true" if active else "false") + "\n")
-            stream.write("matrix=" + json.dumps({"include":[{"batch":batch} for batch in (selected or ["prior"])]}) + "\n")
+            stream.write("needs_raw_index=" + ("true" if legacy_batches else "false") + "\n")
+            stream.write("matrix=" + json.dumps({"include":[{"batch":batch} for batch in (legacy_batches or ["prior"])]}) + "\n")
             stream.write("batch_id=" + str(output["batch_id"]) + "\n")
     print("FRT_DB_HF_RAW_PLAN="+json.dumps({"selected_batches":selected,
              "prior_state":bool(previous),"source_run":run_id},ensure_ascii=False),flush=True)
@@ -169,9 +183,13 @@ def seed(target, receipts_dir):
     weights=planned["weights"]
     if len(weights)!=planned["stores"]:raise ValueError("Invalid store roster")
     staged={}
+    direct_raw=planned.get("direct_raw") or {}
     for source in batches:
-        file=Path(receipts_dir)/("frt-hf-index-"+source)/"receipt.json"
-        receipt=json.loads(file.read_text())
+        if source in direct_raw:
+            receipt=direct_raw[source]
+        else:
+            file=Path(receipts_dir)/("frt-hf-index-"+source)/"receipt.json"
+            receipt=json.loads(file.read_text())
         load_raw_index(planned,source,receipt)
         staged[source]=receipt
     planned["staged"]=staged

@@ -1,4 +1,5 @@
 """Verified indexes are shared; only a claimed shop's Raw and prior State are read."""
+from collections import OrderedDict
 import hashlib
 import json
 import os
@@ -8,6 +9,8 @@ import requests
 from huggingface_hub import hf_hub_download
 from hf_index import RemoteRange,digest,read_index
 from state_pack import read_index as read_state_index
+
+MAX_RANGE_CACHE_BYTES = 64 * 1024 * 1024
 
 def roster_digest(ids):
     values=sorted(ids)
@@ -21,8 +24,17 @@ def checked_index(repo,item,token):
 
 def load_raw_index(plan,batch,receipt):
     token=os.environ.get("HF_TOKEN")
+    fmt=receipt.get("format")
+    if fmt=="foodradar-raw-index-v2":
+        if receipt.get("batch_id")!=batch:
+            raise ValueError("Direct Raw index batch mismatch")
+        with checked_index(plan["repo"],receipt["index"],token).open("rb") as source:
+            obj=read_index(source)
+        if obj["batch_id"]!=batch or roster_digest(obj["stores"])!=plan["source_rosters"][batch]:
+            raise ValueError("Direct Raw index roster mismatch")
+        return obj["stores"]
     if (receipt.get("source_run")!=plan["source_run_id"] or receipt.get("batch_id")!=batch
-        or not receipt.get("published") or receipt.get("format")!="frt-raw-stage-receipt-v1"):
+        or not receipt.get("published") or fmt!="frt-raw-stage-receipt-v1"):
         raise ValueError("Raw stage provenance mismatch")
     with checked_index(plan["repo"],receipt["index"],token).open("rb") as source:
         obj=read_index(source)
@@ -62,10 +74,30 @@ class StoreInput:
     def __init__(self,plan,indices,old):
         self.plan,self.indices,self.old=plan,indices,old
         self.local=threading.local()
+        self._cache=OrderedDict()
+        self._cache_bytes=0
+        self._cache_lock=threading.Lock()
     def reader(self,path):
         if not hasattr(self.local,"session"):
             self.local.session=requests.Session()
-        return RemoteRange(self.plan["repo"],path,os.environ.get("HF_TOKEN"),self.local.session)
+        raw_reader=RemoteRange(self.plan["repo"],path,os.environ.get("HF_TOKEN"),self.local.session)
+        def cached(offset,size):
+            key=(path,offset,size)
+            with self._cache_lock:
+                if key in self._cache:
+                    self._cache.move_to_end(key)
+                    return self._cache[key]
+            data=raw_reader(offset,size)
+            if size<=MAX_RANGE_CACHE_BYTES:
+                with self._cache_lock:
+                    if key not in self._cache:
+                        while self._cache and self._cache_bytes+size>MAX_RANGE_CACHE_BYTES:
+                            _,evicted=self._cache.popitem(last=False)
+                            self._cache_bytes-=len(evicted)
+                        self._cache[key]=data
+                        self._cache_bytes+=size
+            return data
+        return cached
     def raw(self,sid,batch):
         task=self.indices[batch].get(sid)
         if task is None:return None

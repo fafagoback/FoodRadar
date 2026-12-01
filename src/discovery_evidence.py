@@ -124,12 +124,51 @@ def reconstruct_stores(manifest, raw_root):
 
 
 def read_manifest(path):
-    doc = json.loads(path.read_bytes())
+    p = Path(path)
+    if p.name.endswith(".zst"):
+        import zstandard as zstd
+        return json.loads(zstd.ZstdDecompressor().decompress(p.read_bytes()))
+    doc = json.loads(p.read_bytes())
     if doc.get("roster_source") == ROSTER_SOURCE and "stores" not in doc:
         if PRIVATE_FIELDS & doc.keys():
             raise ValueError("Duplicate task data in published Feed evidence")
-        doc["stores"] = reconstruct_stores(doc, path.parent / "raw")
+        doc["stores"] = reconstruct_stores(doc, p.parent / "raw")
     return doc
+
+
+def write_worker_roster(discovery_path, output_path, *, epoch=""):
+    """Write minimal per-store request roster (no Feed HTTP bodies) for the 15 crawl workers."""
+    import zstandard as zstd
+    src = Path(discovery_path)
+    doc = json.loads(src.read_bytes())
+    stores = doc.get("stores")
+    if not stores:
+        stores = reconstruct_stores(doc, src.parent / "raw")
+    minimal = []
+    for s in stores:
+        pts = s.get("discovered_points") or []
+        minimal.append({
+            "store_uuid": s["store_uuid"],
+            "store_url": s["store_url"],
+            "discovered_points": [pts[0]] if pts else [],
+        })
+    roster = {
+        "format": "foodradar-worker-roster-v1",
+        "run_id": doc["run_id"],
+        "source_sha": doc["source_sha"],
+        "run_attempt": doc.get("run_attempt", int(os.environ.get("GITHUB_RUN_ATTEMPT", "1"))),
+        "epoch": epoch or manifest_digest(src, doc)[:16],
+        "assignment_mode": "dynamic",
+        "owner_count": 15,
+        "ownership": None,
+        "feed_pages": doc["feed_pages"],
+        "stores": minimal,
+    }
+    out = Path(output_path)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    payload = json.dumps(roster, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    out.write_bytes(zstd.ZstdCompressor(level=12, write_content_size=True).compress(payload))
+    return out
 
 
 def compact_for_upload(path):
@@ -151,4 +190,9 @@ def compact_for_upload(path):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("path", type=Path)
-    print("FR_FEED_EVIDENCE_SHA256=" + compact_for_upload(parser.parse_args().path))
+    parser.add_argument("--roster-output", type=Path, default=None)
+    parser.add_argument("--epoch", default="")
+    args = parser.parse_args()
+    if args.roster_output is not None:
+        write_worker_roster(args.path, args.roster_output, epoch=args.epoch)
+    print("FR_FEED_EVIDENCE_SHA256=" + compact_for_upload(args.path))
