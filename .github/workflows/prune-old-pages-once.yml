@@ -1,0 +1,94 @@
+name: One-time old Pages deployment cleanup
+on:
+  push:
+    branches: [codex/prune-old-pages-20261201]
+    paths: ['.github/workflows/prune-old-pages-once.yml']
+permissions:
+  contents: read
+  deployments: write
+  actions: write
+concurrency:
+  group: foodradar-pages-deployment
+  cancel-in-progress: false
+jobs:
+  prune:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      GH_TOKEN: ${{ github.token }}
+      KEEP_RUN: '46560589845'
+      KEEP_SHA: '05eeede72beb88c53d1a697ffd3b6e420c28a468'
+    steps:
+      - name: Delete only superseded github-pages deployments and their old website artifacts
+        run: |
+          python3 - <<'PY'
+          import os,json,urllib.request,urllib.error
+          repo=os.environ['GITHUB_REPOSITORY']
+          keep_run=int(os.environ['KEEP_RUN']); keep_sha=os.environ['KEEP_SHA']
+          root='https://api.github.com/repos/'+repo
+          def api(path,method='GET',body=None):
+              req=urllib.request.Request(root+path, data=None if body is None else json.dumps(body).encode(), method=method,
+                  headers={'Authorization':'Bearer '+os.environ['GH_TOKEN'],'Accept':'application/vnd.github+json','X-GitHub-Api-Version':'2022-11-28','Content-Type':'application/json'})
+              with urllib.request.urlopen(req,timeout=35) as response:
+                  raw=response.read()
+                  return json.loads(raw) if raw else None
+          def pages(path,key=None):
+              result=[]
+              for n in range(1,101):
+                  sep='&' if '?' in path else '?'
+                  data=api(path+sep+'per_page=100&page='+str(n))
+                  rows=data[key] if key else data
+                  result.extend(rows)
+                  if len(rows)<100:return result
+              raise RuntimeError('Pagination incomplete')
+          def depstate(d):
+              statuses=api('/deployments/'+str(d['id'])+'/statuses?per_page=1')
+              return statuses[0]['state'] if statuses else 'unknown'
+          source=api('/actions/runs/'+str(keep_run))
+          assert source['head_sha']==keep_sha and source['conclusion']=='success' and source['path']=='.github/workflows/pages.yml'
+          runs=pages('/actions/workflows/pages.yml/runs','workflow_runs')
+          assert not any(r['status']!='completed' for r in runs), 'Pages deployment is still active'
+          assert max(r['id'] for r in runs)==keep_run, 'A new Pages run exists; refusing deletion'
+          deps=pages('/deployments?environment=github-pages')
+          assert deps, 'No deployment records returned; cannot identify live release'
+          deps.sort(key=lambda d:(d['created_at'],d['id']),reverse=True)
+          current=deps[0]
+          assert current['sha']==keep_sha and depstate(current)=='success', 'Latest successful production deployment identity mismatch'
+          print('KEEP_DEPLOYMENT='+str(current['id']),flush=True)
+          victims=deps[1:]
+          # Inventory before mutation. Never delete the environment or current deployment.
+          for d in victims:
+              assert d['environment']=='github-pages' and d['id']!=current['id']
+              assert depstate(d) not in ('queued','pending','in_progress'), 'An older deployment is still active'
+          removed=0
+          errors=[]
+          for d in victims:
+              try:
+                  path='/deployments/'+str(d['id'])
+                  if depstate(d)!='inactive':
+                      api(path+'/statuses','POST',{'state':'inactive','environment':'github-pages','auto_inactive':False,'description':'Superseded website deployment'})
+                  api(path,'DELETE')
+                  removed+=1
+                  print('DELETED_DEPLOYMENT='+str(d['id']),flush=True)
+              except Exception as e:
+                  errors.append('deployment '+str(d['id'])+': '+str(e))
+          artifacts=0
+          for r in runs:
+              if r['id']==keep_run or r['id']>keep_run:continue
+              for a in pages('/actions/runs/'+str(r['id'])+'/artifacts','artifacts'):
+                  if a['expired']:continue
+                  # Only deployment payloads; preserve logs and any unrelated artifacts.
+                  if not (a['name']=='github-pages' or a['name'].startswith(('fr-hf-sqlite-','frt-hf-sqlite-'))):continue
+                  try:
+                      api('/actions/artifacts/'+str(a['id']),'DELETE')
+                      artifacts+=1
+                      print('DELETED_PAGES_ARTIFACT='+str(a['id']),flush=True)
+                  except Exception as e:
+                      errors.append('artifact '+str(a['id'])+': '+str(e))
+          remaining=pages('/deployments?environment=github-pages')
+          assert any(d['id']==current['id'] and depstate(d)=='success' for d in remaining), 'Current release no longer verified'
+          summary={'kept_deployment':current['id'],'kept_run':keep_run,'old_deployments_deleted':removed,'old_pages_artifacts_deleted':artifacts,'remaining_deployments':len(remaining),'errors':errors}
+          print('PAGES_PRUNE_RESULT='+json.dumps(summary),flush=True)
+          with open(os.environ['GITHUB_STEP_SUMMARY'],'a') as f:f.write('## Pages cleanup\n'+json.dumps(summary,ensure_ascii=False)+'\n')
+          if errors or len(remaining)!=1:raise RuntimeError('Cleanup incomplete: '+str(errors))
+          PY
