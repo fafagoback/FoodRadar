@@ -136,6 +136,25 @@ class FramedRawZstd15Tests(unittest.TestCase):
             self.assertEqual(tasks[sid]["responses"]["stores/a.body"][4],sha)
             self.assertIsNone(StoreInput(plan,{batch:{failed:{"captures":[]}}},None).raw(failed,batch))
 
+    def test_partial_sb_commit_selects_only_durable_store_frames(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            a,b=b"accepted",b"requeued"
+            sha_a,sha_b=hashlib.sha256(a).hexdigest(),hashlib.sha256(b).hexdigest()
+            with FramedRawWriter(root/"worker.zst") as writer:
+                writer.add_store_group("a",[("a.body",a,sha_a)])
+                writer.add_store_group("b",[("b.body",b,sha_b)])
+                idx=writer.finalize()["index"]
+            with FramedRawWriter(root/"capture.frames.zst",root/"capture.index.json.zst") as writer:
+                writer.append_verified_worker_frames(root/"worker.zst",idx,{"a.body":sha_a,"b.body":sha_b},selected_stores={"b"})
+                writer.add_store_group("a",[("a.body",a,sha_a)])
+                final=writer.finalize(batch_id="20261201120000")
+            self.assertEqual(set(final["index"]["stores"]),{"a","b"})
+            self.assertEqual(final["index"]["stores"]["b"]["b.body"][0],0)
+            with FramedRawReader(root/"capture.frames.zst",root/"capture.index.json.zst") as reader:
+                self.assertEqual(reader.extractfile("a.body").read(),a)
+                self.assertEqual(reader.extractfile("b.body").read(),b)
+
     def test_stream_rejects_unindexed_tail(self):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp)

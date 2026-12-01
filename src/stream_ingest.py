@@ -169,8 +169,9 @@ def read_worker(archive, names, state, artifact, expected, writer, reports_dir):
     if (not isinstance(records, dict) or manifest.get("sections")
             or summary.get("completed") != len(records) or summary.get("sections_completed", 0)):
         raise ValueError("Worker roster or summary is not whole-store capture")
-    if expected is not None and set(records) != set(expected):
-        raise ValueError("Artifact differs from finalized task pool roster")
+    if expected is not None and not set(expected).issubset(records):
+        raise ValueError("Artifact is missing finalized task pool stores")
+    selected=set(records) if expected is None else set(expected)
     has_framed = "worker.frames.zst" in names and "worker.index.json" in names
     folders = defaultdict(set)
     for path in names - {"batch.json", "summary.json", "worker.frames.zst", "worker.index.json"}:
@@ -179,12 +180,12 @@ def read_worker(archive, names, state, artifact, expected, writer, reports_dir):
             raise ValueError("Unexpected worker ZIP member: " + path)
         folders[pieces[1]].add(pieces[2])
     expected_folders = set()
-    stores, checks = [], {}
+    stores, checks, selected_checks = [], {}, {}
     for sid, token in records.items():
         if not re.fullmatch(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}", sid) or not re.fullmatch(r"[a-f0-9]{32}", token):
             raise ValueError("Invalid store or lease identity")
         lease = {"worker": worker, "token": token}
-        if expected is not None:
+        if expected is not None and sid in selected:
             row = expected[sid]
             if (row["worker"] != worker or row["token"] != token
                     or row.get("owner") != manifest.get("owner")
@@ -202,7 +203,7 @@ def read_worker(archive, names, state, artifact, expected, writer, reports_dir):
         validate_task_document(doc, state, sid, lease, claimed)
         if doc["store"].get("catalog_deferred") or doc["store"].get("catalog_deferred_children"):
             raise ValueError("Deferred catalogs are not whole-store results")
-        if not has_framed:
+        if not has_framed and sid in selected:
             ordered = sorted(claimed, key=lambda key: (key != doc["store"].get("response_path"), key))
             members = [(rel, archive.read(prefix + "raw/" + rel), claimed[rel]) for rel in ordered]
             writer.add_store_group(sid, members)
@@ -210,7 +211,9 @@ def read_worker(archive, names, state, artifact, expected, writer, reports_dir):
             if rel in checks:
                 raise ValueError("Duplicate raw body within worker")
             checks[rel] = sha
-        stores.append(doc["store"])
+        if sid in selected:
+            stores.append(doc["store"])
+            selected_checks.update(claimed)
     if set(folders) != expected_folders:
         raise ValueError("Unexpected or missing task folders")
     if has_framed:
@@ -225,11 +228,11 @@ def read_worker(archive, names, state, artifact, expected, writer, reports_dir):
             if {name: entry[4] for name, entry in indexed.items()} != task["responses"]:
                 raise ValueError("Worker per-store index mismatch")
         with archive.open("worker.frames.zst") as src:
-            writer.append_verified_worker_frames(src, worker_index, checks)
+            writer.append_verified_worker_frames(src, worker_index, checks, selected_stores=selected)
     folder = reports_dir / name
     folder.mkdir(parents=True, exist_ok=False)
     (folder / "summary.json").write_text(json.dumps(summary), encoding="utf-8")
-    return worker, stores, checks
+    return worker, stores, selected_checks
 
 
 def run(source_run_id=None):

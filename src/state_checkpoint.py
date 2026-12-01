@@ -428,10 +428,25 @@ REVIEWED_NATIVE_SUBSECTION_MIGRATIONS = {
         "ac9e84a16e1eac1db68430cd36746f0420b07422374d85469c5954a57d50a183",
 }
 
+# Exact reviewed framed-RAW transition. Compared to the source of the live
+# FR checkpoint (5d0a278), only pipeline.py and raw_capture.py in the layout
+# contract changed; those changes admit ZSTD evidence, verify upload metadata,
+# and handle capture failures. Existing v1 observations/price rules/codec are unchanged.
+REVIEWED_FRAMED_RAW_TRANSITIONS = {
+    "hub-google/FoodRadar": (
+        "229c8ad3fee0031b6fb290092f01c7eb86fdd6742a05c4e449c44e109a38ba9d",
+        "03ff7191e793860b924c7ba1e95110bc485454b3b01197d4e7a4dada323529fc",
+    ),
+}
+
 def compatible_direct_contract(meta,root=ROOT):
     fmt=meta.get("format")
     current=direct_contract_digest(root) if fmt=="foodradar-checkpoint-v4" else None
     if fmt=="foodradar-checkpoint-v4" and meta.get("contract_digest")==current:
+        return True
+    transition=REVIEWED_FRAMED_RAW_TRANSITIONS.get(meta.get("repo_id"))
+    if fmt=="foodradar-checkpoint-v4" and transition==(current,meta.get("contract_digest")):
+        print("FOODRADAR_CHECKPOINT_EXACT_FRAMED_RAW_MIGRATION=PASS",flush=True)
         return True
     if fmt=="foodradar-checkpoint-v4" and meta.get("repo_id")=="hub-google/FoodRadar":
         cursor=current

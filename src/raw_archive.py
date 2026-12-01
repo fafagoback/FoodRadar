@@ -110,21 +110,24 @@ class FramedRawWriter:
         self._non_db_buf.append((name, body, expected))
         self._non_db_buf_bytes += len(body)
 
-    def append_verified_worker_frames(self, worker_frames_path, worker_index, expected_checks):
+    def append_verified_worker_frames(self, worker_frames_path, worker_index, expected_checks, *, selected_stores=None):
         """Append a contiguous, fully verified stream once; accept file or path."""
         by_frame = {}
         indexed_names = set()
         stores = worker_index.get("stores") or {}
         non_db=worker_index.get("non_db_responses") or {}
+        selected=set(stores) if selected_stores is None else set(selected_stores)
+        if not selected.issubset(stores) or (selected_stores is not None and non_db):
+            raise ValueError("Invalid selected worker store roster")
         groups=list(stores.items())+([(None,non_db)] if non_db else [])
         for sid, resp_map in groups:
-            if sid is not None and sid in self.stores:
+            if sid is not None and sid in selected and sid in self.stores:
                 raise ValueError("Duplicate Raw store across workers: " + sid)
-            if sid is not None:
+            if sid is not None and sid in selected:
                 self.stores[sid] = {}
             for name, entry in resp_map.items():
                 safe_name(name)
-                if name in self.checks or name in indexed_names:
+                if (sid is None or sid in selected) and name in self.checks or name in indexed_names:
                     raise ValueError("Duplicate Raw body across workers: " + name)
                 foff, fsize, ioff, isize, sha = entry
                 if foff < 0 or fsize <= 0 or ioff < 0 or isize < 0 or expected_checks.get(name) != sha:
@@ -133,7 +136,6 @@ class FramedRawWriter:
                 by_frame.setdefault((foff, fsize), []).append((sid, name, ioff, isize, sha))
         if indexed_names != set(expected_checks):
             raise ValueError("Worker frame member inventory mismatch")
-        base_offset = self._fp.tell()
         dec = zstd.ZstdDecompressor()
         from contextlib import nullcontext
         source = nullcontext(worker_frames_path) if hasattr(worker_frames_path, "read") else Path(worker_frames_path).open("rb")
@@ -145,7 +147,12 @@ class FramedRawWriter:
                 comp = src.read(fsize)
                 if len(comp) != fsize:
                     raise ValueError("Truncated worker ZSTD-15 frame")
+                wanted={sid is None or sid in selected for sid, *_ in entries}
+                if len(wanted)!=1:
+                    raise ValueError("One frame crosses accepted and unaccepted stores")
+                keep=wanted.pop()
                 raw = dec.decompress(comp)
+                frame_offset=self._fp.tell()
                 inner_cursor = 0
                 for sid, name, ioff, isize, sha in sorted(entries, key=lambda e: (e[2], e[3])):
                     if ioff != inner_cursor:
@@ -153,14 +160,16 @@ class FramedRawWriter:
                     body = raw[ioff:ioff + isize]
                     if len(body) != isize or _sha256(body) != sha:
                         raise ValueError("Worker frame body SHA256 mismatch: " + name)
-                    self.checks[name] = sha
-                    self.raw_bytes += isize
-                    target=self.non_db_responses if sid is None else self.stores[sid]
-                    target[name] = [base_offset + foff, fsize, ioff, isize, sha]
+                    if keep:
+                        self.checks[name] = sha
+                        self.raw_bytes += isize
+                        target=self.non_db_responses if sid is None else self.stores[sid]
+                        target[name] = [frame_offset, fsize, ioff, isize, sha]
                     inner_cursor += isize
                 if inner_cursor != len(raw):
                     raise ValueError("Unindexed Raw frame tail")
-                self._fp.write(comp)
+                if keep:
+                    self._fp.write(comp)
                 cursor += fsize
             if src.read(1):
                 raise ValueError("Unindexed compressed frame tail")
