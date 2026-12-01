@@ -11,9 +11,17 @@ export async function sqlite(){
     const moduleReady=import("./vendor/relational-vfs.mjs");
     // Start WASM wrapper loading while resolving the immutable database pointer.
     moduleReady.catch(()=>{});
-    const res=await fetch(BASE+pointer,{cache:"no-store",mode:"cors"});
-    if(!res.ok)throw Error("HF database metadata HTTP "+res.status);
-    const meta=await res.json();
+    // After Chrome discards a tab, a cached view may still refer to an older
+    // immutable release. Keep its query source until the user clicks refresh.
+    const restored=window.__FR_RESTORE_SQLITE_META__;
+    let meta;
+    if(restored) {
+      meta={...restored};
+    } else {
+      const res=await fetch(BASE+pointer,{cache:"no-store",mode:"cors"});
+      if(!res.ok)throw Error("HF database metadata HTTP "+res.status);
+      meta=await res.json();
+    }
     if(meta.format!==FORMAT||
        !/^DB\/previews\/\d{14}\/[a-f0-9]{16}\/catalog\.db$/.test(meta.path)||
        !Number.isSafeInteger(meta.size)||meta.size<=0||
@@ -46,6 +54,7 @@ export async function sqlite(){
       tail=pending.catch(()=>{});
       return pending;
     };
+    window.__FR_SQLITE_POINTER_META__={format:meta.format,path:meta.path,size:meta.size,page_size:meta.page_size,batch:meta.batch};
     window.__FR_SQLITE_RELEASE__={batch:meta.batch,bytes:meta.size,
       products:meta.counts.links,stores:meta.counts.stores};
     return {query,meta};

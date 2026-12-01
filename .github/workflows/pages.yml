@@ -66,6 +66,8 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: '22'
+      - name: 驗證分頁恢復不重整與畫面快取
+        run: node tests/web_session_restore.cjs
       - name: 快取前端 npm 套件
         uses: actions/cache@v4
         with:

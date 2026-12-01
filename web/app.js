@@ -84,44 +84,53 @@ let APP_STATE = {
 // -----------------------------------------------------------------------------
 let CURRENT_VERSION = null;
 let RELEASE_AVAILABLE = false;
+let VERSION_CHECK = null;
+let VERSION_WATCHER_STARTED = false;
 
-async function checkVersionUpdate(isInitial = false) {
+function checkVersionUpdate(isInitial = false) {
+  if (VERSION_CHECK) return VERSION_CHECK;
+  VERSION_CHECK = (async () => {
   try {
     const res = await fetch(`version.json?_t=${Date.now()}`, { cache: 'no-store' });
     if (!res.ok) return;
     const info = await res.json();
     if (!info || !info.version) return;
 
-    if (isInitial) {
-      CURRENT_VERSION = info.version;
-      console.log(`[FoodRadar] 當前系統版本: ${CURRENT_VERSION} (${info.buildTime || '最新'})`);
-      return;
-    }
+    // Compare against the version embedded in the actual loaded HTML, not
+    // the newest network response (which may be newer than the open page).
+    if (!CURRENT_VERSION) CURRENT_VERSION = info.version;
 
     if (CURRENT_VERSION && info.version !== CURRENT_VERSION && !RELEASE_AVAILABLE) {
       RELEASE_AVAILABLE = true;
       const refreshButton = document.getElementById('btn-refresh');
       if (refreshButton) {
         refreshButton.dataset.newRelease = 'true';
-        refreshButton.title = '網站有新版，點擊載入';
+        refreshButton.title = '有新資料，點擊更新；目前畫面會保留';
         const label = refreshButton.querySelector('span');
-        if (label) label.textContent = '載入新版';
+        if (label) label.textContent = '有新資料';
       }
     }
   } catch (e) {
-    // 忽略檢查錯誤 (例如離線時)
+    // A failed version check must never affect the currently displayed data.
   }
+  })().finally(() => { VERSION_CHECK = null; });
+  return VERSION_CHECK;
 }
 
 function startVersionWatcher() {
+  if (VERSION_WATCHER_STARTED) return;
+  VERSION_WATCHER_STARTED = true;
+  const embedded = String(window.__APP_LOAD_TIME__ || '');
+  if (embedded && !embedded.startsWith('__')) CURRENT_VERSION = embedded;
   checkVersionUpdate(true);
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'visible') {
-      checkVersionUpdate(false);
-    }
+    if (document.visibilityState === 'visible') checkVersionUpdate(false);
+  });
+  window.addEventListener('pageshow', event => {
+    if (event.persisted) checkVersionUpdate(false);
   });
   setInterval(() => {
-    checkVersionUpdate(false);
+    if (document.visibilityState === 'visible') checkVersionUpdate(false);
   }, 2 * 60 * 1000);
 }
 
@@ -142,23 +151,179 @@ async function getCatalogClient() {
   return CATALOG_CLIENT;
 }
 
-if (document.readyState === 'loading') {
-  document.addEventListener('DOMContentLoaded', bootstrap);
-} else {
-  bootstrap();
+// Per-tab session cache, not a full SQLite download. Save only successful
+// rendered pages, with their actual batch and geographic filter.
+const SNAPSHOT_KEY = 'foodradar-view-v1:' + (window.location?.pathname || '/');
+const SNAPSHOT_LIMIT = 750000;
+let DASHBOARD_SNAPSHOT = null;
+const SNAPSHOT_VIEWS = {
+  'tab-discounts': {prefix:'discount',fields:['discounts','discountsTotal','discountsHasNext','discountsPage'],render:()=>renderDiscounts(),page:'discountsPage',load:p=>fetchDiscounts(p)},
+  'tab-stores': {prefix:'store',fields:['filteredStores','storesTotal','storesHasNext','storesPage'],render:()=>renderNewStores(),page:'storesPage',load:p=>fetchNewStores(p)},
+  'tab-products': {prefix:'product',fields:['filteredProducts','productsTotal','productsHasNext','productsPage'],render:()=>renderNewProducts(),page:'productsPage',load:p=>fetchNewProducts(p)},
+  'tab-promos': {prefix:'promo',fields:['filteredPromotions','promosTotal','promosHasNext','promosPage'],render:()=>renderPromotions(),page:'promosPage',load:p=>fetchPromotions(p)},
+  'tab-global-search': {prefix:'global',fields:['globalProducts','globalTotalItems','globalTotalPages','globalHasNext','globalPage'],render:()=>renderGlobalProducts(),page:'globalPage',load:p=>fetchGlobalProducts(p)}
+};
+const SNAPSHOT_CONTROLS = {
+  discountMinPct:'discount-pct-select',discountMinSavings:'discount-savings-select',discountSearch:'discount-search-input',
+  storeSearch:'store-search-input',storeScope:'store-scope-select',storeCity:'store-city-select',
+  productSearch:'product-search-input',productDays:'product-days-select',productPrice:'product-price-select',productPromo:'product-promo-select',
+  promoSearch:'promo-search-input',promoType:'promo-type-select',
+  globalSearch:'global-search-input',globalCity:'global-city-select',globalDays:'global-days-select',
+  globalPrice:'global-price-select',globalPromo:'global-promo-select'
+};
+
+function dashboardScope() {
+  const f=APP_STATE.locationFilter;
+  return JSON.stringify([Boolean(f.enabled),f.enabled?Number(f.latitude):null,
+    f.enabled?Number(f.longitude):null,f.enabled?Number(f.radiusKm):null]);
+}
+function hasDashboardSnapshot() {
+  return Boolean(DASHBOARD_SNAPSHOT && DASHBOARD_SNAPSHOT.scope===dashboardScope()
+    && DASHBOARD_SNAPSHOT.stats?.latest_batch && !window.FRT_DATA_PENDING);
+}
+function automaticPageRestore() {
+  return document.wasDiscarded===true ||
+    window.performance?.getEntriesByType?.('navigation')?.[0]?.type==='back_forward';
+}
+function writeDashboardSnapshot() {
+  if (!hasDashboardSnapshot()) return;
+  try {
+    const raw=JSON.stringify(DASHBOARD_SNAPSHOT);
+    if (raw.length<=SNAPSHOT_LIMIT) sessionStorage.setItem(SNAPSHOT_KEY,raw);
+    else sessionStorage.removeItem(SNAPSHOT_KEY);
+  } catch {}
+}
+function rememberActiveView() {
+  if (!hasDashboardSnapshot()) return;
+  if (DASHBOARD_SNAPSHOT.views[APP_STATE.currentTab]) {
+    DASHBOARD_SNAPSHOT.active=APP_STATE.currentTab;
+    writeDashboardSnapshot();
+  }
+}
+function rememberRenderedView(tab) {
+  const view=SNAPSHOT_VIEWS[tab];
+  if (!view || !hasDashboardSnapshot() ||
+      window.__FR_SQLITE_RELEASE__?.batch!==DASHBOARD_SNAPSHOT.stats.latest_batch) return;
+  const filters=Object.fromEntries(Object.entries(APP_STATE.filters).filter(([key])=>key.startsWith(view.prefix)));
+  const data=Object.fromEntries(view.fields.map(key=>[key,APP_STATE[key]]));
+  // JSON cloning avoids later mutation of a remembered rendered page.
+  DASHBOARD_SNAPSHOT.views[tab]=JSON.parse(JSON.stringify({filters,data}));
+  rememberActiveView();
+  writeDashboardSnapshot();
+}
+function rememberDashboard() {
+  const stats=APP_STATE.stats;
+  const release=window.__FR_SQLITE_RELEASE__;
+  const pointer=window.__FR_SQLITE_POINTER_META__;
+  if (!stats?.latest_batch || stats.intelligence_unavailable || release?.batch!==stats.latest_batch ||
+      pointer?.batch!==stats.latest_batch) return;
+  if (!hasDashboardSnapshot() || DASHBOARD_SNAPSHOT.stats.latest_batch!==stats.latest_batch) {
+    DASHBOARD_SNAPSHOT={scope:dashboardScope(),stats,meta:pointer,active:'tab-discounts',views:{}};
+  } else {
+    DASHBOARD_SNAPSHOT.stats=stats;
+    DASHBOARD_SNAPSHOT.meta=pointer;
+  }
+  rememberRenderedView('tab-discounts');
+}
+function restoreDashboardSnapshot() {
+  if (window.FRT_DATA_PENDING || !window.UBER_RADAR_CONFIG?.ENABLE_SQLITE) return false;
+  try {
+    const raw=sessionStorage.getItem(SNAPSHOT_KEY);
+    if (!raw || raw.length>SNAPSHOT_LIMIT) return false;
+    const snapshot=JSON.parse(raw);
+    if (snapshot?.scope!==dashboardScope() || !/^\d{14}$/.test(snapshot.stats?.latest_batch||'') ||
+        snapshot.stats.intelligence_unavailable || snapshot.meta?.batch!==snapshot.stats.latest_batch ||
+        !snapshot.views?.['tab-discounts']) return false;
+    const tabs=Object.keys(snapshot.views).filter(tab=>Object.hasOwn(SNAPSHOT_VIEWS,tab));
+    for (const tab of tabs) {
+      const view=SNAPSHOT_VIEWS[tab], saved=snapshot.views[tab];
+      if (!saved?.data || !Array.isArray(saved.data[view.fields[0]]) || saved.data[view.fields[0]].length>PAGE_SIZE ||
+          !Number.isInteger(saved.data[view.page]) || saved.data[view.page]<1) return false;
+    }
+    DASHBOARD_SNAPSHOT=snapshot;
+    APP_STATE.loadedTabs=new Set(tabs);
+    for (const tab of tabs) {
+      const view=SNAPSHOT_VIEWS[tab], saved=snapshot.views[tab];
+      for (const key of view.fields) APP_STATE[key]=saved.data[key];
+      for (const [key,value] of Object.entries(saved.filters||{})) {
+        if (key.startsWith(view.prefix) && Object.hasOwn(APP_STATE.filters,key) &&
+            typeof value===typeof APP_STATE.filters[key]) APP_STATE.filters[key]=value;
+      }
+    }
+    for (const [key,id] of Object.entries(SNAPSHOT_CONTROLS)) {
+      const el=document.getElementById(id);
+      if (el) el.value=String(APP_STATE.filters[key]);
+    }
+    for (const {prefix} of Object.values(SNAPSHOT_VIEWS)) {
+      const value=APP_STATE.filters[prefix+'Sort'];
+      const select=document.getElementById(prefix+'-sort-select');
+      const button=document.getElementById(prefix+'-sort-direction');
+      if (!select||!button||!value) continue;
+      const special=['promo_first','promo_only'].includes(value);
+      const direction=value.endsWith('_desc')?'desc':'asc';
+      select.value=special?value:value.replace(/_(asc|desc)$/,'');
+      button.dataset.direction=direction;
+      button.disabled=special;
+      button.classList.toggle('opacity-50',special);
+      button.textContent=direction==='desc'?'↓ 倒序':'↑ 正序';
+    }
+    updateStatsUI(snapshot.stats);
+    for (const tab of tabs) SNAPSHOT_VIEWS[tab].render();
+    const active=tabs.includes(snapshot.active)?snapshot.active:'tab-discounts';
+    if (active!=='tab-discounts') switchTab(active);
+    // On an OS-discard/back-forward restart, keep the previously viewed
+    // immutable DB for later queries; explicit reload opens the latest DB.
+    if (automaticPageRestore()) window.__FR_RESTORE_SQLITE_META__=snapshot.meta;
+    return true;
+  } catch (err) {
+    console.warn('Unable to restore saved dashboard view:',err);
+    DASHBOARD_SNAPSHOT=null;
+    return false;
+  }
+}
+async function startDashboard() {
+  const restored=restoreDashboardSnapshot();
+  if (restored && automaticPageRestore()) return true;
+  const active=APP_STATE.currentTab;
+  const view=SNAPSHOT_VIEWS[active];
+  const page=view?APP_STATE[view.page]:1;
+  const ok=await loadDashboardData();
+  if (ok!==false && active!=='tab-discounts' && view) {
+    if (await view.load(page||1)!==false) APP_STATE.loadedTabs.add(active);
+  }
+  return ok;
 }
 
 async function bootstrap() {
   initTheme();
   initEventListeners();
   startVersionWatcher();
-  await loadDashboardData();
+  await startDashboard();
   if (window.lucide) lucide.createIcons();
+}
+
+if (document.readyState === 'loading') {
+  document.addEventListener('DOMContentLoaded', bootstrap);
+} else {
+  bootstrap();
 }
 
 function showDatabaseUnavailable(error, gridId) {
   console.error('FoodRadar dataset query failed:', error);
   if (!gridId) window.__FR_LAST_LOAD_ERROR__ = String(error?.message || error);
+  if (hasDashboardSnapshot()) {
+    const tab=Object.keys(SNAPSHOT_VIEWS).find(t=>({
+      'tab-discounts':'discounts-grid','tab-stores':'new-stores-grid',
+      'tab-products':'new-products-grid','tab-promos':'promos-grid',
+      'tab-global-search':'global-products-grid'
+    })[t]===gridId);
+    const saved=tab&&DASHBOARD_SNAPSHOT.views[tab];
+    const sameFilters=saved&&Object.entries(saved.filters).every(([k,v])=>APP_STATE.filters[k]===v);
+    if (!gridId || (sameFilters && APP_STATE[SNAPSHOT_VIEWS[tab].page]===saved.data[SNAPSHOT_VIEWS[tab].page])) {
+      showToast('更新失敗，保留原資料','請稍後按更新資料重試。','alert-triangle',4000);
+      return false;
+    }
+  }
   const message = /查詢範圍過大/.test(String(error?.message || ''))
     ? '搜尋範圍太廣，請增加關鍵字或縮小地區。'
     : '資料暫時無法載入，請稍後重新查詢。';
@@ -193,15 +358,16 @@ async function loadDashboardData() {
   try {
     window.__FR_LAST_LOAD_ERROR__ = null;
     const client = await getCatalogClient();
-    APP_STATE.loadedTabs = new Set(['tab-discounts']);
     const [meta, summary] = await Promise.all([client.metadata(), client.fastSummary()]);
-    const discountRequest = fetchDiscounts(1);
-    APP_STATE.discountsTotal = await client.discountCount({
+    const exactDiscountCount = await client.discountCount({
       keyword: APP_STATE.filters.discountSearch.trim(),
       minDiscount: APP_STATE.filters.discountMinPct,
       minSavings: APP_STATE.filters.discountMinSavings,
       location: APP_STATE.locationFilter
     });
+    if (await fetchDiscounts(APP_STATE.discountsPage || 1) !== true) return false;
+    APP_STATE.discountsTotal = exactDiscountCount;
+    APP_STATE.loadedTabs = new Set(['tab-discounts']);
     updateStatsUI({
       latest_batch: meta.latest_batch,
       latest_batch_formatted: meta.latest_processed_at || formatBatchDate(meta.latest_batch),
@@ -220,7 +386,7 @@ async function loadDashboardData() {
       promotions_count: Number(summary.promotions || 0),
       max_savings_twd: Number(summary.maxSavings || 0)
     });
-    if (await discountRequest === false) return false;
+    rememberDashboard();
     return true;
   } catch (error) {
     return showDatabaseUnavailable(error);
@@ -297,6 +463,7 @@ async function fetchDiscounts(page = 1) {
     APP_STATE.discountsTotal = response.total;
     APP_STATE.discountsHasNext = response.hasNext;
     renderDiscounts();
+    rememberRenderedView('tab-discounts');
     return true;
   } catch (err) {
     if (requestId !== discountsSearchSequence) return;
@@ -514,6 +681,7 @@ async function fetchNewStores(page = 1) {
     APP_STATE.storesTotal = result.total;
     APP_STATE.storesHasNext = result.hasNext;
     renderNewStores();
+    rememberRenderedView('tab-stores');
     return true;
   } catch (err) {
     if (sequence === storeSearchSequence) return showDatabaseUnavailable(err, 'new-stores-grid');
@@ -579,6 +747,7 @@ async function fetchNewProducts(page = 1) {
     APP_STATE.productsTotal = result.total;
     APP_STATE.productsHasNext = result.hasNext;
     renderNewProducts();
+    rememberRenderedView('tab-products');
     return true;
   } catch (err) {
     if (requestId === newProductsSearchSequence) return showDatabaseUnavailable(err, 'new-products-grid');
@@ -652,6 +821,7 @@ async function fetchPromotions(page = 1) {
       counter.dataset.filterReady = 'true';
       counter.dataset.filterType = promoType || '全部';
     }
+    rememberRenderedView('tab-promos');
     return true;
   } catch (err) {
     if (requestId === promotionsRequestSequence) return showDatabaseUnavailable(err, 'promos-grid');
@@ -743,6 +913,7 @@ async function fetchGlobalProducts(page = 1) {
     APP_STATE.globalTotalPages = response.total === null ? page + (response.hasNext ? 1 : 0) : Math.max(1, Math.ceil(response.total / PAGE_SIZE));
     APP_STATE.globalHasNext = response.hasNext ?? (page * PAGE_SIZE < response.total);
     renderGlobalProducts();
+    rememberRenderedView('tab-global-search');
     return true;
   } catch (err) {
     if (sequence === globalSearchSequence) return showDatabaseUnavailable(err, 'global-products-grid');
@@ -833,6 +1004,7 @@ function initEventListeners() {
       document.querySelectorAll('.tab-content').forEach(c => c.classList.add('hidden'));
       document.getElementById(target).classList.remove('hidden');
       APP_STATE.currentTab = target;
+      rememberActiveView();
 
       if (!APP_STATE.loadedTabs.has(target)) {
         APP_STATE.loadedTabs.add(target);
@@ -969,37 +1141,11 @@ function initEventListeners() {
     fetchGlobalProducts(1);
   });
 
-  // Refresh button
-  document.getElementById('btn-refresh')?.addEventListener('click', async () => {
-    if (RELEASE_AVAILABLE) {
-      window.location.reload();
-      return;
-    }
-    const icon = document.getElementById('refresh-icon');
-    icon?.classList.add('animate-spin');
-    try {
-      const client = await getCatalogClient();
-      await client.refreshCatalog();
-      const result = await loadDashboardData();
-      if (result === false) throw new Error('Unable to refresh verified catalog');
-      const current = APP_STATE.currentTab;
-      const loader = ({
-        'tab-stores': fetchNewStores,
-        'tab-products': fetchNewProducts,
-        'tab-promos': fetchPromotions,
-        'tab-global-search': fetchGlobalProducts
-      })[current];
-      if (loader) {
-        await loader(1);
-        APP_STATE.loadedTabs.add(current);
-      }
-      showToast('資料已刷新', '已重新讀取最新已驗證資料版本', 'check-circle', 2000);
-    } catch (error) {
-      showDatabaseUnavailable(error);
-      showToast('更新失敗', '無法取得最新資料，請稍後重試。', 'alert-triangle', 4000);
-    } finally {
-      icon?.classList.remove('animate-spin');
-    }
+  // Explicit user action is the only full-page refresh. A fresh document
+  // opens the latest immutable DB; the session snapshot paints immediately.
+  document.getElementById('btn-refresh')?.addEventListener('click', () => {
+    writeDashboardSnapshot();
+    window.location.reload();
   });
 
   // Modal close handlers

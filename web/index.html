@@ -4,11 +4,6 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
 
-  <!-- 強制防快取標頭 (保證每次進站向伺服器驗證最新內容) -->
-  <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
-  <meta http-equiv="Pragma" content="no-cache">
-  <meta http-equiv="Expires" content="0">
-
   <title>省錢怪獸</title>
 
   <!-- Tailwind CSS CDN -->
@@ -576,7 +571,7 @@
   <script src="app-ui.js"></script>
   <script src="app-history.js"></script>
   <script src="app.js"></script>
-  <!-- 清理舊快取與手機 bfcache 喚醒更新 -->
+  <!-- 清理舊版 service worker；保留瀏覽器往返快取，不自動重整 -->
   <script>
     (function() {
       if ('serviceWorker' in navigator) {
@@ -586,11 +581,6 @@
           }
         }).catch(function() {});
       }
-      window.addEventListener('pageshow', function(event) {
-        if (event.persisted) {
-          window.location.reload();
-        }
-      });
     })();
   </script>
 <script>
