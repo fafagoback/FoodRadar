@@ -26,6 +26,8 @@ def selection(paths,db_pointer,state_pointer,source_run,now=None):
         raise ValueError("No active SQLite and exact incremental state")
     if db_pointer.get("format")!="foodradar-relational-overlay-v9":
         raise ValueError("Cannot prune non-Gemini SQLite data")
+    if state_pointer.get("retention_days",60)!=60:
+        raise ValueError("Unexpected active State retention policy")
     if db_pointer.get("batch")!=state_pointer.get("batch_id") or (
             db_pointer.get("sha256")!=state_pointer.get("db",{}).get("sha256")):
         raise ValueError("DB/State pointer provenance mismatch")

@@ -114,7 +114,7 @@ def recovery_evidence(gh, run_id):
     plan = [j for j in jobs if j["name"] == "檢查是否需要故障接手"]
     recovery = [j for j in jobs if j["name"].startswith("接手 01")]
     ingest = [j for j in jobs if j["name"].startswith(("第十六台", "16｜"))]
-    discovery_jobs = [j for j in jobs if j["name"].startswith("統一探索設定範圍")]
+    discovery_jobs = [j for j in jobs if j["name"].startswith(("統一探索設定範圍","全台店家去重"))]
     if len(discovery_jobs) != 1 or discovery_jobs[0]["conclusion"] != "success":
         raise ValueError("Recovery source lacks successful discovery for its latest attempt")
     if (len(plan) != 1 or plan[0]["conclusion"] != "success"

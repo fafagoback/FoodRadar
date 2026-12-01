@@ -82,7 +82,7 @@ class SBDiscoveryEvidenceTests(unittest.TestCase):
                  "discovery_coverage":{"scope":"custom","plan":points,"reports":reports}}
             path=root/"discovery.json";path.write_text(json.dumps(doc))
             roster=root/"worker-roster.json.zst"
-            with patch.dict(os.environ,{"GITHUB_RUN_ATTEMPT":"1"}):
+            with patch.dict(os.environ,{"GITHUB_RUN_ID":"123","GITHUB_SHA":"abc","GITHUB_RUN_ATTEMPT":"1"}):
                 _,digest,ids=shared_identity(path)
                 write_worker_roster(path,roster)
                 self.assertEqual(compact_for_upload(path),digest)
