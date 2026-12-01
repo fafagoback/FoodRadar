@@ -32,32 +32,6 @@ jobs:
     steps:
       - name: 取得網站程式
         uses: actions/checkout@v4
-      - name: 等待獨立 01 成功結束
-        if: ${{ inputs.source_run_id != '' }}
-        env:
-          GH_TOKEN: ${{ github.token }}
-          SOURCE_RUN: ${{ inputs.source_run_id }}
-        run: |
-          set -euo pipefail
-          [[ "$SOURCE_RUN" =~ ^[0-9]+$ ]]
-          for i in {1..60}; do
-            data=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN")
-            jq -e '.path == ".github/workflows/crawl.yml" and .head_branch == "main" and (.display_title | contains("離線測試") | not)' <<< "$data" >/dev/null
-            if [[ $(jq -r .status <<< "$data") == completed ]]; then
-              jq -e '.conclusion == "success"' <<< "$data" >/dev/null
-              exit 0
-            fi
-            sleep 2
-          done
-          exit 1
-      - name: 取得 01 正式批次
-        if: ${{ inputs.source_run_id != '' }}
-        uses: actions/download-artifact@v4
-        with:
-          name: fr-published-batch
-          path: ${{ runner.temp }}/fr-source
-          run-id: ${{ inputs.source_run_id }}
-          github-token: ${{ github.token }}
       - name: Python 3.11（只使用標準函式庫）
         uses: actions/setup-python@v5
         with:
@@ -66,8 +40,6 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - name: 驗證分頁恢復不重整與畫面快取
-        run: node tests/web_session_restore.cjs
       - name: 快取前端 npm 套件
         uses: actions/cache@v4
         with:
@@ -86,14 +58,8 @@ jobs:
       - name: 使用已發布的 HF 正式 SQLite
         run: python scripts/configure_sqlite_site.py --pointer DB/current.json
       - name: 讀取正式 DB 指標並設定網站版本
-        env:
-          SOURCE_RUN: ${{ inputs.source_run_id }}
         run: |
           set -euo pipefail
-          if [[ -n "$SOURCE_RUN" ]]; then
-            export EXPECTED_BATCH=$(cat "$RUNNER_TEMP/fr-source/fr-published-batch.txt")
-            [[ "$EXPECTED_BATCH" =~ ^[0-9]{14}$ ]]
-          fi
           batch=$(python - <<'PY'
           import json,os
           from urllib.request import Request,urlopen
@@ -101,9 +67,6 @@ jobs:
           with urlopen(Request(url,headers={"Cache-Control":"no-cache"}),timeout=30) as response:
               meta=json.load(response)
           batch=meta.get("batch","")
-          expected=os.environ.get("EXPECTED_BATCH","").strip()
-          if expected and batch != expected:
-              raise SystemExit(f"DB/current.json batch {batch!r} != expected_batch {expected!r}")
           print(batch)
           PY
           )

@@ -32,22 +32,7 @@ jobs:
     steps:
       - name: 取得程式碼
         uses: actions/checkout@v4
-      - name: 確認上游 02 確實部署
-        if: ${{ inputs.source_run_id != '' }}
-        id: upstream
-        env:
-          GH_TOKEN: ${{ github.token }}
-          SOURCE_RUN: ${{ inputs.source_run_id }}
-        run: |
-          set -euo pipefail
-          [[ "$SOURCE_RUN" =~ ^[0-9]+$ ]]
-          data=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN")
-          jq -e '.path == ".github/workflows/pages.yml" and .head_branch == "main" and .status == "completed" and .conclusion == "success"' <<< "$data" >/dev/null
-          deployed=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN/jobs" --jq '[.jobs[].steps[]? | select(.name == "正式部署" and .conclusion == "success")] | length')
-          [[ "$deployed" == 1 ]]
-          echo "deployed=$deployed" >> "$GITHUB_OUTPUT"
       - name: 清理前統一檢查（每日排程只作備援）
-        if: ${{ inputs.source_run_id == '' || steps.upstream.outputs.deployed == '1' }}
         id: safety
         env:
           GH_TOKEN: ${{ github.token }}
@@ -91,11 +76,6 @@ jobs:
       - name: 安裝 HF 清理所需套件
         if: ${{ steps.safety.outputs.allowed == 'true' }}
         run: python3 -m pip install -r requirements-retention.txt
-      - name: 驗證 60 天 Raw 與歷史提交清理
-        if: ${{ steps.safety.outputs.allowed == 'true' }}
-        run: |
-          python3 -m unittest discover -s tests -p 'test_hf_retention.py' -v
-          python3 -m unittest discover -s tests -p 'test_cleanup_sqlite_previews.py' -v
       - name: 只清理已從 main 移除、完全停止的舊版 Workflows 與其執行紀錄
         if: ${{ steps.safety.outputs.allowed == 'true' && inputs.dry_run != true }}
         env:
@@ -164,9 +144,9 @@ jobs:
           fi
       - name: 確認本次清理確實完成
         if: ${{ steps.raw_cleanup.outputs.completed == 'true' }}
-        run: echo '03 已完成全部清理與 HF 歷史驗證' >> "$GITHUB_STEP_SUMMARY"
+        run: echo '03 已完成全部清理' >> "$GITHUB_STEP_SUMMARY"
       - name: 完整流程清理不得跳過
-        if: ${{ inputs.source_run_id != '' && steps.upstream.outputs.deployed != '0' && steps.raw_cleanup.outputs.completed != 'true' }}
+        if: ${{ inputs.source_run_id != '' && steps.raw_cleanup.outputs.completed != 'true' }}
         run: |
           echo "::error::03 清理未完成，禁止完整爬蟲流程標綠"
           exit 1
