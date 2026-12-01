@@ -123,6 +123,30 @@
   <main class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-6 flex-1 w-full">
 
 
+    <!-- Shared location entry (FR and FRT) -->
+    <section id="frt-location-panel" aria-label="位置設定">
+      <div class="location-intro">
+        <h2>今天附近有什麼好康？</h2>
+        <p>找出附近真正降價的美食，發現新店與新菜。</p>
+      </div>
+      <form id="frt-location-form">
+        <button type="button" id="frt-geolocate"><i data-lucide="locate-fixed"></i>取得目前位置</button>
+        <p class="location-hint">取得位置後，自動搜尋附近優惠</p>
+        <div class="location-settings">
+          <label><input id="frt-remember-location" type="checkbox">記住位置</label>
+          <label>搜尋範圍 <input id="frt-radius" aria-label="搜尋半徑（公里）" type="number" min="0.1" max="100" step="any" value="5"> 公里</label>
+          <button type="button" id="frt-manual-toggle" aria-expanded="false" aria-controls="frt-manual"><i data-lucide="sliders-horizontal"></i>手動調整 <i data-lucide="chevron-down"></i></button>
+        </div>
+        <div id="frt-manual" hidden>
+          <label>緯度 <input id="frt-lat" type="number" step="any" min="-90" max="90" placeholder="25.0330"></label>
+          <label>經度 <input id="frt-lon" type="number" step="any" min="-180" max="180" placeholder="121.5654"></label>
+          <button type="submit" id="frt-search-location">搜尋</button>
+        </div>
+        <span id="frt-location-status" role="status" aria-live="polite"></span>
+        <div class="frt-load-feedback" aria-atomic="false"><span id="frt-load-status" role="status" aria-live="polite"></span><span id="frt-load-seconds" aria-hidden="true"></span></div>
+      </form>
+      <div class="location-features"><span><i data-lucide="tags"></i>7 天低價</span><span><i data-lucide="store"></i>新進駐店家</span><span><i data-lucide="utensils"></i>老店新菜</span><span><i data-lucide="gift"></i>折扣活動</span></div>
+    </section>
     <!-- 1. 頂部四大關鍵數據卡片 (Quick Metrics) -->
     <div class="grid grid-cols-2 lg:grid-cols-4 gap-4">
 
@@ -594,6 +618,7 @@
   <script src="app-pricing.js"></script>
   <script src="app-ui.js"></script>
   <script src="app-history.js"></script>
+  <script src="frt-location.js"></script>
   <script src="app.js"></script>
   <!-- 清理舊版 service worker；保留瀏覽器往返快取，不自動重整 -->
   <script>

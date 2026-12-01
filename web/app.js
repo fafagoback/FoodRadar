@@ -246,6 +246,15 @@ async function startDashboard() {
 async function bootstrap() {
   if (window.__FR_ENTRY_READY__ && !await window.__FR_ENTRY_READY__) return;
   initTheme();
+  if(window.UBER_RADAR_CONFIG?.SINGLE_POINT){
+    initEventListeners();initFRTLocation();
+    if(frtHasLocation()){
+      if(automaticPageRestore()&&!frtExplicitSearch)await startDashboard();
+      else await frtRunDashboard(startDashboard,'initial');
+    }
+    if(window.lucide)lucide.createIcons();
+    return;
+  }
   initEventListeners();
   await startDashboard();
   if (window.lucide) lucide.createIcons();
@@ -306,7 +315,9 @@ async function loadDashboardData() {
   }
   try {
     window.__FR_LAST_LOAD_ERROR__ = null;
-    const client = await getCatalogClient();
+    const rawClient = await getCatalogClient();
+    const overview = window.UBER_RADAR_CONFIG?.SINGLE_POINT && APP_STATE.locationFilter.enabled ? rawClient.frScopedOverview(APP_STATE.locationFilter) : null;
+    const client = overview ? {...rawClient,metadata:async()=>(await overview).meta,fastSummary:async()=>(await overview).summary} : rawClient;
     const [meta, summary] = await Promise.all([client.metadata(), client.fastSummary()]);
     const exactDiscountCount = await client.discountCount({
       keyword: APP_STATE.filters.discountSearch.trim(),

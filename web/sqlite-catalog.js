@@ -1385,3 +1385,23 @@ export async function consumerPriceIndex(location=null){
   }
   return result;
 }
+
+
+/* FR's local dataset uses the same geographic filter for cards and rows. */
+export async function frScopedOverview(location){
+  const d=await load();
+  if(!location?.enabled)return {meta:d.meta,summary:d.summary};
+  const c={stores:0,products:0,current:0,ref:0,promos:0,newStores:0,newProducts:0,deals:0,maxSavings:0};
+  for(const s of d.shops){
+    if(!s[8]||s[4]==null||s[5]==null||s[4]===""||s[5]===""||!nearby(s,location))continue;
+    c.stores++;if(newStore(s,d.cutoff,d.latest))c.newStores++;
+    for(const p of s[11]){
+      if(!(p[4]&1))continue;
+      c.products++;if(p[4]&8)c.current++;if(p[4]&2)c.deals++;
+      c.maxSavings=Math.max(c.maxSavings,money(p[6]));
+      if(p[10])c.promos++;if(p[5]>0)c.ref++;
+      if(oldStoreNewProduct(s,p,d.cutoff,d.latestTime,d.productFirstSeen))c.newProducts++;
+    }
+  }
+  return {meta:{...d.meta,source_counts:{stores:c.stores,products:c.products},published_searchable_products:c.products,published_searchable_stores:c.stores,active_products:c.products,current_verified_products:c.current,active_comparable_products:c.ref,seven_day_reference_products:c.ref,active_platform_promotions:c.promos},summary:{stores:c.newStores,newProducts:c.newProducts,promotions:c.promos,maxSavings:c.maxSavings,deals:c.deals}};
+}
