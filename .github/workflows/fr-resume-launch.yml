@@ -1,0 +1,23 @@
+name: FR one-time recovery dispatch
+run-name: 'FR 啟動接續 #528 attempt 2（不重爬）'
+on:
+  push:
+    branches: [codex/fr-resume-528-attempt2-launch]
+    paths: ['.github/workflows/fr-resume-launch.yml']
+permissions:
+  actions: write
+  contents: read
+jobs:
+  launch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Verify the exact failed source and dispatch recovery on main
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_RUN: '46537172313'
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN" | jq -e '.run_attempt == 2 and .status == "completed" and .conclusion == "failure" and .head_branch == "main"'
+          gh workflow run crawl.yml --repo "$GITHUB_REPOSITORY" --ref main -f mode=resume -f source_run_id="$SOURCE_RUN"
+          echo 'Dispatched existing main crawl workflow in resume mode; no UE calls.'
