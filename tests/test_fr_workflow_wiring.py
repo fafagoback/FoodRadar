@@ -62,6 +62,17 @@ class PipelineWiringTests(unittest.TestCase):
         self.assertIn("!cancelled()",jobs["db_merge"]["if"])
         self.assertIn("needs.db_workers.result == 'success'",jobs["db_merge"]["if"])
         self.assertIn("db_stage_merge.py","\n".join(s.get("run","") for s in jobs["db_merge"]["steps"]))
+    def test_resume_starts_at_stage16_only_and_preserves_original_source(self):
+        jobs=self.crawl["jobs"]
+        self.assertIn("resume",self.crawl["on"]["workflow_dispatch"]["inputs"]["mode"]["options"])
+        for job in ("discover_once","crawl_shard"):
+            self.assertNotIn("resume",jobs[job]["if"])
+        self.assertIn("inputs.mode == 'resume'",jobs["ingest"]["if"])
+        self.assertIn("--source-run-id",str(jobs["ingest"]))
+        self.assertIn("FR_DB_RESUME_SOURCE",jobs["db_plan"]["env"])
+        self.assertIn("FR_RESUME_ONLY",jobs["final_gate"]["env"])
+        self.assertIn("required=(INGEST REPORT DB_PLAN DB_MERGE)",str(jobs["final_gate"]))
+
     def test_db_failure_recovery_runs_only_after_original_15_end(self):
         jobs=self.crawl["jobs"]
         plan=jobs["db_recovery_plan"]

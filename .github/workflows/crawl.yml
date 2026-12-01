@@ -7,13 +7,13 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: 'crawl=全流程；replay=已驗證 Raw 重跑；rebuild_db=既有 State 重建正式 DB；verify=離線驗證'
+        description: 'crawl=全流程；resume=從失敗第16台接續（不爬取）；replay=已驗證 Raw 重跑；rebuild_db=既有 State 重建正式 DB；verify=離線驗證'
         type: choice
         required: true
-        options: [crawl, replay, rebuild_db, verify]
+        options: [crawl, resume, replay, rebuild_db, verify]
         default: crawl
       source_run_id:
-        description: 'replay 來源爬蟲 Run ID（不再呼叫 UE）'
+        description: 'resume/replay 來源爬蟲 Run ID（不再呼叫 UE）'
         required: false
         type: string
       batch_id:
@@ -286,7 +286,7 @@ jobs:
   ingest:
     name: 16｜核對15台來源、串流保存 HF Raw
     needs: [discover_once, crawl_shard, plan_recovery, recover_shard]
-    if: ${{ always() && needs.plan_recovery.result == 'success' && (needs.plan_recovery.outputs.missing_count == '0' || needs.recover_shard.result == 'success') }}
+    if: ${{ always() && !cancelled() && ((github.event_name == 'workflow_dispatch' && inputs.mode == 'resume') || (needs.plan_recovery.result == 'success' && (needs.plan_recovery.outputs.missing_count == '0' || needs.recover_shard.result == 'success'))) }}
     runs-on: ubuntu-latest
     timeout-minutes: 350
     concurrency:
@@ -317,6 +317,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           HF_TOKEN: "${{ secrets.HF_TOKEN }}"
           HF_XET_CHUNK_CACHE_SIZE_BYTES: '0'
+          RESUME_SOURCE: ${{ inputs.mode == 'resume' && inputs.source_run_id || '' }}
+          RESUME_MODE: ${{ inputs.mode == 'resume' && '1' || '0' }}
         run: |
           set -euo pipefail
           df -h
@@ -324,15 +326,28 @@ jobs:
             sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
             df -h
           fi
-          python src/stream_ingest.py
+          if [[ "$RESUME_MODE" == 1 ]]; then
+            [[ "$RESUME_SOURCE" =~ ^[0-9]+$ && "$RESUME_SOURCE" != "$GITHUB_RUN_ID" ]]
+            python -m unittest discover -s tests -p 'test_sb_discovery_evidence.py' -v
+            python -m unittest discover -s tests -p 'test_db_stage_plan.py' -v
+            python src/stream_ingest.py --source-run-id "$RESUME_SOURCE"
+          else
+            python src/stream_ingest.py
+          fi
           df -h
 
-      - name: 核對同一 Run 已驗證來源、SHA 與批次
+      - name: 核對第16台已驗證來源、SHA 與批次
         id: receipt
         env:
-          SOURCE_RUN: ${{ github.run_id }}
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_RUN: ${{ inputs.mode == 'resume' && inputs.source_run_id || github.run_id }}
           SOURCE_SHA: ${{ github.sha }}
-        run: python scripts/db_stage_source.py --path data/fr-db-source.json --source-run "$SOURCE_RUN" --source-sha "$SOURCE_SHA" --output "$GITHUB_OUTPUT"
+        run: |
+          set -euo pipefail
+          if [[ "$SOURCE_RUN" != "$GITHUB_RUN_ID" ]]; then
+            SOURCE_SHA=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN" --jq .head_sha)
+          fi
+          python scripts/db_stage_source.py --path data/fr-db-source.json --source-run "$SOURCE_RUN" --source-sha "$SOURCE_SHA" --output "$GITHUB_OUTPUT"
       - name: 在同一 Run 保存來源憑證（供 DB 第 00 台）
         uses: actions/upload-artifact@v4
         with:
@@ -389,20 +404,26 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       FR_DB_SAME_RUN: '1'
       FR_DB_REPLAY_SOURCE: ${{ inputs.mode == 'replay' && inputs.source_run_id || '' }}
-      SOURCE_RUN: ${{ inputs.mode == 'replay' && inputs.source_run_id || github.run_id }}
+      FR_DB_RESUME_SOURCE: ${{ inputs.mode == 'resume' && inputs.source_run_id || '' }}
+      SOURCE_RUN: ${{ (inputs.mode == 'replay' || inputs.mode == 'resume') && inputs.source_run_id || github.run_id }}
       BATCH: ${{ inputs.mode == 'replay' && inputs.batch_id || needs.ingest.outputs.batch_id }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
-        if: ${{ github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.mode == 'crawl') }}
+        if: ${{ github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && (inputs.mode == 'crawl' || inputs.mode == 'resume')) }}
         with:
           name: fr-db-source
           path: data
       - name: 核對第 16 台提交的來源憑證
-        if: ${{ github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.mode == 'crawl') }}
+        if: ${{ github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && (inputs.mode == 'crawl' || inputs.mode == 'resume')) }}
         env:
           SOURCE_SHA: ${{ github.sha }}
-        run: python scripts/db_stage_source.py --path data/fr-db-source.json --source-run "$SOURCE_RUN" --source-sha "$SOURCE_SHA" --output "$GITHUB_OUTPUT"
+        run: |
+          set -euo pipefail
+          if [[ -n "$FR_DB_RESUME_SOURCE" ]]; then
+            SOURCE_SHA=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN" --jq .head_sha)
+          fi
+          python scripts/db_stage_source.py --path data/fr-db-source.json --source-run "$SOURCE_RUN" --source-sha "$SOURCE_SHA" --output "$GITHUB_OUTPUT"
       - name: 固定同一次原始資料來源
         id: inputs
         run: |
@@ -663,6 +684,7 @@ jobs:
       DB_MERGE: ${{ needs.db_merge.result }}
       RECOVERY: ${{ needs.recover_shard.result }}
       FR_REPLAY_ONLY: ${{ inputs.mode == 'replay' && '1' || '0' }}
+      FR_RESUME_ONLY: ${{ inputs.mode == 'resume' && '1' || '0' }}
       FR_REBUILD_ONLY: ${{ inputs.mode == 'rebuild_db' && '1' || '0' }}
     steps:
       - name: 嚴格核對每一步成功，失敗或被跳過立即標紅
@@ -671,6 +693,8 @@ jobs:
           set -euo pipefail
           if [[ "$FR_REBUILD_ONLY" == 1 ]]; then
             required=(DB_MERGE)
+          elif [[ "$FR_RESUME_ONLY" == 1 ]]; then
+            required=(INGEST REPORT DB_PLAN DB_MERGE)
           elif [[ "$FR_REPLAY_ONLY" == 1 ]]; then
             required=(DB_PLAN DB_MERGE)
           else
@@ -686,12 +710,14 @@ jobs:
               exit 1
             fi
           done
-          if [[ "$FR_REPLAY_ONLY" != 1 && "$FR_REBUILD_ONLY" != 1 && "$RECOVERY" != success && "$RECOVERY" != skipped ]]; then
+          if [[ "$FR_REPLAY_ONLY" != 1 && "$FR_RESUME_ONLY" != 1 && "$FR_REBUILD_ONLY" != 1 && "$RECOVERY" != success && "$RECOVERY" != skipped ]]; then
             echo "::error::故障接手異常：$RECOVERY"
             exit 1
           fi
           if [[ "$FR_REBUILD_ONLY" == 1 ]]; then
             echo '## FR 01 既有 State → 最終 SQLite（零 UE 請求）' >> "$GITHUB_STEP_SUMMARY"
+          elif [[ "$FR_RESUME_ONLY" == 1 ]]; then
+            echo '## FR 01 從第16台接續：舊爬蟲 Artifact → HF Raw → 15 台 DB → 第17台 → SQLite（未重爬 UE）' >> "$GITHUB_STEP_SUMMARY"
           elif [[ "$FR_REPLAY_ONLY" == 1 ]]; then
             echo '## FR 01 HF Raw 接續完成：舊爬蟲來源 → 15 台 DB → 第17台 → SQLite（未重爬 UE）' >> "$GITHUB_STEP_SUMMARY"
           else

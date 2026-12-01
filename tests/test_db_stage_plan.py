@@ -81,6 +81,28 @@ class SourceBatchTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError,"provenance"):
             source_artifacts("46076775133","token","fafagoback/FoodRadar")
 
+    @patch.dict(os.environ, {"FR_DB_RESUME_SOURCE":"528","GITHUB_RUN_ID":"529"})
+    @patch("stream_ingest.select_feed_artifact")
+    @patch("stream_ingest.recovery_evidence")
+    @patch("stream_ingest.GitHubSource")
+    @patch("db_stage_plan.github_get")
+    def test_resume_verified_stage16_only_selects_original_attempt(self, get, gh, evidence, select):
+        epoch="b"*16
+        run={"status":"completed","conclusion":"failure","head_branch":"main","head_sha":"a"*40}
+        artifacts=[{"name":f"fr-worker-{e}-{i}-w00","size_in_bytes":100,"expired":False}
+                   for e in ("c"*16,epoch) for i in range(15)]
+        receipt={"source_run_id":"528","source_sha":"a"*40,"batch_id":"20261201093018",
+                 "source_attempt":2,"epoch":epoch,"stores":398,"recovery_run_id":"529"}
+        evidence.return_value=("a"*40,2,"20261201093018","start","end")
+        select.return_value={"name":"foodradar-shared-feed-"+epoch}
+        get.side_effect=[run,{"artifacts":artifacts}]
+        _,names=source_artifacts("528","token","fafagoback/FoodRadar",resume_receipt=receipt)
+        self.assertEqual(set(names),{f"fr-worker-{epoch}-{i}-w00" for i in range(15)})
+        get.side_effect=[run,{"artifacts":artifacts}]
+        with self.assertRaisesRegex(RuntimeError,"original failed attempt"):
+            source_artifacts("528","token","fafagoback/FoodRadar",
+                             resume_receipt={**receipt,"source_attempt":1})
+
     def test_unrelated_workflow_rejected(self):
         self.run["path"]=".github/workflows/db-stage.yml"
         with self.assertRaisesRegex(ValueError,"crawler workflow"):

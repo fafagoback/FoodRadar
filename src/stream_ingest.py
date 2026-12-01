@@ -99,7 +99,8 @@ def source_identity(run_id, sha, attempt):
 def recovery_evidence(gh, run_id):
     """Read-only recovery of a completed whole-store run with all workers finalized."""
     run = gh.get("/actions/runs/" + run_id)
-    if run.get("status") != "completed" or run.get("path") != ".github/workflows/crawl.yml":
+    if (run.get("status") != "completed" or run.get("conclusion") != "failure"
+            or run.get("head_branch") != "main" or run.get("path") != ".github/workflows/crawl.yml"):
         raise ValueError("Recovery source is not a completed crawl workflow")
     jobs = gh.pages("/actions/runs/" + run_id + "/jobs", "jobs")
     workers = [j for j in jobs if re.fullmatch(r"爬蟲工作機 \d+", j["name"])]
@@ -328,15 +329,37 @@ def run(source_run_id=None):
             "artifact_uploads": summary.get("artifact_uploads", 0), "timing": summary.get("timing", {}),
             "sb_queue": summary.get("sb_queue", {})}
         (folder / "shard.json").write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
-    verified=merge_shards(config, parts, count=15, discovery_file=discovery_file, upload_raw=True,
+    # On a resume retry, never overwrite an immutable HF batch. Prove its
+    # exact store/response metadata and remote archive SHA before reusing it.
+    existing = None
+    if reuse:
+        from huggingface_hub import HfApi, hf_hub_download
+        api = HfApi(token=os.environ["HF_TOKEN"])
+        manifest_path = f"{config['hf_folder']}/{batch}/manifest.json"
+        if api.file_exists(config["hf_repo_id"], manifest_path, repo_type="dataset"):
+            existing = json.loads(Path(hf_hub_download(config["hf_repo_id"], manifest_path,
+                repo_type="dataset", token=os.environ["HF_TOKEN"])).read_text(encoding="utf8"))
+            captured = {s["store_uuid"]: s for group in by_worker.values() for s in group}
+            archived = {s["store_uuid"]: s for s in existing["stores"]}
+            if (existing["batch_id"] != batch or existing["responses"] != response_checks
+                    or captured != archived):
+                raise ValueError("Existing HF Raw differs from this original crawl")
+            entries = api.get_paths_info(config["hf_repo_id"], [existing["archive_path"]],
+                                         repo_type="dataset", expand=True)
+            lfs = getattr(entries[0], "lfs", None) if len(entries) == 1 else None
+            sha256 = lfs.get("sha256") if isinstance(lfs, dict) else getattr(lfs, "sha256", None)
+            if not sha256 or sha256 != existing["archive_sha256"]:
+                raise ValueError("Existing HF Raw archive SHA256 not verified")
+    verified=merge_shards(config, parts, count=15, discovery_file=discovery_file, upload_raw=existing is None,
                  prepared_archive=archive_path, verified_checks=checks_by_worker,
                  batch_override=batch, expected_store_ids=ids)
-    if not reuse and source_run==os.environ.get("GITHUB_RUN_ID"):
-        receipt={"source_run_id":str(source_run),"source_sha":os.environ["GITHUB_SHA"],
-                 "batch_id":verified["batch"],"stores":verified["captured_stores"]}
-        file=ROOT/"data"/"fr-db-source.json"
-        file.write_text(json.dumps(receipt,ensure_ascii=False,sort_keys=True),encoding="utf-8")
-        print("FR_DB_VERIFIED_SOURCE="+json.dumps(receipt),flush=True)
+    receipt={"source_run_id":str(source_run),"source_sha":sha,
+             "batch_id":verified["batch"],"stores":verified["captured_stores"],
+             "source_attempt":attempt,"epoch":state["epoch"],
+             "recovery_run_id":current_run if reuse else None}
+    file=ROOT/"data"/"fr-db-source.json"
+    file.write_text(json.dumps(receipt,ensure_ascii=False,sort_keys=True),encoding="utf-8")
+    print("FR_DB_VERIFIED_SOURCE="+json.dumps(receipt),flush=True)
     print("FOODRADAR_STREAM_INGEST_COMPLETE=" + json.dumps({
         "source_run": source_run, "reused": reuse, "stores": len(owners),
         "responses": len(response_checks), "raw_bytes": raw_bytes,
