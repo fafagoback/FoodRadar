@@ -68,7 +68,10 @@ def reconstruct_stores(manifest, raw_root):
     if set(directories) != {p["id"] for p in points}:
         raise ValueError("Feed evidence directories differ from coverage")
     all_stores = {}
-    for point, report in zip(points, reports):
+    # FRT merges shards in index order and each shard in plan order.
+    # Reconstruct in that identical order to retain metadata and delivery point precedence.
+    ordered = sorted(zip(points, reports), key=lambda pair: directories[pair[0]["id"]].parent.name)
+    for point, report in ordered:
         pid = point["id"]
         directory = directories[pid]
         by_page = {}

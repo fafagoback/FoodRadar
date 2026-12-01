@@ -58,6 +58,37 @@ class SBDiscoveryEvidenceTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "checksum"):
                     read_manifest(path)
 
+    def test_multishard_reconstruction_and_roster_identity(self):
+        from discovery_evidence import reconstruct_stores,write_worker_roster
+        from feed_core import extract_stores_from_feed
+        with tempfile.TemporaryDirectory() as temp:
+            root=Path(temp)
+            points=[]; reports=[]; checks={}; stores=[]
+            for i in range(15):
+                sid=f"11111111-1111-4111-8111-{i:012d}"
+                pid=str(i)
+                p={"id":pid,"latitude":25.0,"longitude":121.0,"county":"台北市"}
+                points.append(p);reports.append({"point_id":pid,"pages":1,"stores":1})
+                items=[{"storeUuid":sid,"actionUrl":"/store/test/"+sid,"title":"Test shop"}]
+                rel=f"feed/shard-{i:02d}/{pid}/page-0001-attempt-01-status-200.body"
+                raw=root/"raw"/rel;raw.parent.mkdir(parents=True)
+                raw.write_text(json.dumps({"data":{"feedItems":items,"meta":{"hasMore":False}}}))
+                checks[rel]=hashlib.sha256(raw.read_bytes()).hexdigest()
+                stores.append({**extract_stores_from_feed(items)[0],"store_uuid":sid,
+                    "discovered_points":[{"point_id":pid,"lat":25.0,"lon":121.0,"county":"台北市"}]})
+            doc={"format":"foodradar-shared-feed-v1","roster_source":"sb","run_attempt":1,
+                 "run_id":"123","source_sha":"abc","assignment_mode":"dynamic","owner_count":15,
+                 "ownership":None,"feed_pages":15,"stores":stores,"raw_checksums":checks,
+                 "discovery_coverage":{"scope":"custom","plan":points,"reports":reports}}
+            path=root/"discovery.json";path.write_text(json.dumps(doc))
+            roster=root/"worker-roster.json.zst"
+            with patch.dict(os.environ,{"GITHUB_RUN_ATTEMPT":"1"}):
+                _,digest,ids=shared_identity(path)
+                write_worker_roster(path,roster)
+                self.assertEqual(compact_for_upload(path),digest)
+                self.assertEqual(read_manifest(path)["stores"],stores)
+                self.assertEqual(shared_identity(roster)[1],digest[:16])
+                self.assertEqual(shared_identity(roster)[2],ids)
     def test_second_attempt_ignores_old_artifact(self):
         old = {"name": "foodradar-shared-feed-" + "a" * 16, "id": 1, "expired": False,
                "created_at": "2026-12-01T00:00:00Z"}

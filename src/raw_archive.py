@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import shutil
 import tarfile
+import threading
 
 import zstandard as zstd
 
@@ -39,7 +40,8 @@ class FramedRawWriter:
         if self.index_path is not None:
             self.index_path.parent.mkdir(parents=True, exist_ok=True)
         self.level = int(level)
-        self._comp = _compressor(self.level)
+        self._local = threading.local()
+        self._lock = threading.RLock()
         self._fp = self.frames_path.open("wb")
         self.checks: dict[str, str] = {}
         self.raw_bytes = 0
@@ -53,29 +55,38 @@ class FramedRawWriter:
         if not items:
             return
         raw_buf = bytearray()
-        spans: list[tuple[str, int, int, str]] = []
+        spans = []
+        names = set()
         for name, body, expected in items:
             safe_name(name)
-            if not name.endswith(".body") or name in self.checks:
+            if not name.endswith(".body") or name in names:
                 raise ValueError("Duplicate or invalid Raw body: " + name)
             actual = _sha256(body)
             if actual != expected:
                 raise ValueError("Raw body SHA256 mismatch: " + name)
-            inner_offset = len(raw_buf)
+            names.add(name)
+            spans.append((name, len(raw_buf), len(body), actual))
             raw_buf.extend(body)
-            spans.append((name, inner_offset, len(body), actual))
-            self.checks[name] = actual
-            self.raw_bytes += len(body)
-        compressed = self._comp.compress(bytes(raw_buf))
-        frame_offset = self._fp.tell()
-        self._fp.write(compressed)
-        frame_size = len(compressed)
-        for name, inner_offset, inner_size, actual in spans:
-            target_map[name] = [frame_offset, frame_size, inner_offset, inner_size, actual]
+        if not hasattr(self._local, "compressor"):
+            self._local.compressor = _compressor(self.level)
+        compressed = self._local.compressor.compress(bytes(raw_buf))
+        # Independent stores compress concurrently; only the append is serialized.
+        with self._lock:
+            if self._closed or names.intersection(self.checks):
+                raise ValueError("Duplicate Raw body or closed writer")
+            frame_offset = self._fp.tell()
+            self._fp.write(compressed)
+            for name, inner_offset, inner_size, actual in spans:
+                self.checks[name] = actual
+                self.raw_bytes += inner_size
+                target_map[name] = [frame_offset, len(compressed), inner_offset, inner_size, actual]
 
     def add_store_group(self, store_uuid: str, members: list[tuple[str, bytes, str]]) -> None:
         """Compress one store's responses into 1 ZSTD-15 frame (splitting only >8 MiB)."""
-        store_map = self.stores.setdefault(store_uuid, {})
+        with self._lock:
+            if store_uuid in self.stores:
+                raise ValueError("Duplicate Raw store: " + store_uuid)
+            store_map = self.stores.setdefault(store_uuid, {})
         if not members:
             return
         batch: list[tuple[str, bytes, str]] = []
@@ -153,6 +164,8 @@ class FramedRawWriter:
     def finalize(self, *, batch_id: str = "") -> dict:
         if self._closed:
             raise ValueError("Writer already closed")
+        if self.index_path is not None and (len(batch_id) != 14 or not batch_id.isdecimal()):
+            raise ValueError("Framed Raw index requires a 14-digit batch ID")
         if self._non_db_buf:
             self._write_frame(self._non_db_buf, self.non_db_responses)
             self._non_db_buf = []

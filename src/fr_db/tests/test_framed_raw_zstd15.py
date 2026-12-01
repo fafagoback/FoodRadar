@@ -14,6 +14,7 @@ sys.path[:0] = [str(ROOT / "src"), str(ROOT / "src/fr_db"), str(ROOT / "frt/test
 from hf_index import RemoteRange, read_index
 from raw_archive import FRAMED_RAW_FORMAT, FramedRawReader, FramedRawWriter
 from raw_store_input import decode_store_task
+from dynamic_input import load_raw_index,roster_digest,StoreInput
 
 
 class FramedRawZstd15Tests(unittest.TestCase):
@@ -92,6 +93,60 @@ class FramedRawZstd15Tests(unittest.TestCase):
             self.assertEqual(doc["pages"], [b1_b])
             self.assertEqual(len(range_calls), 1)  # 2 responses in 1 store frame = 1 Range call!
 
+    def test_direct_manifest_index_and_empty_store(self):
+        sid="11111111-1111-4111-8111-111111111111"
+        failed="22222222-2222-4222-8222-222222222222"
+        batch="20261201120000"
+        body=b'{"data":{"title":"test"}}'
+        sha=hashlib.sha256(body).hexdigest()
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            with FramedRawWriter(root/"worker.zst") as writer:
+                writer.add_store_group(sid,[("stores/a.body",body,sha)])
+                writer.add_store_group(failed,[])
+                worker=writer.finalize()
+            with FramedRawWriter(root/"capture.frames.zst",root/"capture.index.json.zst") as writer:
+                writer.append_verified_worker_frames(io.BytesIO((root/"worker.zst").read_bytes()),worker["index"],{"stores/a.body":sha})
+                result=writer.finalize(batch_id=batch)
+            self.assertEqual(result["index"]["stores"][failed],{})
+            index={"path":"Raw/"+batch+"/capture.index.json.zst","sha256":result["index_sha256"],"bytes":(root/"capture.index.json.zst").stat().st_size}
+            frames={"path":"Raw/"+batch+"/capture.frames.zst","sha256":result["frames_sha256"]}
+            manifest={"format":"foodradar-immutable-http-body-v2","batch_id":batch,"complete":True,
+                      "archive_path":frames["path"],"frames_sha256":frames["sha256"],
+                      "index_path":index["path"],"index_sha256":index["sha256"],
+                      "responses":{"stores/a.body":sha},
+                      "stores":[{"store_uuid":sid,"store_url":"https://www.ubereats.com/tw/store/a/"+sid,"success":True,"response_path":"stores/a.body"}]}
+            manifest_file=root/"manifest.json"
+            manifest_file.write_text(json.dumps(manifest))
+            # Complete fixture uses only successful store; test empty store survival separately.
+            with FramedRawWriter(root/"ok.frames.zst",root/"ok.index.zst") as writer:
+                writer.add_store_group(sid,[("stores/a.body",body,sha)])
+                ok=writer.finalize(batch_id=batch)
+            index.update(sha256=ok["index_sha256"],bytes=(root/"ok.index.zst").stat().st_size)
+            frames["sha256"]=ok["frames_sha256"]
+            manifest.update(index_sha256=index["sha256"],frames_sha256=frames["sha256"])
+            manifest_file.write_text(json.dumps(manifest))
+            receipt={"format":"foodradar-raw-index-v2","batch_id":batch,"index":index,"frames":frames,
+                     "manifest":{"path":"Raw/"+batch+"/manifest.json","bytes":manifest_file.stat().st_size,
+                                 "sha256":hashlib.sha256(manifest_file.read_bytes()).hexdigest()}}
+            plan={"repo":"test","source_rosters":{batch:roster_digest([sid])},"staged":{batch:receipt}}
+            with patch("dynamic_input.hf_hub_download",side_effect=lambda repo,path,**kw: str(manifest_file if path.endswith("manifest.json") else root/"ok.index.zst")):
+                tasks=load_raw_index(plan,batch,receipt)
+            self.assertEqual(tasks[sid]["batch_id"],batch)
+            self.assertEqual(tasks[sid]["responses"]["stores/a.body"][4],sha)
+            self.assertIsNone(StoreInput(plan,{batch:{failed:{"captures":[]}}},None).raw(failed,batch))
+
+    def test_stream_rejects_unindexed_tail(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            data=b"body"
+            sha=hashlib.sha256(data).hexdigest()
+            with FramedRawWriter(root/"worker.zst") as writer:
+                writer.add_store_group("store",[("a.body",data,sha)])
+                index=writer.finalize()["index"]
+            with self.assertRaisesRegex(ValueError,"tail"):
+                with FramedRawWriter(root/"master.zst") as writer:
+                    writer.append_verified_worker_frames(io.BytesIO((root/"worker.zst").read_bytes()+b"x"),index,{"a.body":sha})
     def test_remote_range_allows_framed_raw_only(self):
         r = RemoteRange("hub-google/Foodradar-TW", "Raw/20261201120000/capture.frames.zst")
         self.assertTrue(r.url.endswith("/Raw/20261201120000/capture.frames.zst"))

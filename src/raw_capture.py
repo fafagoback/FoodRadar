@@ -77,7 +77,7 @@ def fetch_store_raw(store: dict, root: Path, max_retries: int = 5, session_facto
     session = (session_factory or requests.Session)()
     if not attach_delivery_location(session, store):
         session.close()
-        return {"store_uuid": uuid, "error": "Missing feed delivery coordinate"}
+        return {"store_uuid": uuid, "store_url": store["store_url"], "success": False, "error": "Missing feed delivery coordinate"}
     headers = {
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Safari/537.36",
         "Accept": "*/*",

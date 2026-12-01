@@ -8,6 +8,8 @@ import uuid
 from collections import Counter, deque
 import re
 import threading
+import shutil
+from raw_archive import FramedRawWriter
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from pathlib import Path
 from worker_threads import MAX_WORKER_THREADS
@@ -94,6 +96,23 @@ def capture_worker(config, index, discovery_file, queue=None, root=ROOT,
     last_task_finished = None
     raw_http_counts = Counter()
     raw_http_lock = threading.Lock()
+    # Separate bounded compression queue: no extra HTTP concurrency.
+    compression_threads = max(1, min(4, int(os.getenv("FR_RAW_COMPRESSION_THREADS", "2")), os.cpu_count() or 1))
+    compression_slots = threading.BoundedSemaphore(2 * compression_threads)
+    compressor = ThreadPoolExecutor(max_workers=compression_threads)
+    compression_jobs = []
+    compression_lock = threading.Lock()
+    framed = FramedRawWriter(base / "worker.frames.zst")
+
+    def compress_store(sid, folder, doc):
+        claimed = doc["responses"]
+        ordered = sorted(claimed, key=lambda k: (k != doc["store"].get("response_path"), k))
+        members = ((rel, (folder / "raw" / rel).read_bytes(), claimed[rel]) for rel in ordered)
+        framed.add_store_group(sid, members)
+        with framed._lock:
+            framed._fp.flush()
+        # Source is removed only after the compressed bytes and index are recorded.
+        shutil.rmtree(folder / "raw")
 
     def one(kind, sid, key, lease):
         if kind != "store" or key is not None:
@@ -118,6 +137,15 @@ def capture_worker(config, index, discovery_file, queue=None, root=ROOT,
                "worker":index, "store":result, "responses":checks}
         (folder / "task.json").write_text(json.dumps(doc, ensure_ascii=False), encoding="utf8")
         validate_task(folder, state, sid, lease)
+        compression_slots.acquire()
+        try:
+            job = compressor.submit(compress_store, sid, folder, doc)
+        except BaseException:
+            compression_slots.release()
+            raise
+        job.add_done_callback(lambda _: compression_slots.release())
+        with compression_lock:
+            compression_jobs.append(job)
         return kind, sid, key, lease["token"]
 
     if not hasattr(queue, "exchange"):
@@ -259,25 +287,20 @@ def capture_worker(config, index, discovery_file, queue=None, root=ROOT,
         (base / "batch.json").write_text(
             json.dumps(manifest, sort_keys=True), encoding="utf8"
         )
-        # Compress completed stores' raw bodies into ZSTD-15 frames locally on the worker.
-        if finished and not section_finished:
-            import shutil
-            from raw_archive import FramedRawWriter
-            with FramedRawWriter(base / "worker.frames.zst") as fw:
-                for sid, token in sorted(finished.items()):
-                    folder = tasks / artifact_name(state, sid, {"token": token})
-                    doc = json.loads((folder / "task.json").read_text(encoding="utf8"))
-                    claimed = doc["responses"]
-                    ordered = sorted(claimed, key=lambda k: (k != doc["store"].get("response_path"), k))
-                    members = [(rel, (folder / "raw" / rel).read_bytes(), claimed[rel]) for rel in ordered]
-                    fw.add_store_group(sid, members)
-                    shutil.rmtree(folder / "raw")
-                res = fw.finalize()
+        # All accepted store bodies must be persisted before artifact upload.
+        compressor.shutdown(wait=True)
+        try:
+            for job in compression_jobs:
+                job.result()
+            if set(framed.stores) != set(finished) or section_finished:
+                raise ValueError("Compressed store roster differs from completed tasks")
+            res = framed.finalize()
             (base / "worker.index.json").write_text(
                 json.dumps({"format": "fr-worker-frames-v1", "stores": res["index"]["stores"]},
-                           ensure_ascii=False, separators=(",", ":")),
-                encoding="utf8",
-            )
+                           ensure_ascii=False, separators=(",", ":")), encoding="utf8")
+        except BaseException:
+            framed.__exit__(*__import__("sys").exc_info())
+            raise
     counts = dict(sorted(raw_http_counts.items()))
     recorded = sum(v for k, v in counts.items() if k != "retry_response")
     summary = {"run_id": state["run_id"], "source_sha": state["source_sha"],

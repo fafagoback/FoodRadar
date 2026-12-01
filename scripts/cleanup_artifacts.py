@@ -114,54 +114,43 @@ def plan(artifacts, runs, get_jobs, busy):
     by_run = {}
     for a in artifacts:
         by_run.setdefault(owner(a), []).append(a)
-    sources = [r for rid, r in runs.items() if completed_main(r)
-               and workflow(r) == CRAWL and r.get("conclusion") == "success"
-               and any(a["name"] == "fr-db-source" and a.get("size_in_bytes", 0) > 0
-                       for a in by_run.get(rid, []))]
-    pages = sorted((r for rid, r in runs.items() if completed_main(r) and workflow(r) in (PAGES, CRAWL)
-                    and any(re.fullmatch(r"fr-hf-sqlite-\d+", a["name"])
-                            and a.get("size_in_bytes", 0) > 0 for a in by_run.get(rid, []))),
-                   key=lambda r: r["created_at"], reverse=True)
-    published = None
-    cutoff = None
-    if not busy:
-        for r in pages:
-            jobs=get_jobs(r["id"])
-            if step_ok(jobs, "線上確認版本與首頁可用") or step_ok(jobs, PUBLISHED) or step_ok(jobs, "正式部署"):
-                published = r
-                break
-        if published:
-            # Historical dispatch inputs are not returned by the Runs API.
-            # Protect every possible matching source and all newer sources.
-            possible = [r for r in sources if r["head_sha"] == published["head_sha"]
-                        and r["created_at"] <= published["created_at"]]
-            if possible:
-                cutoff = min(r["run_number"] for r in possible)
-    targets = {}
+    if busy:
+        return {}, None, None
+    pages = sorted((r for rid, r in runs.items() if completed_main(r) and workflow(r)==PAGES
+                    and any(re.fullmatch(r"frt?-hf-sqlite-\d+", a["name"])
+                            and a.get("size_in_bytes",0)>0 for a in by_run.get(rid, []))),
+                   key=lambda r:r["created_at"],reverse=True)
+    published=next((r for r in pages if step_ok(get_jobs(r["id"]),"正式部署")),None)
+    # A durable DB publication receipt and successful source run are required.
+    # Retain failed/cancelled runs for recovery even if their run number is old.
+    def durable(r):
+        if r.get("conclusion")!="success":
+            return False
+        names={a["name"] for a in by_run.get(r["id"],[]) if a.get("size_in_bytes",0)>0}
+        if "fr-published-batch" not in names or "frt-publish-report" not in names:
+            return False
+        return any(j.get("conclusion")=="success" and j.get("name","").startswith("DB 16")
+                   for j in get_jobs(r["id"]))
+    sources=[r for r in runs.values() if completed_main(r) and workflow(r)==CRAWL
+             and published and r["created_at"]<=published["created_at"] and durable(r)]
+    cutoff=max((r["run_number"] for r in sources),default=None)
+    durable_ids={r["id"] for r in sources}
+    targets={}
     for a in artifacts:
-        rid, name = owner(a), a["name"]
-        r = runs.get(rid)
+        rid,name=owner(a),a["name"]
+        r=runs.get(rid)
         if not completed_main(r):
             continue
-        kind = None
-        if workflow(r) == CRAWL:
-            if RAW.fullmatch(name) and r.get("conclusion") == "cancelled":
-                # Successful FR Raw artifacts feed the asynchronous DB workflow;
-                # keep their 3-day GitHub retention instead of deleting them
-                # before the 15 DB workers have downloaded them.
-                kind = "已取消爬蟲暫存包"
-            elif cutoff is not None and r["run_number"] < cutoff:
-                if name == "foodradar-static-source":
-                    kind = "舊網站來源包"
-                elif name in CRAWL_REPORTS:
-                    kind = "舊報告包"
-        elif workflow(r) == PAGES and published and r["created_at"] < published["created_at"]:
-            if re.fullmatch(r"fr-hf-sqlite-\d+", name):
-                kind = "舊網站部署包"
-            elif name in PAGE_REPORTS:
-                kind = "舊報告包"
+        kind=None
+        if workflow(r)==CRAWL and cutoff is not None and r["run_number"]<cutoff and rid in durable_ids:
+            if RAW.fullmatch(name) or name in CRAWL_REPORTS or name in {
+                    "frt-national-plan","fr-db-source","fr-published-batch","frt-publish-report","foodradar-static-source"}:
+                kind="已安全發布的舊爬蟲／DB 暫存"
+        elif workflow(r)==PAGES and published and r["created_at"]<published["created_at"]:
+            if re.fullmatch(r"frt?-hf-sqlite-\d+",name) or name in PAGE_REPORTS:
+                kind="舊網站部署包"
         if kind:
-            targets.setdefault(rid, []).append((a, kind))
+            targets.setdefault(rid,[]).append((a,kind))
     return targets, cutoff, published
 
 def main():

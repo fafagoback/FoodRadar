@@ -52,7 +52,7 @@ def selection(paths,db_pointer,state_pointer,source_run,now=None):
             targets.add(path)
         if path.startswith("State/current/") and path != STATE_POINTER:
             targets.add(path)
-        if path.startswith("Stage/db/"):
+        if path.startswith(run_prefix):
             targets.add(path)
     if targets & ({live}|protected_state):
         raise ValueError("Cleanup would delete an active DB or state")
@@ -82,6 +82,12 @@ def cleanup(source_run=None,api=None,apply=False):
         "protected_sqlite":db["path"],"raw_retention_days":60},ensure_ascii=False),flush=True)
     if not apply:
         return targets
+    if os.getenv("GITHUB_REPOSITORY"):
+        import sys
+        sys.path.insert(0,str(Path(__file__).resolve().parents[2]/"scripts"))
+        from cleanup_artifacts import active_crawl, active_deploy
+        if active_crawl() or active_deploy():
+            raise RuntimeError("Active 01/02; refusing HF cleanup")
     # Check lease and live pointer before every bounded delete batch.
     for offset in range(0,len(targets),100):
         revision=api.repo_info(repo_id=REPO,repo_type="dataset",revision="main").sha
@@ -91,7 +97,28 @@ def cleanup(source_run=None,api=None,apply=False):
         api.create_commit(REPO,repo_type="dataset",revision="main",parent_commit=revision,
                           operations=[CommitOperationDelete(path_in_repo=path) for path in portion],
                           commit_message="FRT post-Pages verified obsolete DB/State/Raw cleanup")
-    remaining=api.list_repo_files(REPO,repo_type="dataset")
+    revision=api.repo_info(repo_id=REPO,repo_type="dataset",revision="main").sha
+    remaining=api.list_repo_files(REPO,repo_type="dataset",revision=revision)
+    if set(remaining)!=paths-set(targets) or read(POINTER)!=db or read(STATE_POINTER)!=state:
+        raise RuntimeError("HF cleanup inventory or live pointer changed")
+    # History rewriting is irreversible. Only reclaim after real deletion and
+    # only when the current release, refs and concurrent jobs remain protected.
+    if targets and os.getenv("GITHUB_REPOSITORY") and os.getenv("GH_TOKEN"):
+        refs=api.list_repo_refs(REPO,repo_type="dataset",include_pull_requests=True)
+        extra=[r.ref for r in refs.branches if r.name!="main"]+[r.ref for r in refs.tags]
+        extra += [r.ref for r in (getattr(refs,"pull_requests",None) or [])]
+        if extra or active_crawl() or active_deploy():
+            print("HF_HISTORY_SQUASH_DEFERRED: other refs or active runs",flush=True)
+        elif len(api.list_repo_commits(REPO,repo_type="dataset",revision="main"))>1:
+            if api.repo_info(repo_id=REPO,repo_type="dataset",revision="main").sha!=revision:
+                raise RuntimeError("HF main changed; refusing history rewrite")
+            api.super_squash_history(REPO,branch="main",repo_type="dataset",
+                                     commit_message="Reclaim expired FR/FRT Raw and replaced releases")
+            revision=api.repo_info(repo_id=REPO,repo_type="dataset",revision="main").sha
+            if (set(api.list_repo_files(REPO,repo_type="dataset",revision=revision))!=set(remaining)
+                    or read(POINTER)!=db or read(STATE_POINTER)!=state
+                    or len(api.list_repo_commits(REPO,repo_type="dataset",revision="main"))!=1):
+                raise RuntimeError("HF history squash failed inventory or pointer verification")
     sqlites=[p for p in remaining if SQLITE.fullmatch(p)]
     if sqlites != [db["path"]]:
         raise RuntimeError("FRT retained multiple SQLite database files")
