@@ -1,4 +1,4 @@
-name: One-time verified production crawl dispatch
+name: One-time production crawl repair verification and monitor
 on:
   push:
     branches: ['codex/fr-production-verify']
@@ -11,19 +11,101 @@ concurrency:
   cancel-in-progress: false
 jobs:
   dispatch:
-    name: Start the verified MAIN 01 production crawl
+    name: Test actual crawler dependencies and start MAIN
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 75
     env:
       GH_TOKEN: ${{ github.token }}
-      EXPECTED_MAIN: 'fd68afbe61e2c666a649f94fac3c8107c1aace7a'
+      EXPECTED_MAIN: 'fd6dbabe9bf21975a8c0ca55b7ee7b5c6b6b4cec'
     steps:
-      - name: Dispatch only the reviewed production commit
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.EXPECTED_MAIN }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Isolated production requirements and real compression smoke
+        run: |
+          set -euo pipefail
+          python -m venv "$RUNNER_TEMP/crawl-env"
+          source "$RUNNER_TEMP/crawl-env/bin/activate"
+          pip install -r requirements-crawl.txt
+          python -m pip check
+          python src/batch_crawl.py --help
+          PYTHONPATH=src python - <<'PY'
+          from pathlib import Path
+          from tempfile import TemporaryDirectory
+          from hashlib import sha256
+          from raw_archive import FramedRawWriter,FramedRawReader
+          with TemporaryDirectory() as tmp:
+              p=Path(tmp); data=b"production dependency check"
+              with FramedRawWriter(p/"capture.frames.zst",p/"capture.index.json.zst") as w:
+                  w.add_store_group("store",[("sample.body",data,sha256(data).hexdigest())])
+                  w.finalize(batch_id="20261201174600")
+              with FramedRawReader(p/"capture.frames.zst",p/"capture.index.json.zst") as r:
+                  assert r.extractfile("sample.body").read()==data
+          print("PRODUCTION_CRAWL_REQUIREMENTS_AND_ZSTD=PASS")
+          PY
+      - name: Dispatch new MAIN crawl
+        id: launch
         run: |
           set -euo pipefail
           main=$(gh api "repos/$GITHUB_REPOSITORY/branches/main" --jq .commit.sha)
-          [[ "$main" == "$EXPECTED_MAIN" ]] || { echo "::error::MAIN changed; refusing stale dispatch"; exit 1; }
-          active=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/crawl.yml/runs?branch=main&per_page=20" --jq '[.workflow_runs[] | select((.event=="workflow_dispatch" or .event=="schedule") and .status!="completed")] | length')
-          [[ "$active" == 0 ]] || { echo "::error::Another production crawl is already active"; exit 1; }
+          [[ "$main" == "$EXPECTED_MAIN" ]]
+          active=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/crawl.yml/runs?branch=main&per_page=30" --jq '[.workflow_runs[] | select((.event=="workflow_dispatch" or .event=="schedule") and .status!="completed")] | length')
+          [[ "$active" == 0 ]] || { echo "::error::Existing production crawl active; refusing duplicate"; exit 1; }
+          since=$(date -u +%Y-%m-%dT%H:%M:%SZ)
           gh workflow run crawl.yml --repo "$GITHUB_REPOSITORY" --ref main -f mode=crawl
-          echo "VERIFIED_MAIN_CRAWL_DISPATCHED=$EXPECTED_MAIN"
+          for i in $(seq 1 30); do
+            id=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/crawl.yml/runs?branch=main&event=workflow_dispatch&per_page=20" --jq ".workflow_runs | map(select(.head_sha == \"$EXPECTED_MAIN\" and .created_at >= \"$since\")) | first | .id // empty")
+            if [[ -n "$id" ]]; then
+              echo "run_id=$id" >> "$GITHUB_OUTPUT"
+              echo "PRODUCTION_RUN=https://github.com/$GITHUB_REPOSITORY/actions/runs/$id" | tee -a "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            sleep 4
+          done
+          exit 1
+      - name: Monitor real crawler activity for 20 minutes
+        env:
+          TARGET_RUN: ${{ steps.launch.outputs.run_id }}
+        run: |
+          python -u - <<'PY'
+          import json,os,subprocess,time
+          from datetime import datetime,timezone
+          repo=os.environ["GITHUB_REPOSITORY"]; rid=os.environ["TARGET_RUN"]
+          def api(path):
+              return json.loads(subprocess.check_output(["gh","api","repos/"+repo+path]))
+          start=None
+          deadline=time.monotonic()+65*60
+          while time.monotonic()<deadline:
+              try:
+                  run=api("/actions/runs/"+rid)
+                  jobs=api("/actions/runs/"+rid+"/jobs?per_page=100")["jobs"]
+              except (subprocess.CalledProcessError,ValueError):
+                  print("Temporary monitor API error; retrying")
+                  time.sleep(30);continue
+              failures=[j for j in jobs if j.get("conclusion") in ("failure","cancelled","timed_out","startup_failure")]
+              if failures or run.get("conclusion") not in (None,"success"):
+                  print("PRODUCTION_FAILURE="+json.dumps([(j["name"],j["id"],j["conclusion"]) for j in failures],ensure_ascii=False))
+                  raise SystemExit(1)
+              workers=[j for j in jobs if j["name"].startswith("爬蟲工作機 ")]
+              executing=[]
+              for job in workers:
+                  for step in job.get("steps",[]):
+                      if "動態爬取" in step["name"] and step.get("started_at") and step.get("status") in ("in_progress","completed") and step.get("conclusion")!="skipped":
+                          executing.append(datetime.fromisoformat(step["started_at"].replace("Z","+00:00")))
+              if len(executing)==15 and start is None:
+                  start=max(executing)
+              elapsed=(datetime.now(timezone.utc)-start).total_seconds() if start else 0
+              print("CRAWL_MONITOR="+json.dumps({"run":rid,"run_status":run["status"],"workers_started":len(executing),"workers_success":sum(j["conclusion"]=="success" for j in workers),"healthy_seconds":round(elapsed),"active_jobs":[j["name"] for j in jobs if j["status"]=="in_progress"]},ensure_ascii=False))
+              if start and elapsed>=1200:
+                  print("PRODUCTION_20_MINUTE_MONITOR=PASS")
+                  with open(os.environ["GITHUB_STEP_SUMMARY"],"a") as f:f.write("Production run passed 20 minutes from all 15 crawler starts without failed jobs.\n")
+                  break
+              if run["status"]=="completed" and not start:
+                  raise SystemExit("Run ended without all 15 crawler steps")
+              time.sleep(60)
+          else:
+              raise SystemExit("No verified 20-minute window before monitor deadline")
+          PY
