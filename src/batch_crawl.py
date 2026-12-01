@@ -10,6 +10,7 @@ import re
 import threading
 import shutil
 from raw_archive import FramedRawWriter
+from raw_io import digest_file
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from pathlib import Path
 from worker_threads import MAX_WORKER_THREADS
@@ -102,9 +103,13 @@ def capture_worker(config, index, discovery_file, queue=None, root=ROOT,
     compressor = ThreadPoolExecutor(max_workers=compression_threads)
     compression_jobs = []
     compression_lock = threading.Lock()
+    compression_seconds = 0.0
+    compression_wait_seconds = 0.0
     framed = FramedRawWriter(base / "worker.frames.zst")
 
     def compress_store(sid, folder, doc):
+        nonlocal compression_seconds
+        began=time.monotonic()
         claimed = doc["responses"]
         ordered = sorted(claimed, key=lambda k: (k != doc["store"].get("response_path"), k))
         members = ((rel, (folder / "raw" / rel).read_bytes(), claimed[rel]) for rel in ordered)
@@ -113,8 +118,11 @@ def capture_worker(config, index, discovery_file, queue=None, root=ROOT,
             framed._fp.flush()
         # Source is removed only after the compressed bytes and index are recorded.
         shutil.rmtree(folder / "raw")
+        with compression_lock:
+            compression_seconds += time.monotonic()-began
 
     def one(kind, sid, key, lease):
+        nonlocal compression_wait_seconds
         if kind != "store" or key is not None:
             raise ValueError("Only whole-store tasks are accepted")
         item = discovered[sid]
@@ -137,7 +145,10 @@ def capture_worker(config, index, discovery_file, queue=None, root=ROOT,
                "worker":index, "store":result, "responses":checks}
         (folder / "task.json").write_text(json.dumps(doc, ensure_ascii=False), encoding="utf8")
         validate_task(folder, state, sid, lease)
+        began=time.monotonic()
         compression_slots.acquire()
+        with compression_lock:
+            compression_wait_seconds += time.monotonic()-began
         try:
             job = compressor.submit(compress_store, sid, folder, doc)
         except BaseException:
@@ -288,7 +299,9 @@ def capture_worker(config, index, discovery_file, queue=None, root=ROOT,
             json.dumps(manifest, sort_keys=True), encoding="utf8"
         )
         # All accepted store bodies must be persisted before artifact upload.
+        compression_drain_start=time.monotonic()
         compressor.shutdown(wait=True)
+        compression_drain_seconds=time.monotonic()-compression_drain_start
         try:
             for job in compression_jobs:
                 job.result()
@@ -316,12 +329,48 @@ def capture_worker(config, index, discovery_file, queue=None, root=ROOT,
                           "idle_queue_seconds": round(idle_seconds, 2),
                            "local_commit_seconds": round(local_commit_seconds, 2),
                            "last_task_finish_seconds": round((last_task_finished or started)-started, 2),
-                           "barrier_wait_seconds": round(time.monotonic()-(last_task_finished or started),2)}}
+                           "barrier_wait_seconds": round(time.monotonic()-(last_task_finished or started),2),
+                           "compression_cpu_wall_sum_seconds":round(compression_seconds,2),
+                           "compression_queue_wait_sum_seconds":round(compression_wait_seconds,2),
+                           "compression_drain_seconds":round(compression_drain_seconds,2),
+                           "compression_threads":compression_threads}}
     if hasattr(queue,"metrics"):
         summary["sb_queue"]=queue.metrics()
     (base / "summary.json").write_text(json.dumps(summary), encoding="utf8")
+    proof={"frames_sha256":res["frames_sha256"],"frames_bytes":res["frames_bytes"],
+           "index_sha256":digest_file(base/"worker.index.json"),
+           "batch_sha256":digest_file(base/"batch.json"),
+           "summary_sha256":digest_file(base/"summary.json")}
+    temp=base.with_suffix(".ready.tmp")
+    temp.write_text(json.dumps(proof),encoding="utf8")
+    os.replace(temp,base.with_suffix(".ready.json"))
     print("FOODRADAR_DYNAMIC_WORKER=" + json.dumps(summary), flush=True)
     return summary
+
+def verify_ready_batch(base, state, index, doc):
+    """Reject missing/truncated/changed payloads before the SB completion RPC."""
+    proof=json.loads(base.with_suffix(".ready.json").read_text(encoding="utf8"))
+    for filename,key in (("batch.json","batch_sha256"),("summary.json","summary_sha256"),
+                         ("worker.index.json","index_sha256"),("worker.frames.zst","frames_sha256")):
+        if digest_file(base/filename)!=proof[key]:
+            raise ValueError("Worker readiness checksum mismatch: "+filename)
+    if (base/"worker.frames.zst").stat().st_size!=proof["frames_bytes"]:
+        raise ValueError("Worker readiness size mismatch")
+    idx=json.loads((base/"worker.index.json").read_text())
+    summary=json.loads((base/"summary.json").read_text())
+    if idx.get("format")!="fr-worker-frames-v1" or set(idx["stores"])!=set(doc["records"]) or summary["completed"]!=len(doc["records"]):
+        raise ValueError("Worker readiness roster mismatch")
+    for sid,token in doc["records"].items():
+        lease={"token":token,"worker":index}
+        folder=base/"tasks"/artifact_name(state,sid,lease)
+        if {f.name for f in folder.iterdir()}!={"task.json"}:
+            raise ValueError("Worker readiness has uncompressed or unexpected task data")
+        task=json.loads((folder/"task.json").read_text())
+        checks={name:entry[4] for name,entry in idx["stores"][sid].items()}
+        from dynamic_crawl import validate_task_document
+        validate_task_document(task,state,sid,lease,checks)
+    return True
+
 
 def finalize(index, artifact_id, discovery_file, queue=None, root=ROOT):
     shared, digest, ids = shared_identity(discovery_file)
@@ -356,6 +405,7 @@ def finalize(index, artifact_id, discovery_file, queue=None, root=ROOT):
     actual_folders = {p.name for p in (base/"sections").iterdir()} if (base/"sections").exists() else set()
     if actual_folders != expected_folders:
         raise ValueError("Worker native section folders do not match manifest")
+    verify_ready_batch(base,state,index,doc)
     t = time.monotonic()
     if hasattr(q,"finalize_batch"):
         count,section_count=q.finalize_batch(doc["owner"],doc["records"],sections,artifact_id,doc["name"])

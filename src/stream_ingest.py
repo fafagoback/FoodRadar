@@ -363,24 +363,36 @@ def run(source_run_id=None):
     # On a resume retry, never overwrite an immutable HF batch. Prove its
     # exact store/response metadata and remote archive SHA before reusing it.
     existing = None
-    if reuse:
-        from huggingface_hub import HfApi, hf_hub_download
-        api = HfApi(token=os.environ["HF_TOKEN"])
-        manifest_path = f"{config['hf_folder']}/{batch}/manifest.json"
-        if api.file_exists(config["hf_repo_id"], manifest_path, repo_type="dataset"):
-            existing = json.loads(Path(hf_hub_download(config["hf_repo_id"], manifest_path,
-                repo_type="dataset", token=os.environ["HF_TOKEN"])).read_text(encoding="utf8"))
-            captured = {s["store_uuid"]: s for group in by_worker.values() for s in group}
-            archived = {s["store_uuid"]: s for s in existing["stores"]}
-            if (existing["batch_id"] != batch or existing["responses"] != response_checks
-                    or captured != archived):
-                raise ValueError("Existing HF Raw differs from this original crawl")
-            entries = api.get_paths_info(config["hf_repo_id"], [existing["archive_path"]],
-                                         repo_type="dataset", expand=True)
-            lfs = getattr(entries[0], "lfs", None) if len(entries) == 1 else None
-            sha256 = lfs.get("sha256") if isinstance(lfs, dict) else getattr(lfs, "sha256", None)
-            if not sha256 or sha256 != existing["archive_sha256"]:
-                raise ValueError("Existing HF Raw archive SHA256 not verified")
+    # Same-run retries and explicit resumes obey identical immutable checks.
+    from huggingface_hub import HfApi, hf_hub_download
+    api = HfApi(token=os.environ["HF_TOKEN"])
+    manifest_path = f"{config['hf_folder']}/{batch}/manifest.json"
+    if api.file_exists(config["hf_repo_id"], manifest_path, repo_type="dataset"):
+        existing = json.loads(Path(hf_hub_download(config["hf_repo_id"], manifest_path,
+            repo_type="dataset", token=os.environ["HF_TOKEN"])).read_text(encoding="utf8"))
+        captured = {s["store_uuid"]: {k:v for k,v in s.items() if k!="catalog_deferred"} for group in by_worker.values() for s in group}
+        archived = {s["store_uuid"]: s for s in existing["stores"]}
+        if (existing["batch_id"] != batch or existing["responses"] != response_checks
+                or captured != archived):
+            raise ValueError("Existing HF Raw differs from this original crawl")
+        entries = api.get_paths_info(config["hf_repo_id"], [existing["archive_path"]],
+                                     repo_type="dataset", expand=True)
+        lfs = getattr(entries[0], "lfs", None) if len(entries) == 1 else None
+        sha256 = lfs.get("sha256") if isinstance(lfs, dict) else getattr(lfs, "sha256", None)
+        if not sha256 or sha256 != existing["archive_sha256"]:
+            raise ValueError("Existing HF Raw archive SHA256 not verified")
+        if existing.get("format")=="foodradar-immutable-http-body-v2":
+            import zstandard as zstd
+            remote_index=Path(hf_hub_download(config["hf_repo_id"],existing["index_path"],repo_type="dataset",token=os.environ["HF_TOKEN"]))
+            if digest_file(remote_index)!=existing["index_sha256"]:
+                raise ValueError("Existing HF Raw index SHA256 not verified")
+            with remote_index.open("rb") as f, zstd.ZstdDecompressor().stream_reader(f) as reader:
+                idx=json.load(reader)
+            if idx["batch_id"]!=batch or set(idx["stores"])!=set(captured):
+                raise ValueError("Existing HF Raw index identity differs")
+            indexed={name:entry[4] for group in [*idx["stores"].values(),idx["non_db_responses"]] for name,entry in group.items()}
+            if indexed!=response_checks:
+                raise ValueError("Existing HF Raw index member inventory differs")
     verified=merge_shards(config, parts, count=15, discovery_file=discovery_file, upload_raw=existing is None,
                  prepared_archive=archive_path, prepared_index=index_path, verified_checks=checks_by_worker,
                  batch_override=batch, expected_store_ids=ids)

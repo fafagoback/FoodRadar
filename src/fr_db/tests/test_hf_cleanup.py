@@ -5,9 +5,19 @@ from datetime import datetime,timezone,timedelta
 
 ROOT=Path(__file__).resolve().parents[3]
 sys.path[:0]=[str(ROOT/"src/fr_db")]
-from hf_cleanup import selection
+from hf_cleanup import selection,require_deployed_db
+from unittest.mock import patch
+import io,json
 
 class CleanupTests(unittest.TestCase):
+    def test_refuse_stale_pages_version(self):
+        db={"batch":"20261201120000","sha256":"a"*64}
+        with patch("hf_cleanup.urlopen",return_value=io.BytesIO(json.dumps({"batch":db["batch"],"db_sha256":"b"*64}).encode())):
+            with self.assertRaisesRegex(RuntimeError,"does not match"):
+                require_deployed_db(db)
+        with patch("hf_cleanup.urlopen",return_value=io.BytesIO(json.dumps({"batch":db["batch"],"db_sha256":db["sha256"]}).encode())):
+            self.assertEqual(require_deployed_db(db)["db_sha256"],db["sha256"])
+
     def test_keep_one_live_sqlite_unexpired_raw_and_current_state(self):
         latest="20261130191406"
         db={"format":"foodradar-relational-overlay-v9","batch":latest,

@@ -7,6 +7,29 @@ sys.path.insert(0, str(ROOT/"src"))
 from crawl_queue import GitQueue, initial_state, validate_state, validate_batch_group
 
 class BatchCrawlTests(unittest.TestCase):
+    def test_readiness_rejects_missing_and_corrupted_payload_before_finalize(self):
+        import json,tempfile
+        from batch_crawl import verify_ready_batch
+        from raw_io import digest_file
+        with tempfile.TemporaryDirectory() as tmp:
+            base=Path(tmp)/"worker-batch-0";base.mkdir()
+            doc={"records":{}}
+            (base/"batch.json").write_text(json.dumps(doc))
+            (base/"summary.json").write_text(json.dumps({"completed":0}))
+            (base/"worker.index.json").write_text(json.dumps({"format":"fr-worker-frames-v1","stores":{}}))
+            (base/"worker.frames.zst").write_bytes(b"")
+            with self.assertRaises(FileNotFoundError):
+                verify_ready_batch(base,{},0,doc)
+            proof={"frames_bytes":0}
+            for name,key in (("batch.json","batch_sha256"),("summary.json","summary_sha256"),
+                             ("worker.index.json","index_sha256"),("worker.frames.zst","frames_sha256")):
+                proof[key]=digest_file(base/name)
+            base.with_suffix(".ready.json").write_text(json.dumps(proof))
+            self.assertTrue(verify_ready_batch(base,{},0,doc))
+            (base/"worker.frames.zst").write_bytes(b"corrupt")
+            with self.assertRaisesRegex(ValueError,"checksum"):
+                verify_ready_batch(base,{},0,doc)
+
     def test_one_artifact_commits_multiple_stores(self):
         state = {"completed": {}, "leased": {"a":{"owner":"w","worker":0,"token":"a"},
                  "b":{"owner":"w","worker":0,"token":"b"}}}

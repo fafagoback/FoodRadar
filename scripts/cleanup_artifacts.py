@@ -127,9 +127,10 @@ def plan(artifacts, runs, get_jobs, busy):
         if r.get("conclusion")!="success":
             return False
         names={a["name"] for a in by_run.get(r["id"],[]) if a.get("size_in_bytes",0)>0}
-        if "fr-published-batch" not in names or "frt-publish-report" not in names:
-            return False
+        # The publication step remains proof after short-lived receipts expire.
         return any(j.get("conclusion")=="success" and j.get("name","").startswith("DB 16")
+                   and any(s.get("name")=="驗證 SQLite 完整性、HF Range，原子啟用 SQLite 與增量 State"
+                           and s.get("conclusion")=="success" for s in j.get("steps",[]))
                    for j in get_jobs(r["id"]))
     sources=[r for r in runs.values() if completed_main(r) and workflow(r)==CRAWL
              and published and r["created_at"]<=published["created_at"] and durable(r)]

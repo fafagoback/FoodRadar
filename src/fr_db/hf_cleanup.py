@@ -10,6 +10,7 @@ import os
 import re
 from datetime import datetime,timedelta,timezone
 from pathlib import Path
+from urllib.request import Request,urlopen
 from huggingface_hub import HfApi,CommitOperationDelete,hf_hub_download
 
 REPO=json.loads((Path(__file__).resolve().parents[2]/"config.json").read_text())["hf_repo_id"]
@@ -19,6 +20,18 @@ STATE_VERSION=re.compile(r"State/versions/(\d{14})/.+")
 SQLITE=re.compile(r".*\.db$")
 POINTER="DB/current.json"
 STATE_POINTER="State/current/receipt.json"
+
+
+def require_deployed_db(db_pointer,repo=REPO):
+    """Never prune the DB until the production site's published version agrees."""
+    site={"hub-google/FoodRadar":"FoodRadar","hub-google/Foodradar-TW":"FoodRadar-TW"}[repo]
+    import time
+    url=f"https://fafagoback.github.io/{site}/version.json?cleanup={time.time_ns()}"
+    with urlopen(Request(url,headers={"Cache-Control":"no-cache"}),timeout=30) as response:
+        version=json.load(response)
+    if (version.get("batch")!=db_pointer["batch"] or version.get("db_sha256")!=db_pointer["sha256"]):
+        raise RuntimeError("Pages deployment does not match current HF SQLite; retaining all files")
+    return version
 
 
 def selection(paths,db_pointer,state_pointer,source_run,now=None):
@@ -86,6 +99,7 @@ def cleanup(source_run=None,api=None,apply=False):
         "protected_sqlite":db["path"],"raw_retention_days":60},ensure_ascii=False),flush=True)
     if not apply:
         return targets
+    require_deployed_db(db)
     if os.getenv("GITHUB_REPOSITORY"):
         import sys
         sys.path.insert(0,str(Path(__file__).resolve().parents[2]/"scripts"))
@@ -97,6 +111,9 @@ def cleanup(source_run=None,api=None,apply=False):
         revision=api.repo_info(repo_id=REPO,repo_type="dataset",revision="main").sha
         if read(POINTER)!=db or read(STATE_POINTER)!=state:
             raise RuntimeError("Production changed while cleaning old files")
+        if os.getenv("GITHUB_REPOSITORY") and (active_crawl() or active_deploy()):
+            raise RuntimeError("A new 01/02 started; retaining remaining files")
+        require_deployed_db(db)
         portion=targets[offset:offset+100]
         api.create_commit(REPO,repo_type="dataset",revision="main",parent_commit=revision,
                           operations=[CommitOperationDelete(path_in_repo=path) for path in portion],
@@ -116,6 +133,7 @@ def cleanup(source_run=None,api=None,apply=False):
         elif len(api.list_repo_commits(REPO,repo_type="dataset",revision="main"))>1:
             if api.repo_info(repo_id=REPO,repo_type="dataset",revision="main").sha!=revision:
                 raise RuntimeError("HF main changed; refusing history rewrite")
+            require_deployed_db(db)
             api.super_squash_history(REPO,branch="main",repo_type="dataset",
                                      commit_message="Reclaim expired FR/FRT Raw and replaced releases")
             revision=api.repo_info(repo_id=REPO,repo_type="dataset",revision="main").sha

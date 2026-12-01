@@ -205,7 +205,7 @@ jobs:
           FOODRADAR_SECTION_THREADS: '4'
         run: python src/batch_crawl.py worker --index ${{ matrix.shard }} --discovery-file data/discovery/worker-roster.json.zst
       - name: 全部完成後合併上傳一次
-        if: ${{ always() }}
+        if: ${{ always() && !cancelled() && hashFiles(format('data/worker-batch-{0}.ready.json', matrix.shard)) != '' }}
         id: batch_upload
         uses: actions/upload-artifact@v4
         with:
@@ -283,7 +283,7 @@ jobs:
           FOODRADAR_SECTION_THREADS: '4'
         run: python src/batch_crawl.py worker --index ${{ matrix.shard }} --discovery-file data/discovery/worker-roster.json.zst
       - name: 全部完成後合併上傳一次
-        if: ${{ always() }}
+        if: ${{ always() && !cancelled() && hashFiles(format('data/worker-batch-{0}.ready.json', matrix.shard)) != '' }}
         id: batch_upload
         uses: actions/upload-artifact@v4
         with:

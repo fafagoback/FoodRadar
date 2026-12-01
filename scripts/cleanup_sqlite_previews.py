@@ -59,6 +59,10 @@ def prune(api,*,dry=False):
     if dry or not targets:
         print("FR_HF_SQLITE_PRUNE="+json.dumps(report,ensure_ascii=False),flush=True)
         return report
+    # The standalone legacy cleanup must also protect the deployed site.
+    sys.path.insert(0,str(ROOT/"src/fr_db"))
+    from hf_cleanup import require_deployed_db
+    require_deployed_db(json.loads(read("DB/current.json",revision)),REPO)
     # Exactly one optimistic lease; never delete files from a newer release.
     api.create_commit(REPO,repo_type="dataset",revision="main",parent_commit=revision,
         operations=[CommitOperationDelete(path_in_repo=p) for p in targets],

@@ -71,6 +71,21 @@ jobs:
           PY
           )
           python scripts/build_sqlite_site_version.py --batch "$batch"
+          python - <<'PY'
+          import json,re
+          from pathlib import Path
+          from urllib.request import Request,urlopen
+          url="https://huggingface.co/datasets/hub-google/FoodRadar/resolve/main/DB/current.json"
+          with urlopen(Request(url,headers={"Cache-Control":"no-cache"}),timeout=30) as response:
+              meta=json.load(response)
+          path=Path("web/version.json")
+          version=json.loads(path.read_text())
+          if meta["batch"]!=version["batch"] or not re.fullmatch(r"[a-f0-9]{64}",meta["sha256"]):
+              raise RuntimeError("HF release changed while building Pages")
+          version["db_sha256"]=meta["sha256"]
+          version["db_path"]=meta["path"]
+          path.write_text(json.dumps(version,ensure_ascii=False),encoding="utf-8")
+          PY
           echo "## 02：只讀 HF DB $batch，不製作、不上傳 DB" >> "$GITHUB_STEP_SUMMARY"
       - name: 配置 Pages
         uses: actions/configure-pages@v5
