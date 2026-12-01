@@ -55,10 +55,22 @@ def reconstruct_stores(manifest, raw_root):
         path = raw_root / rel
         if hashlib.sha256(path.read_bytes()).hexdigest() != digest:
             raise ValueError("Feed HTTP evidence checksum mismatch: " + rel)
+    directories = {}
+    for rel in checks:
+        parts = Path(rel).parts
+        if len(parts) != 4 or parts[0] != "feed" or not re.fullmatch(r"shard-\d{2}", parts[1]):
+            raise ValueError("Invalid Feed evidence path")
+        pid = parts[2]
+        directory = raw_root / parts[0] / parts[1] / pid
+        if pid in directories and directories[pid] != directory:
+            raise ValueError("Feed point belongs to multiple shards")
+        directories[pid] = directory
+    if set(directories) != {p["id"] for p in points}:
+        raise ValueError("Feed evidence directories differ from coverage")
     all_stores = {}
     for point, report in zip(points, reports):
         pid = point["id"]
-        directory = raw_root / "feed" / "shard-00" / pid
+        directory = directories[pid]
         by_page = {}
         for file in directory.glob("*.body"):
             match = PAGE_NAME.fullmatch(file.name)
@@ -144,14 +156,8 @@ def write_worker_roster(discovery_path, output_path, *, epoch=""):
     stores = doc.get("stores")
     if not stores:
         stores = reconstruct_stores(doc, src.parent / "raw")
-    minimal = []
-    for s in stores:
-        pts = s.get("discovered_points") or []
-        minimal.append({
-            "store_uuid": s["store_uuid"],
-            "store_url": s["store_url"],
-            "discovered_points": [pts[0]] if pts else [],
-        })
+    # Preserve the exact request context and fallback metadata; only omit Feed bodies.
+    minimal = stores
     roster = {
         "format": "foodradar-worker-roster-v1",
         "run_id": doc["run_id"],

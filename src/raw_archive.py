@@ -75,9 +75,9 @@ class FramedRawWriter:
 
     def add_store_group(self, store_uuid: str, members: list[tuple[str, bytes, str]]) -> None:
         """Compress one store's responses into 1 ZSTD-15 frame (splitting only >8 MiB)."""
+        store_map = self.stores.setdefault(store_uuid, {})
         if not members:
             return
-        store_map = self.stores.setdefault(store_uuid, {})
         batch: list[tuple[str, bytes, str]] = []
         batch_bytes = 0
         for name, body, expected in members:
@@ -99,45 +99,56 @@ class FramedRawWriter:
         self._non_db_buf.append((name, body, expected))
         self._non_db_buf_bytes += len(body)
 
-    def append_verified_worker_frames(
-        self,
-        worker_frames_path: Path,
-        worker_index: dict,
-        expected_checks: dict[str, str],
-    ) -> None:
-        """Verify every member SHA-256 by streaming ZSTD decompression, then append raw frames."""
-        worker_frames_path = Path(worker_frames_path)
-        by_frame: dict[tuple[int, int], list[tuple[str, str, int, int, str]]] = {}
-        for sid, resp_map in (worker_index.get("stores") or {}).items():
+    def append_verified_worker_frames(self, worker_frames_path, worker_index, expected_checks):
+        """Append a contiguous, fully verified stream once; accept file or path."""
+        by_frame = {}
+        indexed_names = set()
+        stores = worker_index.get("stores") or {}
+        for sid, resp_map in stores.items():
+            if sid in self.stores:
+                raise ValueError("Duplicate Raw store across workers: " + sid)
+            self.stores[sid] = {}
             for name, entry in resp_map.items():
                 safe_name(name)
-                if name in self.checks:
+                if name in self.checks or name in indexed_names:
                     raise ValueError("Duplicate Raw body across workers: " + name)
                 foff, fsize, ioff, isize, sha = entry
-                if expected_checks.get(name) != sha:
-                    raise ValueError("Worker index SHA256 mismatch: " + name)
+                if foff < 0 or fsize <= 0 or ioff < 0 or isize < 0 or expected_checks.get(name) != sha:
+                    raise ValueError("Worker index range or SHA256 mismatch: " + name)
+                indexed_names.add(name)
                 by_frame.setdefault((foff, fsize), []).append((sid, name, ioff, isize, sha))
-
+        if indexed_names != set(expected_checks):
+            raise ValueError("Worker frame member inventory mismatch")
         base_offset = self._fp.tell()
         dec = zstd.ZstdDecompressor()
-        with worker_frames_path.open("rb") as src:
+        from contextlib import nullcontext
+        source = nullcontext(worker_frames_path) if hasattr(worker_frames_path, "read") else Path(worker_frames_path).open("rb")
+        cursor = 0
+        with source as src:
             for (foff, fsize), entries in sorted(by_frame.items()):
-                src.seek(foff)
+                if foff != cursor:
+                    raise ValueError("Noncontiguous worker frame stream")
                 comp = src.read(fsize)
                 if len(comp) != fsize:
                     raise ValueError("Truncated worker ZSTD-15 frame")
                 raw = dec.decompress(comp)
-                for sid, name, ioff, isize, sha in entries:
+                inner_cursor = 0
+                for sid, name, ioff, isize, sha in sorted(entries, key=lambda e: (e[2], e[3])):
+                    if ioff != inner_cursor:
+                        raise ValueError("Unindexed or overlapping Raw frame bytes")
                     body = raw[ioff:ioff + isize]
                     if len(body) != isize or _sha256(body) != sha:
                         raise ValueError("Worker frame body SHA256 mismatch: " + name)
                     self.checks[name] = sha
                     self.raw_bytes += isize
-                    self.stores.setdefault(sid, {})[name] = [
-                        base_offset + foff, fsize, ioff, isize, sha
-                    ]
-            src.seek(0)
-            shutil.copyfileobj(src, self._fp, length=1024 * 1024)
+                    self.stores[sid][name] = [base_offset + foff, fsize, ioff, isize, sha]
+                    inner_cursor += isize
+                if inner_cursor != len(raw):
+                    raise ValueError("Unindexed Raw frame tail")
+                self._fp.write(comp)
+                cursor += fsize
+            if src.read(1):
+                raise ValueError("Unindexed compressed frame tail")
 
     def finalize(self, *, batch_id: str = "") -> dict:
         if self._closed:

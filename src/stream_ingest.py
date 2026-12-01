@@ -216,14 +216,15 @@ def read_worker(archive, names, state, artifact, expected, writer, reports_dir):
         worker_index = json.loads(archive.read("worker.index.json"))
         if set(worker_index.get("stores") or {}) != set(records):
             raise ValueError("Worker frame index store roster mismatch")
-        with tempfile.NamedTemporaryFile(dir=reports_dir.parent, suffix=".frames.zst", delete=False) as tf:
-            tmp_frames = Path(tf.name)
-            with archive.open("worker.frames.zst") as src:
-                shutil.copyfileobj(src, tf, length=1024 * 1024)
-        try:
-            writer.append_verified_worker_frames(tmp_frames, worker_index, checks)
-        finally:
-            tmp_frames.unlink(missing_ok=True)
+        # Verify each store's index against its own task, not just the aggregate.
+        for sid, token in records.items():
+            folder = artifact_name(state, sid, {"token": token})
+            task = json.loads(archive.read("tasks/" + folder + "/task.json"))
+            indexed = worker_index["stores"][sid]
+            if {name: entry[4] for name, entry in indexed.items()} != task["responses"]:
+                raise ValueError("Worker per-store index mismatch")
+        with archive.open("worker.frames.zst") as src:
+            writer.append_verified_worker_frames(src, worker_index, checks)
     folder = reports_dir / name
     folder.mkdir(parents=True, exist_ok=False)
     (folder / "summary.json").write_text(json.dumps(summary), encoding="utf-8")
@@ -242,7 +243,12 @@ def run(source_run_id=None):
         sha, attempt, batch, discovery_start, discovery_end = recovery_evidence(gh, source_run)
         state = None
     else:
-        sha, attempt, batch = os.environ["GITHUB_SHA"], int(os.environ.get("GITHUB_RUN_ATTEMPT", "1")), None
+        sha, attempt = os.environ["GITHUB_SHA"], int(os.environ.get("GITHUB_RUN_ATTEMPT", "1"))
+        jobs = gh.pages("/actions/runs/" + source_run + "/jobs", "jobs")
+        ingest_jobs = [j for j in jobs if j["name"].startswith(("第十六台", "16｜")) and j.get("started_at")]
+        if len(ingest_jobs) != 1:
+            raise ValueError("Cannot establish immutable Raw batch timestamp")
+        batch = datetime.fromisoformat(ingest_jobs[0]["started_at"].replace("Z", "+00:00")).astimezone(TW).strftime("%Y%m%d%H%M%S")
         # Read the only live store roster before selecting any GitHub artifact.
         state = runtime_queue().read()
         if state["run_id"] != source_run or state["source_sha"] != sha:
@@ -321,7 +327,7 @@ def run(source_run_id=None):
                         archive_bytes=archive_path.stat().st_size)
         if set(owners) != set(ids):
             raise ValueError("Worker artifacts do not cover exactly the original discovery roster")
-        writer.finalize(batch_id=batch or "")
+        writer.finalize(batch_id=batch)
         response_checks = writer.checks
         raw_bytes = writer.raw_bytes
     disk_report("archive_complete", stage, raw_bytes=raw_bytes,

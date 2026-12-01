@@ -282,6 +282,19 @@ def archive_and_upload(root: Path, config: dict, batch: str,
     record["archive_path"] = f"{prefix}/capture.frames.zst" if is_framed else f"{prefix}/capture.tar.gz"
     if is_framed:
         index_path = Path(prepared_index)
+        import zstandard as zstd
+        with index_path.open("rb") as source, zstd.ZstdDecompressor().stream_reader(source) as reader:
+            index = json.load(reader)
+        if index.get("batch_id") != batch or set(index["stores"]) != {s["store_uuid"] for s in stores}:
+            raise ValueError("Raw index batch or store roster mismatch")
+        indexed = {}
+        for group in [*index["stores"].values(), index["non_db_responses"]]:
+            for name, entry in group.items():
+                if name in indexed:
+                    raise ValueError("Duplicate Raw index member")
+                indexed[name] = entry[4]
+        if indexed != responses:
+            raise ValueError("Raw index and manifest response checksums differ")
         record["frames_sha256"] = archive_sha
         record["index_path"] = f"{prefix}/capture.index.json.zst"
         record["index_sha256"] = digest_file(index_path)

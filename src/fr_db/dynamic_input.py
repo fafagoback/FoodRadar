@@ -9,6 +9,7 @@ import requests
 from huggingface_hub import hf_hub_download
 from hf_index import RemoteRange,digest,read_index
 from state_pack import read_index as read_state_index
+from raw_store_input import manifest_tasks,evidence_paths
 
 MAX_RANGE_CACHE_BYTES = 64 * 1024 * 1024
 
@@ -32,7 +33,31 @@ def load_raw_index(plan,batch,receipt):
             obj=read_index(source)
         if obj["batch_id"]!=batch or roster_digest(obj["stores"])!=plan["source_rosters"][batch]:
             raise ValueError("Direct Raw index roster mismatch")
-        return obj["stores"]
+        manifest=json.loads(checked_index(plan["repo"],receipt["manifest"],token).read_text())
+        if (manifest.get("batch_id")!=batch or manifest.get("format")!="foodradar-immutable-http-body-v2"
+                or manifest.get("archive_path")!=receipt["frames"]["path"]
+                or manifest.get("frames_sha256")!=receipt["frames"]["sha256"]
+                or manifest.get("index_path")!=receipt["index"]["path"]
+                or manifest.get("index_sha256")!=receipt["index"]["sha256"]):
+            raise ValueError("Direct Raw manifest provenance mismatch")
+        tasks,_=manifest_tasks(manifest)
+        if set(tasks)!=set(obj["stores"]):
+            raise ValueError("Manifest and direct Raw index roster mismatch")
+        indexed={}
+        for group in [*obj["stores"].values(),obj["non_db_responses"]]:
+            for name,entry in group.items():
+                if name in indexed:
+                    raise ValueError("Duplicate Raw index member")
+                indexed[name]=entry[4]
+        if indexed!=manifest["responses"]:
+            raise ValueError("Raw index and manifest response checksums differ")
+        for sid,task in tasks.items():
+            paths={name for row in task["captures"] for name in evidence_paths(row)}
+            if not paths.issubset(obj["stores"][sid]):
+                raise ValueError("Store evidence is missing from direct Raw index")
+            task["batch_id"]=batch
+            task["responses"]={name:obj["stores"][sid][name] for name in sorted(paths)}
+        return tasks
     if (receipt.get("source_run")!=plan["source_run_id"] or receipt.get("batch_id")!=batch
         or not receipt.get("published") or fmt!="frt-raw-stage-receipt-v1"):
         raise ValueError("Raw stage provenance mismatch")
@@ -100,7 +125,7 @@ class StoreInput:
         return cached
     def raw(self,sid,batch):
         task=self.indices[batch].get(sid)
-        if task is None:return None
+        if task is None or not task["captures"]:return None
         spans=[tuple(v[:2]) for v in task["responses"].values()]
         return cached_ranges(self.reader(self.plan["staged"][batch]["frames"]["path"]),spans)
     def history(self,sid):

@@ -110,17 +110,22 @@ def plan(mode, through_batch, target, rebuild=False):
     legacy_batches=[]
     for batch in selected:
         path=f"Raw/{batch}/manifest.json"
-        manifest=json.loads(Path(hf_hub_download(repo,path,repo_type="dataset",token=token)).read_text())
+        manifest_file=Path(hf_hub_download(repo,path,repo_type="dataset",token=token))
+        manifest=json.loads(manifest_file.read_text())
         if not raw_manifest_should_replay(manifest,path,"Raw"):continue
         if manifest.get("batch_id")!=batch or not manifest.get("archive_sha256"):
             raise ValueError("Invalid HF Raw manifest identity")
         if manifest.get("format")=="foodradar-immutable-http-body-v2":
+            entries=list(api.get_paths_info(repo,[manifest["index_path"]],repo_type="dataset"))
+            if len(entries)!=1:
+                raise ValueError("Missing immutable Raw index: "+batch)
             direct_raw[batch]={
+                "manifest":{"path":path,"bytes":manifest_file.stat().st_size,"sha256":digest(manifest_file)},
                 "format":"foodradar-raw-index-v2",
                 "batch_id":batch,
                 "frames":{"path":manifest["archive_path"],"sha256":manifest["frames_sha256"]},
                 "index":{"path":manifest["index_path"],"sha256":manifest["index_sha256"],
-                         "bytes":api.get_paths_info(repo,[manifest["index_path"]],repo_type="dataset")[0].size},
+                         "bytes":entries[0].size},
             }
         else:
             legacy_batches.append(batch)
