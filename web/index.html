@@ -5,6 +5,33 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
 
   <title>省錢怪獸</title>
+  <script>
+    // Check exactly once on a new document, never while browsing or on tab focus.
+    window.__APP_LOAD_TIME__ = '__FOODRADAR_RELEASE__';
+    window.__FR_ENTRY_READY__ = (async function () {
+      const current = window.__APP_LOAD_TIME__;
+      if (!current || current.startsWith('__')) return true;
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 3000);
+      try {
+        const endpoint = new URL('version.json', location.href);
+        endpoint.searchParams.set('_t', String(Date.now()));
+        const response = await fetch(endpoint, {cache:'no-store', signal:controller.signal});
+        if (!response.ok) return true;
+        const info = await response.json();
+        const latest = info.version;
+        if (typeof latest !== 'string' || !/^[a-zA-Z0-9_-]{1,100}$/.test(latest) || latest === current) return true;
+        const target = new URL(location.href);
+        // One redirect per target version; never enter a reload loop during CDN propagation.
+        if (target.searchParams.get('_frv') === latest) return true;
+        target.searchParams.set('_frv', latest);
+        target.searchParams.set('_frt', String(Date.now()));
+        location.replace(target.href);
+        return false;
+      } catch (_) { return true; }
+      finally { clearTimeout(timeout); }
+    })();
+  </script>
 
   <!-- Tailwind CSS CDN -->
   <script src="https://cdn.tailwindcss.com"></script>
@@ -41,9 +68,6 @@
   
   <link rel="stylesheet" href="style.css">
 
-  <script>
-    window.__APP_LOAD_TIME__ = '__FOODRADAR_RELEASE__';
-  </script>
 </head>
 
 <body class="bg-slate-50 dark:bg-slate-950 text-slate-800 dark:text-slate-100 min-h-screen transition-colors duration-200 antialiased flex flex-col">

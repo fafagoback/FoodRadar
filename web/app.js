@@ -82,61 +82,10 @@ let APP_STATE = {
 // -----------------------------------------------------------------------------
 // 0. 版本追蹤與即時發佈自動偵測
 // -----------------------------------------------------------------------------
-let CURRENT_VERSION = null;
-let RELEASE_AVAILABLE = false;
-let VERSION_CHECK = null;
-let VERSION_WATCHER_STARTED = false;
-
-function checkVersionUpdate(isInitial = false) {
-  if (VERSION_CHECK) return VERSION_CHECK;
-  VERSION_CHECK = (async () => {
-  try {
-    const res = await fetch(`version.json?_t=${Date.now()}`, { cache: 'no-store' });
-    if (!res.ok) return;
-    const info = await res.json();
-    if (!info || !info.version) return;
-
-    // Compare against the version embedded in the actual loaded HTML, not
-    // the newest network response (which may be newer than the open page).
-    if (!CURRENT_VERSION) CURRENT_VERSION = info.version;
-
-    if (CURRENT_VERSION && info.version !== CURRENT_VERSION && !RELEASE_AVAILABLE) {
-      RELEASE_AVAILABLE = true;
-      const refreshButton = document.getElementById('btn-refresh');
-      if (refreshButton) {
-        refreshButton.dataset.newRelease = 'true';
-        refreshButton.title = '有新資料，點擊更新；目前畫面會保留';
-        const label = refreshButton.querySelector('span');
-        if (label) label.textContent = '有新資料';
-      }
-    }
-  } catch (e) {
-    // A failed version check must never affect the currently displayed data.
-  }
-  })().finally(() => { VERSION_CHECK = null; });
-  return VERSION_CHECK;
-}
-
-function startVersionWatcher() {
-  if (VERSION_WATCHER_STARTED) return;
-  VERSION_WATCHER_STARTED = true;
-  const embedded = String(window.__APP_LOAD_TIME__ || '');
-  if (embedded && !embedded.startsWith('__')) CURRENT_VERSION = embedded;
-  checkVersionUpdate(true);
-  document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'visible') checkVersionUpdate(false);
-  });
-  window.addEventListener('pageshow', event => {
-    if (event.persisted) checkVersionUpdate(false);
-  });
-  setInterval(() => {
-    if (document.visibilityState === 'visible') checkVersionUpdate(false);
-  }, 2 * 60 * 1000);
-}
-
 // -----------------------------------------------------------------------------
 // 1. SQLite Catalog 客戶端與首頁載入
 // -----------------------------------------------------------------------------
+const CATALOG_URL = new URL('./sqlite-catalog.js', document.currentScript?.src || window.location.href).href;
 let CATALOG_CLIENT = null;
 let storeSearchSequence = 0;
 let discountsSearchSequence = 0;
@@ -146,7 +95,7 @@ let globalSearchSequence = 0;
 
 async function getCatalogClient() {
   if (!CATALOG_CLIENT) {
-    CATALOG_CLIENT = await import('./sqlite-catalog.js?_t=' + (window.__APP_LOAD_TIME__ || 'v2'));
+    CATALOG_CLIENT = await import(CATALOG_URL);
   }
   return CATALOG_CLIENT;
 }
@@ -295,9 +244,9 @@ async function startDashboard() {
 }
 
 async function bootstrap() {
+  if (window.__FR_ENTRY_READY__ && !await window.__FR_ENTRY_READY__) return;
   initTheme();
   initEventListeners();
-  startVersionWatcher();
   await startDashboard();
   if (window.lucide) lucide.createIcons();
 }
