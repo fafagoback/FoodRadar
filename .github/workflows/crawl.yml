@@ -2,7 +2,7 @@ name: FoodRadar 01｜資料爬取與更新
 run-name: 'FoodRadar 01｜資料爬取與更新｜#${{ github.run_number }}${{ inputs.mode == ''verify'' && ''（離線測試）'' || '''' }}'
 on:
   push:
-    branches: [main]
+    branches: [main, codex/fr-production-verify]
     paths:
       - 'src/**'
       - 'scripts/**'
@@ -77,6 +77,45 @@ jobs:
           node --check web/app.js
           node tests/web_interactions.cjs
           node tests/web_contract.cjs
+
+      - name: Read-only production State compatibility gate (branch audit)
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |
+          python - <<'PY'
+          import json,os,sys
+          from pathlib import Path
+          from huggingface_hub import HfApi,hf_hub_download
+          sys.path[:0]=["src","src/fr_db"]
+          from state_checkpoint import direct_contract_digest,compatible_direct_contract
+          cfg=json.loads(Path("config.json").read_text()); repo=cfg["hf_repo_id"]
+          api=HfApi(token=os.environ["HF_TOKEN"])
+          def get(name):
+              if not api.file_exists(repo,name,repo_type="dataset"):return None
+              return json.loads(Path(hf_hub_download(repo,name,repo_type="dataset",token=api.token)).read_text())
+          receipt=get("State/current/receipt.json"); manifest=get("State/current/manifest.json"); db=get("DB/current.json")
+          if receipt:
+              assert db and receipt["batch_id"]==db["batch"] and receipt["db"]["sha256"]==db["sha256"], "State/DB provenance mismatch"
+              for obj in receipt["state"].values():
+                  assert api.file_exists(repo,obj["path"],repo_type="dataset"),"Current State file missing"
+              print("PRODUCTION_STATE_AUDIT="+json.dumps({"format":receipt["format"],"batch":receipt["batch_id"],"current_contract":direct_contract_digest(),"legacy_migration_required":False}))
+          elif manifest:
+              print("PRODUCTION_STATE_AUDIT="+json.dumps({"format":manifest.get("format"),"batch":manifest.get("batch_id"),"legacy_contract":manifest.get("contract_digest"),"current_contract":direct_contract_digest(),"legacy_migration_required":True,"compatible":compatible_direct_contract(manifest)}),flush=True)
+              assert compatible_direct_contract(manifest),"Legacy checkpoint requires exact reviewed migration"
+              from hf_retention import restore
+              from state_checkpoint import restore_direct
+              sys.path.insert(0,"scripts")
+              from db_stage_merge import raw_records
+              restore(api)
+              restored=restore_direct(raw_records(cfg),cfg)
+              assert restored is not None,"Legacy checkpoint full local restore failed"
+              state,batch,count=restored
+              print("LEGACY_STATE_RESTORE="+json.dumps({"batch":batch,"records":count,"stats":state.stats()}),flush=True)
+              state.close()
+          else:
+              assert not db,"Published SQLite has no State"
+              print("PRODUCTION_STATE_AUDIT=bootstrap")
+          PY
 
   discover_once:
     name: 統一探索設定範圍，建立 15 台共用任務池
