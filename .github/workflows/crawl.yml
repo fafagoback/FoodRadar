@@ -2,7 +2,7 @@ name: FoodRadar 01｜資料爬取與更新
 run-name: 'FoodRadar 01｜資料爬取與更新｜#${{ github.run_number }}${{ inputs.mode == ''verify'' && ''（離線測試）'' || '''' }}'
 on:
   push:
-    branches: [main]
+    branches: [main, codex/fr-framed-verify]
     paths:
       - 'src/**'
       - 'scripts/**'
