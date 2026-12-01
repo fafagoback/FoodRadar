@@ -137,7 +137,7 @@ jobs:
       - name: 建立本次共用店家任務池
         run: python src/dynamic_crawl.py init
       - name: 僅保留原始探索 HTTP 證據（店家任務名單只在 SB）
-        run: python src/discovery_evidence.py data/discovery/discovery.json --roster-output data/worker-roster/worker-roster.json.zst
+        run: python src/discovery_evidence.py data/discovery/discovery.json --roster-output data/worker-roster/worker-roster.json.zst --pack-feed
       - name: 啟動固定 15 台工作機（固定 8 執行緒）
         id: plan
         env:

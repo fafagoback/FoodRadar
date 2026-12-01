@@ -21,6 +21,7 @@ from crawl_queue import artifact_name
 from distributed_crawl import ROOT, TW, load_shared_discovery, merge_shards
 from dynamic_crawl import shared_identity, verify_queue, runtime_queue, validate_task_document, worker_reports
 from raw_archive import FramedRawWriter
+from discovery_evidence import FeedEvidence
 from raw_io import digest_file, disk_report, safe_name
 
 
@@ -264,7 +265,7 @@ def run(source_run_id=None):
             if reuse else select_feed_artifact(artifacts, epoch=state["epoch"]))
     with gh.zip(feed, stage) as (z, names):
         for name in names:
-            if name != "discovery.json" and not (name.startswith("raw/feed/") and name.endswith(".body")):
+            if name != "discovery.json" and not (name.startswith("raw/feed/") and name.endswith(".body")) and not re.fullmatch(r"raw/feed-packs/shard-\d{2}\.(?:frames|index\.json)\.zst",name):
                 raise ValueError("Unexpected feed ZIP member: " + name)
             dest = discovery / name
             dest.parent.mkdir(parents=True, exist_ok=True)
@@ -273,7 +274,7 @@ def run(source_run_id=None):
     discovery_file = discovery / "discovery.json"
     with source_identity(source_run, sha, attempt):
         shared, digest, ids = shared_identity(discovery_file)
-        load_shared_discovery(discovery_file, config, discovery, -1)
+        load_shared_discovery(discovery_file, config, discovery, -1, validated_manifest=shared)
         if reuse:
             state = {"run_id": source_run, "source_sha": sha, "epoch": digest[:16]}
             accepted = None
@@ -302,9 +303,18 @@ def run(source_run_id=None):
     index_path = stage / "capture.index.json.zst"
     disk_report("before_stream", stage, source_run=source_run, reuse=reuse)
     with FramedRawWriter(archive_path, index_path) as writer:
-        for name, checksum in sorted(shared["raw_checksums"].items()):
-            writer.add_non_db(name, (discovery / "raw" / name).read_bytes(), checksum)
-            checks_by_worker[0][name] = checksum
+        with FeedEvidence(discovery/"raw") as evidence:
+            expected=shared["raw_checksums"]
+            if set(evidence.sources)!=set(expected):
+                raise ValueError("Feed inventory changed after discovery validation")
+            packed=set()
+            for frames,index in evidence.packs:
+                names=set(index["non_db_responses"])
+                writer.append_verified_worker_frames(frames,index,{name:expected[name] for name in names})
+                packed.update(names)
+            for name in sorted(set(expected)-packed):
+                writer.add_non_db(name,evidence.read(name),expected[name])
+            checks_by_worker[0].update(expected)
         shutil.rmtree(discovery / "raw")
         for a in workers:
             with gh.zip(a, stage) as (z, names):

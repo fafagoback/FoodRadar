@@ -276,9 +276,9 @@ def save_shared_discovery(config: dict, root: Path = ROOT, dynamic=False):
     return manifest
 
 
-def load_shared_discovery(path: Path, config: dict, raw: Path, shard: int):
+def load_shared_discovery(path: Path, config: dict, raw: Path, shard: int, validated_manifest=None):
     """Validate identical, checksum-verified original feed data in each worker."""
-    manifest = read_manifest(path)
+    manifest = validated_manifest if validated_manifest is not None else read_manifest(path)
     if (manifest.get("format") != "foodradar-shared-feed-v1"
             or manifest.get("run_id") != os.getenv("GITHUB_RUN_ID", "local")
             or manifest.get("source_sha") != os.getenv("GITHUB_SHA", "local")
@@ -305,17 +305,12 @@ def load_shared_discovery(path: Path, config: dict, raw: Path, shard: int):
         if scope!="taiwan" and points!=get_points(config):raise ValueError("Discovery plan changed")
     feed_root = path.parent / "raw"
     checksums = manifest.get("raw_checksums")
-    existing = {
-        p.relative_to(feed_root).as_posix()
-        for p in feed_root.rglob("*.body")
-    }
-    if not isinstance(checksums, dict) or not checksums or set(checksums) != existing:
+    from discovery_evidence import FeedEvidence
+    if not isinstance(checksums,dict) or not checksums:
         raise ValueError("Shared feed HTTP body paths do not match manifest")
-    for name, checksum in checksums.items():
-        p = feed_root / name
-        if (len(checksum) != 64
-                or hashlib.sha256(p.read_bytes()).hexdigest() != checksum):
-            raise ValueError(f"Shared feed HTTP body checksum mismatch: {name}")
+    if validated_manifest is None or manifest.get("roster_source")!=ROSTER_SOURCE:
+        with FeedEvidence(feed_root) as evidence:
+            evidence.validate(checksums)
     stores = {}
     for store in manifest["stores"]:
         sid = canonical_store_uuid(store["store_uuid"], store["store_url"])
@@ -339,7 +334,11 @@ def load_shared_discovery(path: Path, config: dict, raw: Path, shard: int):
         destination = raw / "feed"
         if destination.exists():
             raise FileExistsError("Discovery HTTP Raw already exists in shard zero")
-        shutil.copytree(feed_root / "feed", destination)
+        with FeedEvidence(feed_root) as evidence:
+            for name in evidence.sources:
+                target=raw/name
+                target.parent.mkdir(parents=True,exist_ok=True)
+                target.write_bytes(evidence.read(name))
     return stores, manifest["feed_pages"], manifest_digest(path, manifest), ownership
 
 

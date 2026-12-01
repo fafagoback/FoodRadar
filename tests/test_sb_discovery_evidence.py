@@ -89,6 +89,13 @@ class SBDiscoveryEvidenceTests(unittest.TestCase):
                 self.assertEqual(read_manifest(path)["stores"],stores)
                 self.assertEqual(shared_identity(roster)[1],digest[:16])
                 self.assertEqual(shared_identity(roster)[2],ids)
+                from discovery_evidence import pack_feed,FeedEvidence
+                for i in range(15):
+                    pack_feed(root/"raw",f"shard-{i:02d}")
+                self.assertEqual(read_manifest(path)["stores"],stores)
+                with FeedEvidence(root/"raw") as evidence:
+                    evidence.validate(checks)
+                    self.assertEqual(len(evidence.packs),15)
     def test_second_attempt_ignores_old_artifact(self):
         old = {"name": "foodradar-shared-feed-" + "a" * 16, "id": 1, "expired": False,
                "created_at": "2026-12-01T00:00:00Z"}

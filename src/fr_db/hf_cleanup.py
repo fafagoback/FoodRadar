@@ -52,7 +52,9 @@ def selection(paths,db_pointer,state_pointer,source_run,now=None):
             targets.add(path)
         if path.startswith("State/current/") and path != STATE_POINTER:
             targets.add(path)
-        if path.startswith(run_prefix):
+        # Remove Stage for the published source, or for a batch already superseded by the live DB.
+        stage=re.fullmatch(r"Stage/db/\d+/(\d{14})/.+",path)
+        if path.startswith(run_prefix) or (stage and stage.group(1)<=db_pointer["batch"]):
             targets.add(path)
     if targets & ({live}|protected_state):
         raise ValueError("Cleanup would delete an active DB or state")

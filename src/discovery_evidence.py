@@ -13,6 +13,9 @@ import os
 import re
 import uuid
 from pathlib import Path
+from contextlib import ExitStack
+from datetime import datetime, timezone
+import shutil
 
 from discovery_coverage import merge_store_points, validate_points
 from feed_core import extract_stores_from_feed
@@ -37,8 +40,73 @@ def manifest_digest(path, manifest=None):
                           else raw).hexdigest()
 
 
+class FeedEvidence:
+    """Read original Feed bytes from legacy files or independent lossless shard packs."""
+    def __init__(self, root):
+        self.root=Path(root)
+        self.stack=ExitStack()
+        self.sources={}
+        self.packs=[]
+    def __enter__(self):
+        from raw_archive import FramedRawReader
+        try:
+            for path in sorted(self.root.rglob("*.body")):
+                self.sources[path.relative_to(self.root).as_posix()]=path
+            pack_dir=self.root/"feed-packs"
+            for frames in sorted(pack_dir.glob("shard-*.frames.zst")):
+                shard=frames.name.removesuffix(".frames.zst")
+                index=frames.with_name(shard+".index.json.zst")
+                reader=self.stack.enter_context(FramedRawReader(frames,index))
+                if reader.index["stores"] or not reader.entries:
+                    raise ValueError("Invalid Feed pack")
+                for name in reader.entries:
+                    if not name.startswith("feed/"+shard+"/") or name in self.sources:
+                        raise ValueError("Duplicate or misplaced Feed pack body")
+                    self.sources[name]=reader
+                self.packs.append((frames,reader.index))
+            expected={p.name for p,_ in self.packs}
+            expected|={name.removesuffix(".frames.zst")+".index.json.zst" for name in expected}
+            if pack_dir.exists() and {p.name for p in pack_dir.iterdir()}!=expected:
+                raise ValueError("Unexpected Feed pack files")
+            return self
+        except BaseException:
+            self.stack.close()
+            raise
+    def __exit__(self,*exc):
+        self.stack.close()
+    def read(self,name):
+        source=self.sources[name]
+        return source.read_bytes() if isinstance(source,Path) else source.extractfile(name).read()
+    def validate(self,checks):
+        if set(checks)!=set(self.sources):
+            raise ValueError("Feed HTTP evidence file mismatch")
+        for name,expected in checks.items():
+            if hashlib.sha256(self.read(name)).hexdigest()!=expected:
+                raise ValueError("Feed HTTP evidence checksum mismatch: "+name)
+
+def pack_feed(root,shard):
+    """Compress a discovery shard before transfer; never modify HTTP body bytes."""
+    from raw_archive import FramedRawWriter
+    root=Path(root)
+    directory=root/"feed"/shard
+    bodies=sorted(directory.rglob("*.body"))
+    if not bodies:
+        raise ValueError("Missing Feed bodies for "+shard)
+    pack=root/"feed-packs"
+    pack.mkdir(exist_ok=True)
+    with FramedRawWriter(pack/(shard+".frames.zst"),pack/(shard+".index.json.zst")) as writer:
+        for path in bodies:
+            body=path.read_bytes()
+            writer.add_non_db(path.relative_to(root).as_posix(),body,hashlib.sha256(body).hexdigest())
+        writer.finalize(batch_id=datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S"))
+    shutil.rmtree(directory)
+
 def reconstruct_stores(manifest, raw_root):
     """Read the actual accepted Feed pages in the same order as discovery."""
+    with FeedEvidence(raw_root) as evidence:
+        return _reconstruct_stores(manifest, raw_root, evidence)
+
+def _reconstruct_stores(manifest, raw_root, evidence):
     coverage = manifest["discovery_coverage"]
     points = validate_points(coverage["plan"])
     reports = coverage["reports"]
@@ -47,15 +115,9 @@ def reconstruct_stores(manifest, raw_root):
     checks = manifest["raw_checksums"]
     if not isinstance(checks, dict) or not checks:
         raise ValueError("Missing original Feed HTTP evidence")
-    existing = {p.relative_to(raw_root).as_posix() for p in raw_root.rglob("*.body")}
-    if set(checks) != existing:
-        raise ValueError("Feed HTTP evidence file mismatch")
-    # Validate before interpreting even a single stored body.
-    for rel, digest in checks.items():
-        path = raw_root / rel
-        if hashlib.sha256(path.read_bytes()).hexdigest() != digest:
-            raise ValueError("Feed HTTP evidence checksum mismatch: " + rel)
+    evidence.validate(checks)
     directories = {}
+    point_files = {}
     for rel in checks:
         parts = Path(rel).parts
         if len(parts) != 4 or parts[0] != "feed" or not re.fullmatch(r"shard-\d{2}", parts[1]):
@@ -65,6 +127,7 @@ def reconstruct_stores(manifest, raw_root):
         if pid in directories and directories[pid] != directory:
             raise ValueError("Feed point belongs to multiple shards")
         directories[pid] = directory
+        point_files.setdefault(pid,[]).append(rel)
     if set(directories) != {p["id"] for p in points}:
         raise ValueError("Feed evidence directories differ from coverage")
     all_stores = {}
@@ -75,8 +138,8 @@ def reconstruct_stores(manifest, raw_root):
         pid = point["id"]
         directory = directories[pid]
         by_page = {}
-        for file in directory.glob("*.body"):
-            match = PAGE_NAME.fullmatch(file.name)
+        for file in point_files[pid]:
+            match = PAGE_NAME.fullmatch(Path(file).name)
             if match is None:
                 raise ValueError("Unexpected Feed HTTP evidence filename")
             page, attempt, status = map(int, match.groups())
@@ -91,7 +154,7 @@ def reconstruct_stores(manifest, raw_root):
                 if status != 200:
                     continue
                 try:
-                    data = json.loads(file.read_bytes()).get("data")
+                    data = json.loads(evidence.read(file)).get("data")
                     if not isinstance(data, dict) or "feedItems" not in data:
                         continue
                     meta = data.get("meta")
@@ -201,7 +264,13 @@ if __name__ == "__main__":
     parser.add_argument("path", type=Path)
     parser.add_argument("--roster-output", type=Path, default=None)
     parser.add_argument("--epoch", default="")
+    parser.add_argument("--pack-feed", action="store_true")
     args = parser.parse_args()
     if args.roster_output is not None:
         write_worker_roster(args.path, args.roster_output, epoch=args.epoch)
     print("FR_FEED_EVIDENCE_SHA256=" + compact_for_upload(args.path))
+    if args.pack_feed:
+        raw=args.path.parent/"raw"
+        for shard in sorted((raw/"feed").glob("shard-*")):
+            if shard.is_dir():
+                pack_feed(raw,shard.name)

@@ -115,10 +115,13 @@ class FramedRawWriter:
         by_frame = {}
         indexed_names = set()
         stores = worker_index.get("stores") or {}
-        for sid, resp_map in stores.items():
-            if sid in self.stores:
+        non_db=worker_index.get("non_db_responses") or {}
+        groups=list(stores.items())+([(None,non_db)] if non_db else [])
+        for sid, resp_map in groups:
+            if sid is not None and sid in self.stores:
                 raise ValueError("Duplicate Raw store across workers: " + sid)
-            self.stores[sid] = {}
+            if sid is not None:
+                self.stores[sid] = {}
             for name, entry in resp_map.items():
                 safe_name(name)
                 if name in self.checks or name in indexed_names:
@@ -152,7 +155,8 @@ class FramedRawWriter:
                         raise ValueError("Worker frame body SHA256 mismatch: " + name)
                     self.checks[name] = sha
                     self.raw_bytes += isize
-                    self.stores[sid][name] = [base_offset + foff, fsize, ioff, isize, sha]
+                    target=self.non_db_responses if sid is None else self.stores[sid]
+                    target[name] = [base_offset + foff, fsize, ioff, isize, sha]
                     inner_cursor += isize
                 if inner_cursor != len(raw):
                     raise ValueError("Unindexed Raw frame tail")
