@@ -1345,7 +1345,11 @@ export function geoTileKeys(location,cellDegrees=0.025){
 /** Shared read-only consumer API (EW/FP). No additional product database. */
 export async function consumerStores(location=null,keyword=""){
   const d=await load(),words=String(keyword||"").trim().split(/\s+/).filter(Boolean);
-  return d.shops.filter(s=>s[8]&&s[1]&&nearby(s,location)&&words.every(w=>norm([s[1],s[3],s[12]].join(" ")).includes(norm(w)))).map(s=>storeView(d,s,location));
+  return d.shops.filter(s=>s[8]&&s[1]&&nearby(s,location)&&words.every(w=>norm([s[1],s[3],s[12]].join(" ")).includes(norm(w)))).map(s=>({
+    ...storeView(d,s,location),
+    // Same current promotion flag as FR matchProduct(kind="promos").
+    deal_count:s[11].reduce((n,p)=>n+Number(Boolean((p[4]&1)&&p[10])),0)
+  }));
 }
 export async function consumerMenu(storeUuid){
   const d=await load(),s=d.byUuid.get(String(storeUuid));
@@ -1354,7 +1358,7 @@ export async function consumerMenu(storeUuid){
   return s[11].filter(p=>p[4]&1).map(p=>{
     const product=products[Number(p[0])];
     if(!product)throw Error("Missing canonical product ordinal");
-    return productCard(s,p,product,store,d,null);
+    return {...productCard(s,p,product,store,d,null),is_current_promotion:Boolean(p[10])};
   });
 }
 export async function consumerPriceIndex(location=null){
