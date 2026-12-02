@@ -647,39 +647,78 @@ jobs:
           python-version: '3.11'
       - run: python3 -m pip install -r requirements.txt
       - name: 下載本次共用 DB 計畫
+        timeout-minutes: 5
         uses: actions/download-artifact@v4
         with:
           name: frt-db-seeded-plan
           path: data/frt-input
-      - uses: actions/download-artifact@v4
+      - name: 下載歷史 DB Artifact（單次最多 20 分鐘）
+        id: db_history_first
+        timeout-minutes: 20
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          name: fr-db-historical-inputs
+          run-id: ${{ needs.db_plan.outputs.history_run_id || github.run_id }}
+          github-token: ${{ github.token }}
+          path: data/db-inputs/history
+      - name: 歷史下載失敗時清除部分資料，確認全池是否已完成
+        id: db_history_check
+        if: ${{ !cancelled() && steps.db_history_first.outcome != 'success' }}
+        timeout-minutes: 3
+        run: |
+          set -euo pipefail
+          rm -rf -- data/db-inputs/history
+          PYTHONPATH=src python - <<'PY'
+          import json, os
+          from db_task_pool import DBTaskPool
+          with open("data/frt-input/frt-db-plan.json") as f:
+              plan = json.load(f)
+          status = DBTaskPool(plan=plan).status()
+          expected = int(plan["stores"])
+          total = sum(int(status.get(key, 0)) for key in ("pending", "retry", "running", "local_done", "completed", "failed"))
+          complete = total == expected and int(status.get("completed", 0)) == expected
+          print("DB_HISTORY_DOWNLOAD_POOL_STATUS=" + json.dumps(status), flush=True)
+          with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+              f.write("complete=" + str(complete).lower() + "\n")
+          PY
+      - name: 重試歷史 DB Artifact（最多一次，20 分鐘）
+        if: ${{ !cancelled() && steps.db_history_first.outcome != 'success' && steps.db_history_check.outputs.complete == 'false' }}
+        timeout-minutes: 20
+        uses: actions/download-artifact@v4
         with:
           name: fr-db-historical-inputs
           run-id: ${{ needs.db_plan.outputs.history_run_id || github.run_id }}
           github-token: ${{ github.token }}
           path: data/db-inputs/history
       - uses: actions/download-artifact@v4
-        if: ${{ needs.ingest.result == 'success' }}
+        timeout-minutes: 20
+        if: ${{ success() && steps.db_history_check.outputs.complete != 'true' && needs.ingest.result == 'success' }}
         with:
           name: fr-current-raw-metadata
           run-id: ${{ needs.ingest.outputs.raw_run_id || github.run_id }}
           github-token: ${{ github.token }}
           path: data/db-inputs/current
       - uses: actions/download-artifact@v4
-        if: ${{ needs.ingest.result == 'success' }}
+        timeout-minutes: 20
+        if: ${{ success() && steps.db_history_check.outputs.complete != 'true' && needs.ingest.result == 'success' }}
         with:
           name: fr-current-raw
           run-id: ${{ needs.ingest.outputs.raw_run_id || github.run_id }}
           github-token: ${{ github.token }}
           path: data/db-inputs/current
       - uses: actions/download-artifact@v4
-        if: ${{ needs.db_plan.outputs.needs_raw_index == 'true' }}
+        timeout-minutes: 20
+        if: ${{ success() && steps.db_history_check.outputs.complete != 'true' && needs.db_plan.outputs.needs_raw_index == 'true' }}
         with:
           pattern: frt-hf-index-*
           path: data/db-inputs/legacy
           merge-multiple: false
       - name: 準備執行中 Artifact 上傳器
+        if: ${{ success() && steps.db_history_check.outputs.complete != 'true' }}
         run: npm install --prefix .github/actions/fr-dynamic-crawl --no-save --ignore-scripts @actions/artifact@2.3.2
       - name: 動態領取、讀取本機 Artifact、分批確認成果直到全池完成
+        if: ${{ success() && steps.db_history_check.outputs.complete != 'true' }}
         uses: ./.github/actions/fr-dynamic-crawl
         with:
           phase: db
@@ -728,39 +767,78 @@ jobs:
           python-version: '3.11'
       - run: python3 -m pip install -r requirements.txt
       - name: 下載本次共用 DB 計畫
+        timeout-minutes: 5
         uses: actions/download-artifact@v4
         with:
           name: frt-db-seeded-plan
           path: data/frt-input
-      - uses: actions/download-artifact@v4
+      - name: 下載歷史 DB Artifact（單次最多 20 分鐘）
+        id: db_history_first
+        timeout-minutes: 20
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          name: fr-db-historical-inputs
+          run-id: ${{ needs.db_plan.outputs.history_run_id || github.run_id }}
+          github-token: ${{ github.token }}
+          path: data/db-inputs/history
+      - name: 歷史下載失敗時清除部分資料，確認全池是否已完成
+        id: db_history_check
+        if: ${{ !cancelled() && steps.db_history_first.outcome != 'success' }}
+        timeout-minutes: 3
+        run: |
+          set -euo pipefail
+          rm -rf -- data/db-inputs/history
+          PYTHONPATH=src python - <<'PY'
+          import json, os
+          from db_task_pool import DBTaskPool
+          with open("data/frt-input/frt-db-plan.json") as f:
+              plan = json.load(f)
+          status = DBTaskPool(plan=plan).status()
+          expected = int(plan["stores"])
+          total = sum(int(status.get(key, 0)) for key in ("pending", "retry", "running", "local_done", "completed", "failed"))
+          complete = total == expected and int(status.get("completed", 0)) == expected
+          print("DB_HISTORY_DOWNLOAD_POOL_STATUS=" + json.dumps(status), flush=True)
+          with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+              f.write("complete=" + str(complete).lower() + "\n")
+          PY
+      - name: 重試歷史 DB Artifact（最多一次，20 分鐘）
+        if: ${{ !cancelled() && steps.db_history_first.outcome != 'success' && steps.db_history_check.outputs.complete == 'false' }}
+        timeout-minutes: 20
+        uses: actions/download-artifact@v4
         with:
           name: fr-db-historical-inputs
           run-id: ${{ needs.db_plan.outputs.history_run_id || github.run_id }}
           github-token: ${{ github.token }}
           path: data/db-inputs/history
       - uses: actions/download-artifact@v4
-        if: ${{ needs.ingest.result == 'success' }}
+        timeout-minutes: 20
+        if: ${{ success() && steps.db_history_check.outputs.complete != 'true' && needs.ingest.result == 'success' }}
         with:
           name: fr-current-raw-metadata
           run-id: ${{ needs.ingest.outputs.raw_run_id || github.run_id }}
           github-token: ${{ github.token }}
           path: data/db-inputs/current
       - uses: actions/download-artifact@v4
-        if: ${{ needs.ingest.result == 'success' }}
+        timeout-minutes: 20
+        if: ${{ success() && steps.db_history_check.outputs.complete != 'true' && needs.ingest.result == 'success' }}
         with:
           name: fr-current-raw
           run-id: ${{ needs.ingest.outputs.raw_run_id || github.run_id }}
           github-token: ${{ github.token }}
           path: data/db-inputs/current
       - uses: actions/download-artifact@v4
-        if: ${{ needs.db_plan.outputs.needs_raw_index == 'true' }}
+        timeout-minutes: 20
+        if: ${{ success() && steps.db_history_check.outputs.complete != 'true' && needs.db_plan.outputs.needs_raw_index == 'true' }}
         with:
           pattern: frt-hf-index-*
           path: data/db-inputs/legacy
           merge-multiple: false
       - name: 準備執行中 Artifact 上傳器
+        if: ${{ success() && steps.db_history_check.outputs.complete != 'true' }}
         run: npm install --prefix .github/actions/fr-dynamic-crawl --no-save --ignore-scripts @actions/artifact@2.3.2
       - name: 動態領取、讀取本機 Artifact、分批確認成果直到全池完成
+        if: ${{ success() && steps.db_history_check.outputs.complete != 'true' }}
         uses: ./.github/actions/fr-dynamic-crawl
         with:
           phase: db
@@ -873,8 +951,7 @@ jobs:
             required=(DISCOVERY PLAN_RECOVERY INGEST DB_PLAN)
           fi
           if [[ "$DB_ACTIVE" == true && "$DB_WORKERS" != success && "$DB_RECOVERY_WORKERS" != success ]]; then
-            echo "::error::原本 15 台 DB 工作機和故障接手都沒有成功"
-            exit 1
+            echo "DB 工作機部分未成功；以 DB16 完整性驗證及正式發布結果為準" >> "$GITHUB_STEP_SUMMARY"
           fi
           for name in "${required[@]}"; do
             if [[ "${!name}" != success ]]; then
