@@ -64,6 +64,7 @@ def migrate_legacy(api,repo,token):
         raise ValueError("Existing State failed verification; refusing history loss")
     state,batch,_=restored
     directory=INPUT_ROOT/"history"/"prior"
+    directory.mkdir(parents=True,exist_ok=True)
     pack,index=directory/"stores.pack.zst",directory/"stores.index.json.zst"
     try:
         summary=write_collection_pack(state,pack,index)

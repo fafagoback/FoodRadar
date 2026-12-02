@@ -18,4 +18,6 @@ def recover(pool):
         with open(path,"a") as out:out.write("active="+str(active).lower()+"\n")
     print("FR_DB_RECOVERY="+json.dumps({"requeued":restarted,"active":active,"status":status}),flush=True)
     return active
-if __name__=="__main__":recover(DBTaskPool())
+if __name__=="__main__":
+    plan=json.loads((ROOT/"data/frt-db-plan.json").read_text())
+    recover(DBTaskPool(plan=plan))

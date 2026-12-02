@@ -247,12 +247,13 @@ def run(source_run_id=None):
         sha, attempt, batch, discovery_start, discovery_end = recovery_evidence(gh, source_run)
         state = None
     else:
-        sha, attempt = os.environ["GITHUB_SHA"], int(os.environ.get("GITHUB_RUN_ATTEMPT", "1"))
-        jobs = gh.pages("/actions/runs/" + source_run + "/jobs", "jobs")
+        from pool_identity import identity
+        sha, attempt = os.environ["GITHUB_SHA"], identity()[1]
+        jobs = gh.pages("/actions/runs/" + source_run + "/jobs?filter=all", "jobs")
         ingest_jobs = [j for j in jobs if j["name"].startswith(("第十六台", "16｜")) and j.get("started_at")]
-        if len(ingest_jobs) != 1:
+        if not ingest_jobs:
             raise ValueError("Cannot establish immutable Raw batch timestamp")
-        batch = datetime.fromisoformat(ingest_jobs[0]["started_at"].replace("Z", "+00:00")).astimezone(TW).strftime("%Y%m%d%H%M%S")
+        batch = datetime.fromisoformat(min(j["started_at"] for j in ingest_jobs).replace("Z", "+00:00")).astimezone(TW).strftime("%Y%m%d%H%M%S")
         # Read the only live store roster before selecting any GitHub artifact.
         state = runtime_queue().read()
         if state["run_id"] != source_run or state["source_sha"] != sha:
