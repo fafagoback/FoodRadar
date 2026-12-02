@@ -19,12 +19,19 @@ from dynamic_input import roster_digest,load_raw_index,INPUT_ROOT,local_file
 import shutil
 
 def local_descriptor(path,remote,relative):
-    path=Path(path); target=INPUT_ROOT/relative
+    # HF snapshots contain relative symlinks to cache blobs. Resolve the source
+    # before hard-linking: linking the symlink itself creates a dangling link.
+    path=Path(path).resolve(strict=True)
+    if not path.is_file():raise ValueError("Source is not a regular file")
+    target=INPUT_ROOT/relative
     target.parent.mkdir(parents=True,exist_ok=True)
-    if path.resolve()!=target.resolve():
+    if target.is_symlink():target.unlink()
+    if path!=target.resolve():
         if not target.exists():
             try:os.link(path,target)
             except OSError:shutil.copyfile(path,target)
+        elif not target.is_file():
+            raise ValueError("Invalid existing Artifact input")
     return {"path":remote,"bytes":target.stat().st_size,"sha256":digest(target),"local":str(relative)}
 
 def stage_historical(repo,token,item,relative):
