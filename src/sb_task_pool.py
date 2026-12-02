@@ -8,6 +8,7 @@ import time
 import uuid
 from crawl_queue import initial_state, validate_state, validate_batch_group
 from oidc_rpc import OIDCRpcClient
+from pool_identity import pool_args
 
 ENDPOINT = "https://unapiwajmgqqtdkixaab.supabase.co/functions/v1/fr-task-pool"
 AUDIENCE = "foodradar:task-pool"
@@ -67,7 +68,7 @@ class SupabaseQueue:
         # the same request_id and completion fencing tokens.
         return self._rpc_client.post(
             op,
-            args,
+            {**args,**pool_args(self.run_id,self.attempt)},
             sleep_fn=time.sleep,
             rand_fn=random.random,
         )
@@ -151,11 +152,17 @@ class SupabaseQueue:
         return validate_state(state)
 
     def has_pending_work(self):
-        """Idle runners may exit only when no unassigned stores remain."""
-        state = self.read()
-        if state.get('catalog_groups'):
-            raise ValueError('Unexpected non-store work in FR pool')
-        return bool(state['pending'])
+        """Legacy callers use this as a hint, not a completion barrier."""
+        return bool(self.control("status").get("pending",0))
+
+    def control(self,operation,**args):
+        return self._rpc("control",action=operation,**args)
+
+    def pulse(self,worker,owner):
+        return self.control("pulse",worker=worker+1,owner=owner)
+
+    def retry_store(self,worker,owner,sid,token,reason):
+        return self.control("retry",worker=worker+1,owner=owner,store_uuid=sid,token=token,reason=str(reason)[:512])
 
     def exchange(self,owner,worker,slots,stores,sections):
         records=self._records(stores,sections)

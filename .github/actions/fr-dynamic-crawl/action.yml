@@ -1,8 +1,11 @@
-name: FR dynamic crawler
-description: Run a persistent worker with access to the GitHub Actions artifact runtime.
+name: FR persistent shared-pool worker
+description: Keep working until the complete shared pool is durably committed.
 inputs:
   index:
-    description: Fixed worker index 0 through 14
+    description: Worker index
+    required: true
+  phase:
+    description: crawl or db
     required: true
 runs:
   using: node20

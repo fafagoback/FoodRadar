@@ -10,7 +10,7 @@ from sb_task_pool import SupabaseQueue
 def main():
     cls=SupabaseQueue if os.environ.get("FR_QUEUE_BACKEND")=="sb" else SharedGitQueue
     q=cls(Path(__file__).resolve().parents[1],os.environ["GITHUB_RUN_ID"],
-                     int(os.environ.get("GITHUB_RUN_ATTEMPT","1")))
+                     int(os.environ.get("FR_POOL_ATTEMPT","1")))
     state=q.read()
     if (state["run_id"] != os.environ["GITHUB_RUN_ID"] or
             state["source_sha"] != os.environ["GITHUB_SHA"] or

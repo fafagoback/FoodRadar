@@ -423,7 +423,7 @@ def reset_terminated_wave(discovery_file, queue=None):
 
 def main():
     p = argparse.ArgumentParser()
-    p.add_argument("command", choices=["worker", "finalize", "recover"])
+    p.add_argument("command", choices=["worker", "finalize", "recover", "live"])
     p.add_argument("--index", type=int, default=0)
     p.add_argument("--artifact-id", type=int)
     p.add_argument("--discovery-file", type=Path, default=ROOT/"data/discovery/discovery.json")
@@ -434,6 +434,9 @@ def main():
         if not a.artifact_id or a.artifact_id <= 0:
             p.error("finalize requires a successful artifact upload ID")
         finalize(a.index, a.artifact_id, a.discovery_file)
+    elif a.command=="live":
+        from live_crawl_worker import run
+        run(json.loads((ROOT/"config.json").read_text()),a.index,a.discovery_file)
     else:
         capture_worker(json.loads((ROOT/"config.json").read_text()), a.index, a.discovery_file)
 

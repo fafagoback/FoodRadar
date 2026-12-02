@@ -12,13 +12,15 @@ import time
 import uuid
 
 from oidc_rpc import OIDCRpcClient
+from pool_identity import identity,pool_args
 
 ENDPOINT = "https://unapiwajmgqqtdkixaab.supabase.co/functions/v1/foodradar-db-pool"
 AUDIENCE = "foodradar:db-pool"
 
 
 class DBTaskPool:
-    def __init__(self, session=None):
+    def __init__(self, session=None, plan=None):
+        self.pool_identity=identity(plan) if os.environ.get("GITHUB_RUN_ID") else None
         self._rpc_client = OIDCRpcClient(
             ENDPOINT,
             AUDIENCE,
@@ -56,6 +58,8 @@ class DBTaskPool:
             if not old_run.isdecimal():
                 raise ValueError("Resume source run must be numeric")
             args["resume_target_run_id"] = old_run
+        if self.pool_identity and not old_run:
+            args.update(pool_args(*self.pool_identity))
         return self._rpc_client.post(
             operation,
             args,
@@ -146,6 +150,12 @@ class DBTaskPool:
 
     def status(self):
         return self.command("status")
+
+    def pulse(self,worker):
+        return self.command("control",action="pulse",worker=int(worker))
+
+    def retry_store(self,worker,store_uuid,token,reason):
+        return self.command("control",action="retry",worker=int(worker),store_uuid=store_uuid,token=token,reason=str(reason)[:512])
 
     def results(self):
         after_id = 0

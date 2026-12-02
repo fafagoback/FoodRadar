@@ -151,7 +151,7 @@ def read_worker(archive, names, state, artifact, expected, writer, reports_dir):
     manifest = json.loads(archive.read("batch.json"))
     summary = json.loads(archive.read("summary.json"))
     name = artifact["name"]
-    match = re.fullmatch(r"fr-worker-([a-f0-9]{16})-(\d+)-w(\d{2})", name)
+    match = re.fullmatch(r"fr-worker-([a-f0-9]{16})-(\d+)-w(\d{2,})", name)
     if match is None:
         raise ValueError("Invalid worker artifact name")
     epoch, worker, wave = match[1], int(match[2]), int(match[3])

@@ -178,7 +178,7 @@ def finalize(index):
 
 if __name__ == "__main__":
     p=argparse.ArgumentParser()
-    p.add_argument("action",choices=["worker","finalize"])
+    p.add_argument("action",choices=["worker","finalize","live"])
     p.add_argument("--index",type=int,required=True)
     p.add_argument("--plan",type=Path,default=ROOT/"data/frt-db-plan.json")
     a=p.parse_args()
@@ -186,5 +186,8 @@ if __name__ == "__main__":
         raise ValueError("Only DB working machines 01 to 15 exist")
     if a.action == "finalize":
         finalize(a.index)
+    elif a.action=="live":
+        from live_db_worker import run
+        run(a.index,json.loads(a.plan.read_text(encoding="utf-8")))
     else:
         work(a.index,json.loads(a.plan.read_text(encoding="utf-8")))

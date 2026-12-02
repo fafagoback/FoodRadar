@@ -2,6 +2,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { DefaultArtifactClient } = require('@actions/artifact');
 const client = new DefaultArtifactClient();
+const crypto=require('node:crypto');
+function sha(file){ const fd=fs.openSync(file,'r'); const hash=crypto.createHash('sha256'); const buf=Buffer.allocUnsafe(1024*1024); try{let n;while((n=fs.readSync(fd,buf,0,buf.length,null))>0)hash.update(buf.subarray(0,n));return hash.digest('hex');}finally{fs.closeSync(fd);} }
 function walk(dir) {
   return fs.readdirSync(dir, { withFileTypes: true }).flatMap(e => {
     const file = path.join(dir, e.name);
@@ -23,7 +25,7 @@ async function main() {
   if (op === 'upload') {
     const root = path.resolve(dir);
     try {
-      const uploaded = await client.uploadArtifact(name, walk(root), root, { retentionDays: 3, compressionLevel: 1 });
+      const uploaded = await client.uploadArtifact(name, walk(root), root, { retentionDays: 7, compressionLevel: 0 });
       result = { id: uploaded.id };
     } catch (error) {
       // A lost response may have followed a successful immutable upload.
@@ -36,7 +38,7 @@ async function main() {
         const source = walk(root).map(f => path.relative(root, f)).sort();
         const saved = walk(temp).map(f => path.relative(temp, f)).sort();
         if (JSON.stringify(source) !== JSON.stringify(saved) ||
-            source.some(f => !fs.readFileSync(path.join(root,f)).equals(fs.readFileSync(path.join(temp,f)))))
+            source.some(f => sha(path.join(root,f)) !== sha(path.join(temp,f))))
           throw new Error('Existing result differs from the local immutable capture');
         result = { id: existing.id };
       } finally { fs.rmSync(temp, { recursive:true, force:true }); }

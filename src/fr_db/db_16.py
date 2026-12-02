@@ -199,13 +199,15 @@ def main():
     plan=json.loads(args.plan.read_text(encoding="utf-8"))
     if plan["source_run_id"]!=os.environ.get("GITHUB_RUN_ID"):
         raise ValueError("DB 16 provenance does not match verified workers")
-    pool=DBTaskPool()
+    pool=DBTaskPool(plan=plan)
     status=pool.status()
     if any(int(status.get(k,0)) for k in ("pending","running","local_done","failed")):
         raise RuntimeError("DB 16 must not publish missing, failed or uncommitted store tasks")
     rows=list(pool.results())
-    if len(rows)!=plan["stores"]:
-        raise RuntimeError("Supabase DB store register incomplete")
+    actual={row["store_uuid"] for row in rows}
+    expected=set(plan["weights"])
+    if len(rows)!=plan["stores"] or actual!=expected:
+        raise RuntimeError(f"DB register incomplete: expected={len(expected)} actual={len(actual)} status={status} missing={sorted(expected-actual)[:20]} extra={sorted(actual-expected)[:20]}")
     outcome=merge_artifacts(args.artifacts,rows,args.working_db,plan)
     args.report.parent.mkdir(parents=True,exist_ok=True)
     args.report.write_text(json.dumps(outcome,ensure_ascii=False,indent=2),encoding="utf-8")

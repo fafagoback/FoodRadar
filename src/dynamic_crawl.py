@@ -28,13 +28,14 @@ from discovery_evidence import manifest_digest, read_manifest, ROSTER_SOURCE
 HELPER = ROOT / ".github/actions/fr-dynamic-crawl/artifact.cjs"
 
 
-def runtime_queue():
+def runtime_queue(document=None):
     # Every production crawl must use the store-only Supabase task pool.
     if os.environ.get("FR_QUEUE_BACKEND") != "sb":
         raise RuntimeError("FR_QUEUE_BACKEND=sb is required for the production task pool")
     from sb_task_pool import SupabaseQueue
-    return SupabaseQueue(ROOT, os.environ["GITHUB_RUN_ID"],
-                         int(os.environ.get("GITHUB_RUN_ATTEMPT", "1")))
+    from pool_identity import identity
+    run,attempt=identity(document)
+    return SupabaseQueue(ROOT,run,attempt)
 
 
 def shared_identity(path):
@@ -43,8 +44,9 @@ def shared_identity(path):
         digest = shared["epoch"]
     else:
         digest = manifest_digest(path, shared)
+    from pool_identity import identity
     if ((shared.get("roster_source") == ROSTER_SOURCE or shared.get("format") == "foodradar-worker-roster-v1")
-            and shared.get("run_attempt") != int(os.environ.get("GITHUB_RUN_ATTEMPT", "1"))):
+            and shared.get("run_attempt") != identity(shared)[1]):
         raise ValueError("Feed evidence belongs to another run attempt")
     if (shared.get("assignment_mode") != "dynamic"
             or shared.get("owner_count") != 15 or shared.get("ownership") is not None
@@ -275,7 +277,7 @@ def capture_worker(config, index, discovery_file, queue=None, storage=artifact,
 
 def worker_reports(summary_dir,state,index):
     base=f"fr-worker-{state['epoch']}-{index}"
-    paths=[summary_dir/base/"summary.json"]+sorted(summary_dir.glob(base+"-w[0-9][0-9]/summary.json"))
+    paths=[summary_dir/base/"summary.json"]+sorted(summary_dir.glob(base+"-w[0-9]*/summary.json"))
     reports=[]
     for path in paths:
         if not path.exists():continue

@@ -1,0 +1,67 @@
+"""Durable DB batches are published and finalized during the shared worker loop."""
+import hashlib,json,os,shutil,time
+from pathlib import Path
+from datetime import datetime
+import zstandard as zstd
+from db_task_pool import DBTaskPool
+from dynamic_input import load_inputs,StoreInput
+from state_pack import encode_shop
+from dynamic_crawl import artifact
+from live_pool_worker import execute
+from db_worker import compute_task,ROOT
+from pool_identity import identity
+
+def run(index,plan):
+    pool_run,pool_attempt=identity(plan)
+    pool=DBTaskPool(plan=plan)
+    indices,old=load_inputs(plan);inputs=StoreInput(plan,indices,old)
+    prior=plan.get("previous");retention=datetime.fromisoformat(plan["retention_at"])
+    root=ROOT/"data"/f"live-db-{index}";root.mkdir(parents=True,exist_ok=False)
+    attempt=int(os.environ.get("GITHUB_RUN_ATTEMPT","1"));wave=int(os.environ.get("FR_DB_WAVE","0"))
+    actual=os.environ["GITHUB_RUN_ID"]
+    def claim(n):
+        rows=[]
+        for _ in range(n):
+            row=pool.claim(index,"").get("claimed")
+            if not row:break
+            if row["store_uuid"] not in plan["weights"] or row["source"].get("source_run_id")!=pool_run:
+                raise ValueError("Claim outside immutable DB plan")
+            rows.append({**row,"sid":row["store_uuid"]})
+        return rows
+    def process(lease):
+        sid=lease["sid"];folder=root/("store-"+lease["lease_token"]);folder.mkdir()
+        try:
+            result=compute_task(sid,plan["selected_batches"],indices,{},prior,retention_at=retention,inputs=inputs)
+            if result["store_uuid"]!=sid or (result["shop"] and result["shop"][0]["store_uuid"]!=sid):raise ValueError("Cross-store result")
+            shop=result.pop("shop")
+            if shop:
+                raw,frame=encode_shop(sid,shop)
+                (folder/"frame.zst").write_bytes(frame)
+                result["frame"]=[0,len(frame),hashlib.sha256(raw).hexdigest(),hashlib.sha256(frame).hexdigest()]
+            else:result["frame"]=None
+            (folder/"result.json").write_text(json.dumps(result,ensure_ascii=False,separators=(",",":")))
+            return folder
+        except Exception:
+            shutil.rmtree(folder,ignore_errors=True);raise
+    def publish(seq,rows):
+        name=f"frt-db-output-{pool_run}-{index:02d}-r{actual}-a{attempt}-w{wave}-b{seq:04d}"
+        target=root/("batch-"+str(seq));target.mkdir();records=[]
+        with (target/"stores.jsonl.zst").open("wb") as out,(target/"state.frames.zst").open("wb") as frames:
+            with zstd.ZstdCompressor(level=3).stream_writer(out,closefd=False) as stream:
+                for lease,folder in rows:
+                    result=json.loads((folder/"result.json").read_text())
+                    if result["frame"]:
+                        result["frame"][0]=frames.tell()
+                        with (folder/"frame.zst").open("rb") as src:shutil.copyfileobj(src,frames)
+                    data=(json.dumps(result,ensure_ascii=False,separators=(",",":"))+"\n").encode();stream.write(data)
+                    records.append({"store_uuid":lease["sid"],"token":lease["lease_token"],"sha256":hashlib.sha256(data).hexdigest()})
+        (target/"finalize.json").write_text(json.dumps({"worker":index,"artifact":name,"source_run_id":pool_run,"stores":records,"failed":[]}))
+        result=artifact("upload",name,target)
+        if not result or not result.get("id"):raise RuntimeError("DB Artifact upload not durable")
+        pool.finalize_batch(index,name,records)
+        for _,folder in rows:shutil.rmtree(folder)
+        shutil.rmtree(target)
+        print("LIVE_DB_CHECKPOINT="+json.dumps({"worker":index,"stores":len(records),"artifact":name,"artifact_id":result["id"]}),flush=True)
+        return len(records)
+    return execute(expected=plan["stores"],threads=8,claim=claim,pulse=lambda:pool.pulse(index),process=process,publish=publish,
+        retry=lambda lease,error:pool.retry_store(index,lease["sid"],lease["lease_token"],error))

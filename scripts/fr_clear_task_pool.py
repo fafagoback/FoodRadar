@@ -1,4 +1,4 @@
-"""Clear only fr_task_pool rows, after the workflow has stopped older runs."""
+"""Clear the project crawl and DB task pools for a genuinely new run."""
 import json
 import os
 import sys
@@ -28,6 +28,8 @@ def request_json(url, headers, body=None):
         time.sleep(2 ** attempt)
 
 def main():
+    if int(os.environ.get("GITHUB_RUN_ATTEMPT","1"))!=1:
+        raise RuntimeError("Rerun must preserve the original task pools; use the resume path")
     token = fetch_oidc_token(AUDIENCE, timeout=30)
     result = request_json(ENDPOINT, {
         "X-FR-Workflow-Token": token,
@@ -35,9 +37,10 @@ def main():
     }, b"{}")
     if (str(result.get("run_id")) != os.environ["GITHUB_RUN_ID"]
             or int(result.get("run_attempt", 0)) != int(os.environ["GITHUB_RUN_ATTEMPT"])
-            or type(result.get("deleted")) is not int or result["deleted"] < 0):
+            or type(result.get("deleted")) is not int or result["deleted"] < 0
+            or type(result.get("deleted_db")) is not int or result["deleted_db"]<0):
         raise RuntimeError("Unexpected SB task-pool clear confirmation")
-    message = f"已清除 {result['deleted']} 筆 SB 暫存任務；保留資料表及欄位設定"
+    message = f"已清除爬蟲 {result['deleted']} 筆、DB {result['deleted_db']} 筆 SB 任務；保留表結構"
     print(message)
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
     if summary:

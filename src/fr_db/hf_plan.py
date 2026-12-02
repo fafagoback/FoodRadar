@@ -178,7 +178,9 @@ def plan(mode, through_batch, target, rebuild=False):
     run_id = os.environ["GITHUB_RUN_ID"]
     if not run_id.isdecimal():
         raise ValueError("Invalid workflow identity")
-    output = {"format":"frt-db-plan-v1", "source_run_id":run_id,
+    from pool_identity import identity
+    pool_run,pool_attempt=identity()
+    output = {"format":"frt-db-plan-v1", "source_run_id":run_id,"pool_run_id":pool_run,"pool_attempt":pool_attempt,
               "selected_batches":selected, "direct_raw":direct_raw, "legacy_batches":legacy_batches,
               "previous":previous,
               "batch_id":selected[-1] if selected else (previous or {}).get("batch_id"),
@@ -233,8 +235,11 @@ def seed(target, receipts_dir):
         staged[source]=receipt
     planned["staged"]=staged
     Path(target).write_text(json.dumps(planned,ensure_ascii=False),encoding="utf-8")
-    pool = DBTaskPool()
-    pool.purge()
+    pool = DBTaskPool(plan=planned)
+    status=pool.status()
+    existing=sum(int(status.get(k,0)) for k in ("pending","running","local_done","completed","failed"))
+    if existing==0 and os.environ.get("FR_DB_FRESH_ONLY")=="1":
+        pool.purge()
     ordered = sorted(weights,key=lambda sid:(-weights[sid],sid))
     counter = 0
     for start in range(0, len(ordered), 1000):
@@ -245,11 +250,11 @@ def seed(target, receipts_dir):
                  "priority":min(2147483647,max(1,int(weights[sid])))} for sid in group]
         result = pool.command("seed", rows=rows)
         added = int(result["inserted"])
-        if added != len(rows):
-            raise RuntimeError("Duplicate/missing seeded DB shop")
+        if not 0<=added<=len(rows):
+            raise RuntimeError("Invalid DB pool seed response")
         counter += added
     status = pool.status()
-    if counter != len(weights) or int(status.get("pending",0)) != counter:
+    if sum(int(status.get(k,0)) for k in ("pending","running","local_done","completed","failed"))!=len(weights):
         raise RuntimeError("Supabase task pool did not retain complete assigned roster")
     print("FRT_VERIFIED_STORE_TASK_POOL="+json.dumps({
         "stores":counter,"batches":batches,"prior_state":bool(planned.get("previous"))}),flush=True)
