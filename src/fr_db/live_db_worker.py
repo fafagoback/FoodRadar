@@ -64,4 +64,4 @@ def run(index,plan):
         print("LIVE_DB_CHECKPOINT="+json.dumps({"worker":index,"stores":len(records),"artifact":name,"artifact_id":result["id"]}),flush=True)
         return len(records)
     return execute(expected=plan["stores"],threads=8,claim=claim,pulse=lambda:pool.pulse(index),process=process,publish=publish,
-        retry=lambda lease,error:pool.retry_store(index,lease["sid"],lease["lease_token"],error))
+        retry=lambda lease,error:pool.retry_store(index,lease["sid"],lease["lease_token"],error),batch_size=1000,flush_seconds=300)

@@ -16,15 +16,19 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: 'crawl=全流程；resume=從失敗第16台接續（不爬取）；replay=已驗證 Raw 重跑；rebuild_db=既有 State 重建正式 DB；verify=離線驗證'
+        description: 'crawl=全流程；resume=從失敗第16台接續（不爬取）；replay=已驗證 Raw 重跑；rebuild_db=既有 State 重建正式 DB；resume_db16=接續已完成 DB 成果；verify=離線驗證'
         type: choice
         required: true
-        options: [crawl, resume, replay, rebuild_db, verify]
+        options: [crawl, resume, replay, rebuild_db, resume_db16, verify]
         default: crawl
       source_run_id:
         description: 'resume/replay 來源爬蟲 Run ID（不再呼叫 UE）'
         required: false
         type: string
+      crawl_after_recovery:
+        description: 'DB16 接續發布成功後啟動新版正式爬蟲'
+        type: boolean
+        default: false
       batch_id:
         description: 'replay 原始 HF 14 碼批次'
         required: false
@@ -39,7 +43,7 @@ concurrency:
 env:
   FR_DISCOVERY_SCOPE: single
   FR_QUEUE_BACKEND: sb
-  FR_POOL_RESUME_RUN: ${{ inputs.mode == 'resume' && inputs.source_run_id || '' }}
+  FR_POOL_RESUME_RUN: ${{ (inputs.mode == 'resume' || inputs.mode == 'resume_db16') && inputs.source_run_id || '' }}
 jobs:
   offline_verify:
     name: 離線驗證｜15 台爬蟲、15＋1 台 DB、SQLite 及三步驟接線（不爬取）
@@ -847,7 +851,7 @@ jobs:
   db_merge:
     name: DB 16｜驗收、合併、壓縮及 HF 發布
     needs: [db_plan, db_seed, db_workers, db_recovery_plan, db_recovery_workers]
-    if: ${{ always() && !cancelled() && needs.db_plan.result == 'success' && needs.db_plan.outputs.active == 'true' && needs.db_seed.result == 'success' && needs.db_recovery_plan.result == 'success' && (needs.db_recovery_plan.outputs.active == 'false' || needs.db_recovery_workers.result == 'success') }}
+    if: ${{ always() && !cancelled() && ((github.event_name == 'workflow_dispatch' && inputs.mode == 'resume_db16') || (needs.db_plan.result == 'success' && needs.db_plan.outputs.active == 'true' && needs.db_seed.result == 'success' && needs.db_recovery_plan.result == 'success' && (needs.db_recovery_plan.outputs.active == 'false' || needs.db_recovery_workers.result == 'success'))) }}
     concurrency:
       group: foodradar-database-publisher
       cancel-in-progress: false
@@ -861,23 +865,59 @@ jobs:
         with:
           python-version: '3.11'
       - run: python3 -m pip install -r requirements.txt
+      - name: 接手前確認舊 Run 已停止且來源正確
+        if: ${{ inputs.mode == 'resume_db16' }}
+        timeout-minutes: 3
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE: ${{ inputs.source_run_id }}
+        run: |
+          set -euo pipefail
+          [[ "$SOURCE" =~ ^[0-9]+$ && "$SOURCE" -lt "$GITHUB_RUN_ID" && "$GITHUB_REF_NAME" == main ]]
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE" | jq -e '.status == "completed" and (.conclusion == "cancelled" or .conclusion == "failure" or .conclusion == "timed_out") and .head_branch == "main" and .path == ".github/workflows/crawl.yml"'
       - uses: actions/download-artifact@v4
+        if: ${{ inputs.mode != 'resume_db16' }}
         with:
           name: frt-db-seeded-plan
           path: data
       - uses: actions/download-artifact@v4
+        if: ${{ inputs.mode == 'resume_db16' }}
+        timeout-minutes: 5
         with:
-          pattern: frt-db-output-*
-          path: data/db-artifacts
-          merge-multiple: false
-      - uses: actions/download-artifact@v4
-        if: ${{ inputs.mode == 'resume' }}
-        with:
-          pattern: frt-db-output-*
+          name: frt-db-seeded-plan
           run-id: ${{ inputs.source_run_id }}
           github-token: ${{ github.token }}
-          path: data/db-artifacts
-          merge-multiple: false
+          path: data
+      - name: 只接續模式核對完整且持久化的店家登記
+        if: ${{ inputs.mode == 'resume_db16' }}
+        timeout-minutes: 5
+        run: |
+          PYTHONPATH=src python - <<'PY'
+          import json
+          from db_task_pool import DBTaskPool
+          with open("data/frt-db-plan.json") as f:
+              plan=json.load(f)
+          status=DBTaskPool(plan=plan).status()
+          expected=int(plan["stores"])
+          keys=("pending","retry","running","local_done","completed","failed")
+          print("DB16_RESUME_POOL_STATUS="+json.dumps(status),flush=True)
+          if int(status.get("completed",0))!=expected or sum(int(status.get(k,0)) for k in keys)!=expected:
+              raise SystemExit("Pool is not fully committed; refusing partial publication")
+          PY
+      - name: 限流下載本 Run DB 成果（4 並行）
+        if: ${{ inputs.mode != 'resume_db16' }}
+        timeout-minutes: 100
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ALLOW_EMPTY: ${{ inputs.mode == 'resume' && '--allow-empty' || '' }}
+        run: python src/fr_db/download_db_artifacts.py --run-id "$GITHUB_RUN_ID" --output data/db-artifacts $ALLOW_EMPTY
+      - name: 限流下載舊 Run DB 成果（4 並行，退避重試）
+        if: ${{ inputs.mode == 'resume' || inputs.mode == 'resume_db16' }}
+        timeout-minutes: 100
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE: ${{ inputs.source_run_id }}
+        run: python src/fr_db/download_db_artifacts.py --run-id "$SOURCE" --output data/db-artifacts
       - name: 逐筆驗證店家、商品、歷史、SHA；不重算 Raw/價格/ABA
         run: python src/fr_db/db_16.py
       - name: 清除已驗證且已合併的工作機本機暫存
@@ -935,12 +975,17 @@ jobs:
       RECOVERY: ${{ needs.recover_shard.result }}
       FR_REPLAY_ONLY: ${{ inputs.mode == 'replay' && '1' || '0' }}
       FR_RESUME_ONLY: ${{ inputs.mode == 'resume' && '1' || '0' }}
+      FR_DB16_ONLY: ${{ inputs.mode == 'resume_db16' && '1' || '0' }}
       FR_REBUILD_ONLY: ${{ inputs.mode == 'rebuild_db' && '1' || '0' }}
     steps:
       - name: 嚴格核對每一步成功，失敗或被跳過立即標紅
         shell: bash
         run: |
           set -euo pipefail
+          if [[ "$FR_DB16_ONLY" == 1 ]]; then
+            [[ "$DB_MERGE" == success && "$GITHUB_REF_NAME" == main ]] || exit 1
+            exit 0
+          fi
           if [[ "$FR_REBUILD_ONLY" == 1 ]]; then
             required=(DB_PLAN)
           elif [[ "$FR_RESUME_ONLY" == 1 ]]; then
@@ -981,7 +1026,12 @@ jobs:
           fi
 
       - name: 啟動獨立 02 網站部署
-        if: ${{ env.DB_ACTIVE == 'true' }}
+        if: ${{ env.DB_ACTIVE == 'true' || env.FR_DB16_ONLY == '1' }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh workflow run pages.yml --repo "$GITHUB_REPOSITORY" --ref main -f source_run_id="$GITHUB_RUN_ID"
+      - name: 接續成功後依要求啟動新版爬蟲
+        if: ${{ env.FR_DB16_ONLY == '1' && inputs.crawl_after_recovery }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run crawl.yml --repo "$GITHUB_REPOSITORY" --ref main -f mode=crawl
