@@ -164,16 +164,17 @@ class BatchCrawlTests(unittest.TestCase):
         self.assertEqual(set(group["completed"]), {first[1]})
         self.assertEqual(state["pending"], ["a"])
 
-    def test_workflow_has_one_worker_upload_and_no_old_cleanup_job(self):
+    def test_workflow_uses_live_worker_and_no_old_cleanup_job(self):
         text = (ROOT/".github/workflows/crawl.yml").read_text()
         first = text.split("  crawl_shard:",1)[1].split("  plan_recovery:",1)[0]
-        self.assertEqual(first.count("uses: actions/upload-artifact@v4"),1)
-        self.assertLess(first.index("python src/batch_crawl.py worker"), first.index("uses: actions/upload-artifact@v4"))
+        self.assertIn("uses: ./.github/actions/fr-dynamic-crawl",first)
+        self.assertIn("phase: crawl",first)
+        self.assertNotIn("uses: actions/upload-artifact@v4",first)
         self.assertNotIn("prepare_run:",text)
         self.assertNotIn("plan_wave_02:",text)
         self.assertIn("  schedule:",text)
         self.assertIn("  workflow_dispatch:",text)
-        self.assertIn("python src/batch_crawl.py finalize",first)
+        self.assertNotIn("python src/batch_crawl.py finalize",first)
 
     def test_idle_worker_exits_while_another_store_is_leased(self):
         import tempfile

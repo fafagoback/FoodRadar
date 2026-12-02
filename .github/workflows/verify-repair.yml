@@ -1,9 +1,13 @@
-name: Verify shared pool repairs
+name: Verify repair (temporary branch)
 on:
   push:
     branches: [codex/frt-pool-repair-ci]
 jobs:
   check:
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [workers, db, wiring]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -16,10 +20,13 @@ jobs:
           python -m compileall -q src scripts
           node --check .github/actions/fr-dynamic-crawl/main.cjs
           node --check .github/actions/fr-dynamic-crawl/artifact.cjs
-          python -m unittest discover -s tests -p 'test_live_pool_worker.py' -v
-          python -m unittest discover -s tests -p 'test_sb_task_pool_transport.py' -v
-          python -m unittest discover -s tests -p 'test_db_task_pool.py' -v
-          python -m unittest discover -s tests -p 'test_batch_crawl.py' -v
+      - if: matrix.suite == 'workers'
+        run: |
+          for p in test_live_pool_worker test_sb_task_pool_transport test_db_task_pool test_batch_crawl test_sb_discovery_evidence test_stream_raw_io test_parallel_worker_slots; do python -m unittest discover -s tests -p "$p.py" -v || exit 1; done
+      - if: matrix.suite == 'db'
+        run: |
           python -m unittest discover -s src/fr_db/tests -v
           python -m unittest discover -s src/fr_db -p 'test_dynamic_db.py' -v
-          python -m unittest discover -s tests -p 'test_fr_workflow_wiring.py' -v
+      - if: matrix.suite == 'wiring'
+        run: |
+          for p in test_fr_workflow_wiring test_db_stage_plan test_db_stage_source test_db_stage_integration test_db_stage_gap; do python -m unittest discover -s tests -p "$p.py" -v || exit 1; done
