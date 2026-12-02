@@ -45,9 +45,12 @@ def shared_identity(path):
     else:
         digest = manifest_digest(path, shared)
     from pool_identity import identity
-    if ((shared.get("roster_source") == ROSTER_SOURCE or shared.get("format") == "foodradar-worker-roster-v1")
-            and shared.get("run_attempt") != identity(shared)[1]):
-        raise ValueError("Feed evidence belongs to another run attempt")
+    if shared.get("roster_source") == ROSTER_SOURCE or shared.get("format") == "foodradar-worker-roster-v1":
+        try:
+            if shared.get("run_attempt") != identity(shared)[1]:
+                raise ValueError("Invalid original attempt")
+        except ValueError as error:
+            raise ValueError("Feed evidence belongs to another run attempt") from error
     if (shared.get("assignment_mode") != "dynamic"
             or shared.get("owner_count") != 15 or shared.get("ownership") is not None
             or shared.get("run_id") != os.environ.get("GITHUB_RUN_ID")
