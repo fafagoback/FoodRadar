@@ -114,7 +114,7 @@ def recovery_evidence(gh, run_id):
     if ingest:
         stamp=min(j["started_at"] for j in ingest)
     else:
-        completed=[j["completed_at"] for j in jobs if (re.fullmatch(r"爬蟲工作機 \\d+",j["name"]) or j["name"].startswith("接手 01")) and j.get("conclusion")=="success" and j.get("completed_at")]
+        completed=[j["completed_at"] for j in jobs if (re.fullmatch(r"爬蟲工作機 \d+",j["name"]) or j["name"].startswith("接手 01")) and j.get("conclusion")=="success" and j.get("completed_at")]
         if not completed:raise ValueError("No completed crawler timestamp")
         stamp=max(completed)
     batch=datetime.fromisoformat(stamp.replace("Z","+00:00")).astimezone(TW).strftime("%Y%m%d%H%M%S")

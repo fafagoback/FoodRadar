@@ -5,15 +5,24 @@ from collections import deque
 
 def execute(*,expected,threads,claim,pulse,process,publish,retry,stop_claim=lambda:False,batch_size=200,flush_seconds=45):
     active={};ready=[];published=failed=0;last_pulse=0.;last_flush=time.monotonic()
-    status=None;upload=None;sequence=0;next_claim=0.0;empty_delay=0.25
+    status=None;upload=None;upload_rows=[];sequence=0;next_claim=0.0;empty_delay=0.25
     started=time.monotonic();idle=0.;claim_seconds=0.;peak_active=0
     # Publish in a separate thread so it does not block the eight compute slots.
     with ThreadPoolExecutor(max_workers=threads) as workers,ThreadPoolExecutor(max_workers=1) as uploader:
         while True:
             now=time.monotonic()
             if upload is not None and upload.done():
-                published+=upload.result()
+                try:
+                    published+=upload.result()
+                except Exception as exc:
+                    # Failed publication cannot keep all of its leases hostage.
+                    # Fencing prevents requeueing any row already durably completed.
+                    for lease,_ in upload_rows:
+                        retry(lease,exc)
+                        failed+=1
+                    print("POOL_PUBLISH_RETRY="+json.dumps({"rows":len(upload_rows),"error":str(exc)[:300]}),flush=True)
                 upload=None
+                upload_rows=[]
             for future in [f for f in active if f.done()]:
                 lease=active.pop(future)
                 try:result=future.result()
@@ -40,6 +49,7 @@ def execute(*,expected,threads,claim,pulse,process,publish,retry,stop_claim=lamb
             if upload is None and ready and (len(ready)>=batch_size or now-last_flush>=flush_seconds or not active):
                 chunk=ready[:batch_size];del ready[:len(chunk)]
                 sequence+=1;last_flush=now
+                upload_rows=chunk
                 upload=uploader.submit(publish,sequence,chunk)
             if not active and not ready and upload is None and int(status.get("completed",0))+int(status.get("failed",0))==expected:
                 if int(status.get("failed",0)):
