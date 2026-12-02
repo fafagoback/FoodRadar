@@ -1,0 +1,23 @@
+name: One-time FR live acceptance launch
+on:
+  push:
+    branches: [codex/fr-live-acceptance-launch-20261202]
+permissions:
+  actions: write
+  contents: read
+jobs:
+  dispatch:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Dispatch exactly one verified MAIN crawl
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          EXPECTED: 2fa95154a18836e3b3e94362d2db1466ae426fc9
+        run: |
+          set -euo pipefail
+          test "$(gh api repos/$GH_REPO/branches/main --jq .commit.sha)" = "$EXPECTED"
+          active=$(gh api "repos/$GH_REPO/actions/workflows/crawl.yml/runs?branch=main&per_page=30" --jq '[.workflow_runs[] | select(.status != "completed" and .event != "push")] | length')
+          test "$active" = 0
+          gh workflow run crawl.yml --ref main -f mode=crawl
+          echo "Dispatched a fresh FR MAIN acceptance crawl."
