@@ -197,7 +197,8 @@ def main():
     p.add_argument("--report",type=Path,default=ROOT/"data/db16/report.json")
     args=p.parse_args()
     plan=json.loads(args.plan.read_text(encoding="utf-8"))
-    if plan["source_run_id"]!=os.environ.get("GITHUB_RUN_ID"):
+    from pool_identity import identity
+    if plan["source_run_id"]!=identity(plan)[0]:
         raise ValueError("DB 16 provenance does not match verified workers")
     pool=DBTaskPool(plan=plan)
     status=pool.status()

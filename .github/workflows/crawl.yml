@@ -39,6 +39,7 @@ concurrency:
 env:
   FR_DISCOVERY_SCOPE: single
   FR_QUEUE_BACKEND: sb
+  FR_POOL_RESUME_RUN: ${{ inputs.mode == 'resume' && inputs.source_run_id || '' }}
 jobs:
   offline_verify:
     name: 離線驗證｜15 台爬蟲、15＋1 台 DB、SQLite 及三步驟接線（不爬取）
@@ -300,6 +301,7 @@ jobs:
     outputs:
       batch_id: ${{ steps.receipt.outputs.batch_id }}
       source_run_id: ${{ steps.receipt.outputs.source_run_id }}
+      raw_run_id: ${{ steps.original_raw.outputs.raw_run_id }}
     permissions:
       id-token: write
       contents: write
@@ -317,7 +319,13 @@ jobs:
           cache-dependency-path: requirements.txt
       - name: 安裝程式所需套件
         run: pip install -r requirements.txt
+      - name: 接續優先使用來源 RUN 已生成的 RAW
+        id: original_raw
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python scripts/reuse_run_artifact.py resume-raw
       - name: 串流驗證工作機 ZIP 並直接合併上傳 HF Raw
+        if: ${{ steps.original_raw.outputs.found != 'true' }}
         env:
           GH_TOKEN: ${{ github.token }}
           HF_TOKEN: "${{ secrets.HF_TOKEN }}"
@@ -354,6 +362,7 @@ jobs:
           fi
           python scripts/db_stage_source.py --path data/fr-db-source.json --source-run "$SOURCE_RUN" --source-sha "$SOURCE_SHA" --output "$GITHUB_OUTPUT"
       - name: 在同一 Run 保存來源憑證（供 DB 第 00 台）
+        if: ${{ steps.original_raw.outputs.found != 'true' }}
         uses: actions/upload-artifact@v4
         with:
           name: fr-db-source
@@ -362,6 +371,7 @@ jobs:
           retention-days: 3
           if-no-files-found: error
       - name: 本次 RAW 供 DB 工作機（不從 HF 下載）
+        if: ${{ steps.original_raw.outputs.found != 'true' }}
         uses: actions/upload-artifact@v4
         with:
           name: fr-current-raw
@@ -371,6 +381,7 @@ jobs:
           retention-days: 7
           if-no-files-found: error
       - name: 本次 RAW 索引及名冊
+        if: ${{ steps.original_raw.outputs.found != 'true' }}
         uses: actions/upload-artifact@v4
         with:
           name: fr-current-raw-metadata
@@ -383,10 +394,10 @@ jobs:
           retention-days: 7
           if-no-files-found: error
       - name: 保存爬取實際執行指標
-        if: always()
+        if: ${{ always() && steps.original_raw.outputs.found != 'true' }}
         run: python scripts/action_summary.py capture
       - name: 上傳本次統計指標
-        if: always()
+        if: ${{ always() && steps.original_raw.outputs.found != 'true' }}
         uses: actions/upload-artifact@v4
         with:
           name: foodradar-run-metrics
@@ -429,6 +440,8 @@ jobs:
       needs_raw_index: ${{ steps.plan.outputs.needs_raw_index }}
       matrix: ${{ steps.plan.outputs.matrix }}
       batch_id: ${{ steps.plan.outputs.batch_id }}
+      history_run_id: ${{ steps.existing.outputs.history_run_id }}
+      plan_run_id: ${{ steps.existing.outputs.plan_run_id }}
     env:
       GH_TOKEN: ${{ github.token }}
       FR_DB_SAME_RUN: '1'
@@ -444,6 +457,8 @@ jobs:
         if: ${{ github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && (inputs.mode == 'crawl' || inputs.mode == 'resume')) }}
         with:
           name: fr-db-source
+          run-id: ${{ needs.ingest.outputs.raw_run_id || github.run_id }}
+          github-token: ${{ github.token }}
           path: data
       - name: 核對第 16 台提交的來源憑證
         if: ${{ github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && (inputs.mode == 'crawl' || inputs.mode == 'resume')) }}
@@ -470,6 +485,8 @@ jobs:
         if: ${{ needs.ingest.result == 'success' }}
         with:
           name: fr-current-raw-metadata
+          run-id: ${{ needs.ingest.outputs.raw_run_id || github.run_id }}
+          github-token: ${{ github.token }}
           path: data/db-inputs/current
       - name: 歷史補建時核對既存 HF Raw，絕不呼叫 UE
         if: ${{ inputs.mode == 'replay' }}
@@ -535,9 +552,17 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: frt-db-stage-plan
+          run-id: ${{ needs.db_plan.outputs.plan_run_id }}
+          github-token: ${{ github.token }}
           path: data
+      - name: 優先沿用原 RUN 已轉換的歷史索引
+        id: existing
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python scripts/reuse_run_artifact.py legacy
       - name: 每批 Raw 只串流驗證一次，建立共用店家區段索引
-        run: python src/fr_db/hf_index.py --batch "$BATCH" --artifact-only
+        if: ${{ steps.existing.outputs.found != 'true' }}
+        run: python src/fr_db/hf_index.py --batch "$BATCH" --run-id "${FR_POOL_RESUME_RUN:-$GITHUB_RUN_ID}" --artifact-only
       - uses: actions/upload-artifact@v4
         with:
           name: frt-hf-index-${{ matrix.batch }}
@@ -561,6 +586,8 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: frt-db-stage-plan
+          run-id: ${{ needs.db_plan.outputs.plan_run_id || github.run_id }}
+          github-token: ${{ github.token }}
           path: data
       - uses: actions/download-artifact@v4
         if: ${{ needs.db_plan.outputs.needs_raw_index == 'true' }}
@@ -572,10 +599,14 @@ jobs:
         if: ${{ needs.ingest.result == 'success' }}
         with:
           name: fr-current-raw-metadata
+          run-id: ${{ needs.ingest.outputs.raw_run_id || github.run_id }}
+          github-token: ${{ github.token }}
           path: data/db-inputs/current
       - uses: actions/download-artifact@v4
         with:
           name: fr-db-historical-inputs
+          run-id: ${{ needs.db_plan.outputs.history_run_id || github.run_id }}
+          github-token: ${{ github.token }}
           path: data/db-inputs/history
       - name: 核對封存檔、索引、店家名冊並以 Supabase 分批派工
         env:
@@ -620,16 +651,22 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: fr-db-historical-inputs
+          run-id: ${{ needs.db_plan.outputs.history_run_id || github.run_id }}
+          github-token: ${{ github.token }}
           path: data/db-inputs/history
       - uses: actions/download-artifact@v4
         if: ${{ needs.ingest.result == 'success' }}
         with:
           name: fr-current-raw-metadata
+          run-id: ${{ needs.ingest.outputs.raw_run_id || github.run_id }}
+          github-token: ${{ github.token }}
           path: data/db-inputs/current
       - uses: actions/download-artifact@v4
         if: ${{ needs.ingest.result == 'success' }}
         with:
           name: fr-current-raw
+          run-id: ${{ needs.ingest.outputs.raw_run_id || github.run_id }}
+          github-token: ${{ github.token }}
           path: data/db-inputs/current
       - uses: actions/download-artifact@v4
         if: ${{ needs.db_plan.outputs.needs_raw_index == 'true' }}
@@ -695,16 +732,22 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: fr-db-historical-inputs
+          run-id: ${{ needs.db_plan.outputs.history_run_id || github.run_id }}
+          github-token: ${{ github.token }}
           path: data/db-inputs/history
       - uses: actions/download-artifact@v4
         if: ${{ needs.ingest.result == 'success' }}
         with:
           name: fr-current-raw-metadata
+          run-id: ${{ needs.ingest.outputs.raw_run_id || github.run_id }}
+          github-token: ${{ github.token }}
           path: data/db-inputs/current
       - uses: actions/download-artifact@v4
         if: ${{ needs.ingest.result == 'success' }}
         with:
           name: fr-current-raw
+          run-id: ${{ needs.ingest.outputs.raw_run_id || github.run_id }}
+          github-token: ${{ github.token }}
           path: data/db-inputs/current
       - uses: actions/download-artifact@v4
         if: ${{ needs.db_plan.outputs.needs_raw_index == 'true' }}
@@ -744,6 +787,14 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           pattern: frt-db-output-*
+          path: data/db-artifacts
+          merge-multiple: false
+      - uses: actions/download-artifact@v4
+        if: ${{ inputs.mode == 'resume' }}
+        with:
+          pattern: frt-db-output-*
+          run-id: ${{ inputs.source_run_id }}
+          github-token: ${{ github.token }}
           path: data/db-artifacts
           merge-multiple: false
       - name: 逐筆驗證店家、商品、歷史、SHA；不重算 Raw/價格/ABA

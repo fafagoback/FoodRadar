@@ -176,11 +176,11 @@ def plan(mode, through_batch, target, rebuild=False):
         del manifest,tasks,_
     selected=verified
     active=bool(selected or (previous and (rebuild or previous.get("legacy_migrated"))))
-    run_id = os.environ["GITHUB_RUN_ID"]
-    if not run_id.isdecimal():
-        raise ValueError("Invalid workflow identity")
     from pool_identity import identity
     pool_run,pool_attempt=identity()
+    run_id = pool_run
+    if not run_id.isdecimal():
+        raise ValueError("Invalid workflow identity")
     output = {"format":"frt-db-plan-v1", "source_run_id":run_id,"pool_run_id":pool_run,"pool_attempt":pool_attempt,
               "selected_batches":selected, "direct_raw":direct_raw, "legacy_batches":legacy_batches,
               "previous":previous,
@@ -220,7 +220,9 @@ def seed(target, receipts_dir):
     repo = planned["repo"]
     token = os.environ.get("HF_TOKEN")
     run_id = planned["source_run_id"]
-    if run_id!=os.environ.get("GITHUB_RUN_ID") or not planned.get("weights"):
+    from pool_identity import identity
+    pool_run,_=identity(planned)
+    if run_id!=pool_run or not planned.get("weights"):
         raise ValueError("DB seeding source mismatch")
     weights=planned["weights"]
     if len(weights)!=planned["stores"]:raise ValueError("Invalid store roster")

@@ -48,7 +48,13 @@ Deno.serve(async(req:Request)=>{
  ))return reply({error:"unauthorized_resume_source"},403);
  const requestedRun=String(body.args?.pool_run_id??run);
  const requestedAttempt=Number(body.args?.pool_attempt??attempt);
- if(requestedRun!==run || !Number.isSafeInteger(requestedAttempt) || requestedAttempt<1 || requestedAttempt>attempt || (requestedAttempt!==attempt && body.op==="purge"))return reply({error:"invalid_pool_identity"},403);
+ const crossRun=requestedRun!==run;
+ const olderResume=crossRun && claims.event_name==="workflow_dispatch" && /^\d+$/.test(requestedRun) &&
+  BigInt(requestedRun)<BigInt(run) &&
+  ["seed","status","results","claim","finalize_batch","requeue","control","sources"].includes(body.op??"");
+ if((crossRun&&!olderResume) || !Number.isSafeInteger(requestedAttempt) || requestedAttempt<1 ||
+    (!crossRun&&requestedAttempt>attempt) || (body.op==="purge"&&(crossRun||requestedAttempt!==attempt||attempt!==1)))
+    return reply({error:"invalid_pool_identity"},403);
  const effectiveRun=resume?"46377612279":requestedRun;
  const effectiveAttempt=resume?1:requestedAttempt;
  try {

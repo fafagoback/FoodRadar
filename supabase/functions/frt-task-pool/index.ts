@@ -63,7 +63,10 @@ Deno.serve(async (req) => {
       return json({error:"invalid_operation"},400);
     const requestedRun=String(body.args?.pool_run_id??run);
     const requestedAttempt=Number(body.args?.pool_attempt??attempt);
-    if(requestedRun!==run || !Number.isSafeInteger(requestedAttempt)||requestedAttempt<1||requestedAttempt>attempt||(requestedAttempt!==attempt && ["purge","cleanup"].includes(body.op)))return json({error:"invalid_pool_identity"},403);
+    const crossRun=requestedRun!==run;
+    const historicalRead=crossRun&&claims.event_name==="workflow_dispatch"&&/^\d+$/.test(requestedRun)&&BigInt(requestedRun)<BigInt(run)&&
+      (body.op==="read"||(body.op==="control"&&body.args?.action==="status"));
+    if((crossRun&&!historicalRead)||!Number.isSafeInteger(requestedAttempt)||requestedAttempt<1||(!crossRun&&requestedAttempt>attempt)||(requestedAttempt!==attempt&&["purge","cleanup"].includes(body.op)))return json({error:"invalid_pool_identity"},403);
     const control=body.op==="control";
     const response = await fetch(url + "/rest/v1/rpc/" + (control?"foodradar_live_pool_control":"frt_pool_command"), {
       method:"POST", headers:{"apikey":key,"Authorization":"Bearer "+key,

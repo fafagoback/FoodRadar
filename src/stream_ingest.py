@@ -101,7 +101,7 @@ def source_identity(run_id, sha, attempt):
 def recovery_evidence(gh, run_id):
     """Read-only recovery of a completed whole-store run with all workers finalized."""
     run = gh.get("/actions/runs/" + run_id)
-    if (run.get("status") != "completed" or run.get("conclusion") != "failure"
+    if (run.get("status") != "completed" or run.get("conclusion") not in ("failure","cancelled","timed_out")
             or run.get("head_branch") != "main" or run.get("path") != ".github/workflows/crawl.yml"):
         raise ValueError("Recovery source is not a completed crawl workflow")
     jobs = gh.pages("/actions/runs/" + run_id + "/jobs", "jobs")
@@ -245,7 +245,11 @@ def run(source_run_id=None):
     gh = GitHubSource(os.environ["GITHUB_REPOSITORY"], os.environ["GH_TOKEN"])
     if reuse:
         sha, attempt, batch, discovery_start, discovery_end = recovery_evidence(gh, source_run)
-        state = None
+        from sb_task_pool import SupabaseQueue
+        state = SupabaseQueue(ROOT,source_run,1).read()
+        attempt=1
+        if state["run_id"]!=source_run or state["source_sha"]!=sha:
+            raise ValueError("Original crawl task pool no longer available; use explicit replay instead")
     else:
         from pool_identity import identity
         sha, attempt = os.environ["GITHUB_SHA"], identity()[1]
@@ -265,8 +269,7 @@ def run(source_run_id=None):
     discovery = ROOT / "data/discovery"
     discovery.mkdir(parents=True, exist_ok=False)
     artifacts = gh.pages("/actions/runs/" + source_run + "/artifacts", "artifacts")
-    feed = (select_feed_artifact(artifacts, started_at=discovery_start, completed_at=discovery_end)
-            if reuse else select_feed_artifact(artifacts, epoch=state["epoch"]))
+    feed = select_feed_artifact(artifacts, epoch=state["epoch"])
     with gh.zip(feed, stage) as (z, names):
         for name in names:
             if name != "discovery.json" and not (name.startswith("raw/feed/") and name.endswith(".body")) and not re.fullmatch(r"raw/feed-packs/shard-\d{2}\.(?:frames|index\.json)\.zst",name):
@@ -279,28 +282,20 @@ def run(source_run_id=None):
     with source_identity(source_run, sha, attempt):
         shared, digest, ids = shared_identity(discovery_file)
         load_shared_discovery(discovery_file, config, discovery, -1, validated_manifest=shared)
-        if reuse:
-            state = {"run_id": source_run, "source_sha": sha, "epoch": digest[:16]}
-            accepted = None
-        else:
-            verify_queue(state, shared, digest, ids)
-            ids = state["tasks"]
-            if state["pending"] or state["leased"] or state.get("local_done") or state.get("catalog_groups") or set(state["completed"]) != set(ids):
-                raise ValueError("Task pool not fully finalized as whole stores")
-            accepted = defaultdict(dict)
-            for sid, lease in state["completed"].items():
-                accepted[lease["batch_name"]][sid] = lease
+        verify_queue(state, shared, digest, ids)
+        ids = state["tasks"]
+        if state["pending"] or state["leased"] or state.get("local_done") or state.get("catalog_groups") or set(state["completed"]) != set(ids):
+            raise ValueError("Task pool not fully finalized as whole stores")
+        accepted = defaultdict(dict)
+        for sid, lease in state["completed"].items():
+            accepted[lease["batch_name"]][sid] = lease
     if feed["name"] != "foodradar-shared-feed-" + state["epoch"]:
         raise ValueError("Discovery artifact epoch mismatch")
     workers = [a for a in artifacts if a["name"].startswith("fr-worker-" + state["epoch"] + "-") and not a["expired"]]
     if len({a["name"] for a in workers}) != len(workers):
         raise ValueError("Ambiguous worker artifact names")
-    if reuse:
-        if not workers:
-            raise ValueError("Recovery source contains no durable worker artifacts")
-    else:
-        if not set(accepted) <= {a["name"] for a in workers}:
-            raise ValueError("Finalized worker artifact is missing")
+    if not set(accepted) <= {a["name"] for a in workers}:
+        raise ValueError("Finalized worker artifact is missing")
     workers.sort(key=lambda a: tuple(map(int, re.search(r"-(\d+)-w(\d+)$", a["name"]).groups())))
     owners, by_worker, checks_by_worker = {}, defaultdict(list), defaultdict(dict)
     archive_path = stage / "capture.frames.zst"
@@ -324,11 +319,11 @@ def run(source_run_id=None):
             with gh.zip(a, stage) as (z, names):
                 # Empty artifacts still carry real timing and API evidence.
                 # Ignore stale recovery artifacts with unaccepted nonempty leases.
-                if not reuse and a["name"] not in accepted:
+                if a["name"] not in accepted:
                     if json.loads(z.read("batch.json")).get("records") != {}:
                         continue
                 worker, stores, checks = read_worker(z, names, state, a,
-                    None if reuse else accepted.get(a["name"], {}), writer, reports_dir)
+                    accepted.get(a["name"], {}), writer, reports_dir)
             for store in stores:
                 sid = store["store_uuid"]
                 if sid in owners:
