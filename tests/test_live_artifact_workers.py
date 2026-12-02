@@ -70,7 +70,7 @@ class LiveArtifactTest(unittest.TestCase):
             body=b'{"data":{"title":"fixture"}}'
             def fetch(item,raw,**kw):
                 path=raw/"stores/a.body";path.parent.mkdir(parents=True);path.write_bytes(body)
-                return {"store_uuid":SID,"store_url":"https://www.ubereats.com/tw/store/a/"+SID,"success":True,"response_path":"stores/a.body","catalog_responses":[]}
+                return {"store_uuid":SID,"store_url":"https://www.ubereats.com/tw/store/a/"+SID,"success":True,"response_path":"stores/a.body","catalog_complete":True,"catalog_section_count":0,"catalog_sections_finished":0,"catalog_responses":[]}
             with patch.object(crawl,"ROOT",root),patch.object(crawl,"shared_identity",return_value=({"stores":[{"store_uuid":SID}]},epoch,ids)),patch.object(crawl,"runtime_queue",return_value=pool),patch.object(crawl,"verify_queue"),patch.object(crawl,"public_ip",return_value="fixture"),patch.object(crawl,"fetch_store_raw",side_effect=fetch),patch.object(crawl,"artifact",side_effect=store_artifact),patch.object(crawl,"global_limiter") as limiter:
                 limiter.snapshot.return_value={"cooldown_remaining_seconds":0}
                 report=crawl.run({},0,root/"roster.json")
