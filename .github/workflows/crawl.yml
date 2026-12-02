@@ -586,7 +586,7 @@ jobs:
         with:
           python-version: '3.11'
       - run: python3 -m pip install -r requirements.txt
-      - name: 下載共用 DB 計畫及驗證索引參考（不下載歷史資料包）
+      - name: 下載本次共用 DB 計畫
         uses: actions/download-artifact@v4
         with:
           name: frt-db-seeded-plan
@@ -661,7 +661,7 @@ jobs:
         with:
           python-version: '3.11'
       - run: python3 -m pip install -r requirements.txt
-      - name: 下載共用 DB 計畫及驗證索引參考（不下載歷史資料包）
+      - name: 下載本次共用 DB 計畫
         uses: actions/download-artifact@v4
         with:
           name: frt-db-seeded-plan

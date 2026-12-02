@@ -17,7 +17,7 @@ import db_stage_worker as worker
 
 
 class ParallelDBWorkerTests(unittest.TestCase):
-    def test_db_stage_uses_claim_finish_only_without_heartbeat(self):
+    def test_db_stage_uses_live_checkpoint_worker(self):
         import inspect
         from db_task_pool import DBTaskPool
         self.assertNotIn("heartbeat", inspect.getsource(worker.work).lower())
@@ -25,8 +25,10 @@ class ParallelDBWorkerTests(unittest.TestCase):
         workflow=(ROOT/".github/workflows/crawl.yml").read_text(encoding="utf-8")
         db_section=workflow.split("  db_workers:",1)[1].split("  db_recovery_plan:",1)[0]
         self.assertNotIn("heartbeat", db_section.lower())
-        self.assertIn("python src/fr_db/db_worker.py finalize", db_section)
-        self.assertEqual(db_section.count("uses: actions/upload-artifact@v4"), 1)
+        self.assertIn("./.github/actions/fr-dynamic-crawl",db_section)
+        self.assertIn("phase: db",db_section)
+        self.assertIn("fr-db-historical-inputs",db_section)
+        self.assertNotIn("python src/fr_db/db_worker.py finalize",db_section)
 
     def test_refills_while_slow_store_runs_and_preserves_live_source(self):
         batch="20261129201029"
