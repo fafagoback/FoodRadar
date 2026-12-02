@@ -122,6 +122,7 @@ jobs:
         with:
           fetch-depth: 1
       - name: 爬取前清空 SB 共用任務池（保留表結構）
+        if: ${{ github.run_attempt == 1 }}
         run: python3 scripts/fr_clear_task_pool.py
       - name: 準備程式執行環境
         uses: actions/setup-python@v5
@@ -555,7 +556,7 @@ jobs:
       - name: 核對封存檔、索引、店家名冊並以 Supabase 分批派工
         env:
           FR_DB_LOCAL_ONLY: '1'
-          FR_DB_FRESH_ONLY: ${{ github.run_attempt == 1 && inputs.mode != 'resume' && '1' || '0' }}
+          FR_DB_FRESH_ONLY: ${{ github.run_attempt == 1 && (inputs.mode == 'replay' || inputs.mode == 'rebuild_db') && '1' || '0' }}
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
         run: python src/fr_db/hf_plan.py seed --plan data/frt-db-plan.json --receipts data/db-inputs/legacy
       - uses: actions/upload-artifact@v4

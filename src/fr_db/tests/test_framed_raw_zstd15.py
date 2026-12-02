@@ -134,7 +134,10 @@ class FramedRawZstd15Tests(unittest.TestCase):
                 tasks=load_raw_index(plan,batch,receipt)
             self.assertEqual(tasks[sid]["batch_id"],batch)
             self.assertEqual(tasks[sid]["responses"]["stores/a.body"][4],sha)
-            self.assertIsNone(StoreInput(plan,{batch:{failed:{"captures":[]}}},None).raw(failed,batch))
+            frames["local"]="ok.frames.zst"
+            plan["selected_batches"]=[batch]
+            with patch("dynamic_input.INPUT_ROOT",root):
+                self.assertIsNone(StoreInput(plan,{batch:{failed:{"captures":[]}}},None).raw(failed,batch))
 
     def test_partial_sb_commit_selects_only_durable_store_frames(self):
         with tempfile.TemporaryDirectory() as tmp:
