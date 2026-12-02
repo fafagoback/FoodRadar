@@ -24,3 +24,23 @@ class LiveBarrierTests(unittest.TestCase):
     def test_terminal_failure_is_not_success(self):
         with self.assertRaisesRegex(RuntimeError,"Terminal task failures"):
             execute(expected=1,threads=1,claim=lambda n:[],pulse=lambda:{"failed":1},process=lambda l:None,publish=lambda s,r:0,retry=lambda l,e:None)
+
+    def test_failed_upload_releases_lease_and_does_not_mark_completed(self):
+        state={"pending":1,"running":0,"completed":0,"failed":0}
+        attempts=[]
+        def claim(n):
+            if not state["pending"]:return []
+            state.update(pending=0,running=1)
+            return [{"sid":"one"}]
+        def retry(lease,error):
+            self.assertEqual(state["completed"],0)
+            state.update(pending=1,running=0)
+        def publish(seq,rows):
+            attempts.append(seq)
+            if seq==1:raise OSError("fixture artifact upload failed")
+            state.update(running=0,completed=1);return len(rows)
+        report=execute(expected=1,threads=1,claim=claim,pulse=lambda:dict(state),
+                       process=lambda lease:True,publish=publish,retry=retry,batch_size=1)
+        self.assertEqual(attempts,[1,2])
+        self.assertEqual(report["committed"],1)
+        self.assertEqual(report["retries"],1)

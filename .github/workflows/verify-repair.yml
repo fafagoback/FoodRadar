@@ -7,7 +7,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        suite: [workers, db, wiring]
+        suite: [workers, db, wiring, artifact]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -17,14 +17,13 @@ jobs:
       - run: pip install -r requirements.txt PyYAML==6.0.2
       - run: npm install --prefix .github/actions/fr-dynamic-crawl --no-save --ignore-scripts @actions/artifact@2.3.2
       - run: |
-          python -m compileall -q src scripts
+          python -m compileall -q src scripts tests
           node --check .github/actions/fr-dynamic-crawl/main.cjs
           node --check .github/actions/fr-dynamic-crawl/artifact.cjs
-          # Tests count only production workflows.
           rm .github/workflows/verify-repair.yml
       - if: matrix.suite == 'workers'
         run: |
-          for p in test_live_pool_worker test_sb_task_pool_transport test_db_task_pool test_batch_crawl test_sb_discovery_evidence test_stream_raw_io test_parallel_worker_slots test_db_stage_worker_parallel; do python -m unittest discover -s tests -p "$p.py" -v || exit 1; done
+          for p in test_live_pool_worker test_resume_pool_identity test_sb_task_pool_transport test_db_task_pool test_batch_crawl test_sb_discovery_evidence test_stream_raw_io test_parallel_worker_slots test_db_stage_worker_parallel; do python -m unittest discover -s tests -p "$p.py" -v || exit 1; done
       - if: matrix.suite == 'db'
         run: |
           python -m unittest discover -s src/fr_db/tests -v
@@ -32,3 +31,7 @@ jobs:
       - if: matrix.suite == 'wiring'
         run: |
           for p in test_fr_workflow_wiring test_db_stage_plan test_db_stage_source test_db_stage_integration test_db_stage_gap; do python -m unittest discover -s tests -p "$p.py" -v || exit 1; done
+      - if: matrix.suite == 'artifact'
+        uses: ./.github/actions/fr-live-fixture
+        env:
+          FR_TEST_REAL_ARTIFACT: '1'

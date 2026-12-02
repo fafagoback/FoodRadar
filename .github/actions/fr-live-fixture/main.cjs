@@ -1,0 +1,1 @@
+const {spawnSync}=require('node:child_process');const r=spawnSync('python',['-m','unittest','discover','-s','tests','-p','test_live_artifact_workers.py','-v'],{cwd:process.env.GITHUB_WORKSPACE,stdio:'inherit',env:process.env});if(r.error)throw r.error;process.exitCode=r.status??1;

@@ -112,6 +112,12 @@ def select_batches(manifest_paths, previous=None, through_batch=None):
 
 
 def plan(mode, through_batch, target, rebuild=False):
+    from pool_identity import identity
+    pool_run,pool_attempt=identity()
+    if os.environ.get("FR_POOL_RESUME_RUN") or int(os.environ.get("GITHUB_RUN_ATTEMPT","1"))>1:
+        status=DBTaskPool(plan={"pool_run_id":pool_run,"pool_attempt":pool_attempt}).status()
+        if sum(int(status.get(k,0)) for k in ("pending","running","local_done","completed","failed")):
+            raise RuntimeError("Existing DB pool requires its original immutable plan Artifact; refusing to recalculate")
     config = json.loads((ROOT / "config.json").read_text(encoding="utf-8"))
     repo, token = config["hf_repo_id"], os.environ.get("HF_TOKEN")
     api = HfApi(token=token)
@@ -176,11 +182,9 @@ def plan(mode, through_batch, target, rebuild=False):
         del manifest,tasks,_
     selected=verified
     active=bool(selected or (previous and (rebuild or previous.get("legacy_migrated"))))
-    run_id = os.environ["GITHUB_RUN_ID"]
+    run_id = pool_run
     if not run_id.isdecimal():
         raise ValueError("Invalid workflow identity")
-    from pool_identity import identity
-    pool_run,pool_attempt=identity()
     output = {"format":"frt-db-plan-v1", "source_run_id":run_id,"pool_run_id":pool_run,"pool_attempt":pool_attempt,
               "selected_batches":selected, "direct_raw":direct_raw, "legacy_batches":legacy_batches,
               "previous":previous,
@@ -220,7 +224,9 @@ def seed(target, receipts_dir):
     repo = planned["repo"]
     token = os.environ.get("HF_TOKEN")
     run_id = planned["source_run_id"]
-    if run_id!=os.environ.get("GITHUB_RUN_ID") or not planned.get("weights"):
+    from pool_identity import identity
+    pool_run,_=identity(planned)
+    if run_id!=pool_run or not planned.get("weights"):
         raise ValueError("DB seeding source mismatch")
     weights=planned["weights"]
     if len(weights)!=planned["stores"]:raise ValueError("Invalid store roster")

@@ -1,0 +1,5 @@
+name: Live checkpoint fixture
+description: Isolated real GitHub artifact integration
+runs:
+  using: node20
+  main: main.cjs
