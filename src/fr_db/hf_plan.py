@@ -15,7 +15,27 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "src"))
 from hf_index import digest,upload_verified
 from raw_store_input import manifest_tasks,evidence_paths
-from dynamic_input import roster_digest,load_raw_index
+from dynamic_input import roster_digest,load_raw_index,INPUT_ROOT,local_file
+import shutil
+
+def local_descriptor(path,remote,relative):
+    path=Path(path); target=INPUT_ROOT/relative
+    target.parent.mkdir(parents=True,exist_ok=True)
+    if path.resolve()!=target.resolve():
+        if not target.exists():
+            try:os.link(path,target)
+            except OSError:shutil.copyfile(path,target)
+    return {"path":remote,"bytes":target.stat().st_size,"sha256":digest(target),"local":str(relative)}
+
+def stage_historical(repo,token,item,relative):
+    if item.get("local"):
+        local_file(item)
+        return item
+    file=hf_hub_download(repo,item["path"],repo_type="dataset",token=token)
+    result=local_descriptor(file,item["path"],relative)
+    if result["sha256"]!=item["sha256"] or (item.get("bytes") is not None and result["bytes"]!=item["bytes"]):
+        raise ValueError("Historical source checksum/size mismatch")
+    return result
 from datetime import datetime,timezone
 from db_task_pool import DBTaskPool
 from pipeline import raw_manifest_should_replay
@@ -43,7 +63,7 @@ def migrate_legacy(api,repo,token):
     if restored is None:
         raise ValueError("Existing State failed verification; refusing history loss")
     state,batch,_=restored
-    directory=ROOT/"data"/"migration"
+    directory=INPUT_ROOT/"history"/"prior"
     pack,index=directory/"stores.pack.zst",directory/"stores.index.json.zst"
     try:
         summary=write_collection_pack(state,pack,index)
@@ -51,8 +71,8 @@ def migrate_legacy(api,repo,token):
     prefix=f"Stage/db/{os.environ['GITHUB_RUN_ID']}/prior"
     return {"format":"frt-incremental-state-v1","batch_id":batch,"legacy_migrated":True,
             "metadata":summary["metadata"],"batches":summary["batches"],
-            "state":{"pack":upload_verified(api,repo,prefix+"/stores.pack.zst",pack),
-                     "index":upload_verified(api,repo,prefix+"/stores.index.json.zst",index)}}
+            "state":{"pack":local_descriptor(pack,prefix+"/stores.pack.zst","history/prior/stores.pack.zst"),
+                     "index":local_descriptor(index,prefix+"/stores.index.json.zst","history/prior/stores.index.json.zst")}}
 
 def read_current(api, repo, token):
     if not api.file_exists(repo, RECEIPT, repo_type="dataset"):
@@ -99,7 +119,15 @@ def plan(mode, through_batch, target, rebuild=False):
         raise RuntimeError("Cannot discard existing incrementally published state")
     if mode == "incremental" and not previous:
         raise RuntimeError("No active prior store state; bootstrap from HF Raw is required")
-    selected = select_batches(api.list_repo_files(repo, repo_type="dataset"), previous, through_batch)
+    current=INPUT_ROOT/"current"
+    current_meta=json.loads((current/"raw-receipt.json").read_text()) if (current/"raw-receipt.json").is_file() else None
+    if current_meta and through_batch!=current_meta["batch_id"]:
+        raise ValueError("Current Raw artifact batch differs from requested cutoff")
+    paths=list(api.list_repo_files(repo,repo_type="dataset"))
+    if current_meta:paths.append("Raw/"+current_meta["batch_id"]+"/manifest.json")
+    selected=select_batches(paths,previous,through_batch)
+    (INPUT_ROOT/"history").mkdir(parents=True,exist_ok=True)
+    (INPUT_ROOT/"history"/"prepared.json").write_text("{}")
     # Stream manifests independently; never retain all national manifests in RAM.
     if rebuild:
         if not previous:raise RuntimeError("No verified State to rebuild")
@@ -110,23 +138,31 @@ def plan(mode, through_batch, target, rebuild=False):
     legacy_batches=[]
     for batch in selected:
         path=f"Raw/{batch}/manifest.json"
-        manifest_file=Path(hf_hub_download(repo,path,repo_type="dataset",token=token))
+        is_current=bool(current_meta and batch==current_meta["batch_id"])
+        if is_current:
+            manifest_file=local_file({"local":"current/manifest.json","sha256":current_meta["manifest_sha256"]})
+        else:
+            manifest_file=Path(hf_hub_download(repo,path,repo_type="dataset",token=token))
         manifest=json.loads(manifest_file.read_text())
         if not raw_manifest_should_replay(manifest,path,"Raw"):continue
         if manifest.get("batch_id")!=batch or not manifest.get("archive_sha256"):
             raise ValueError("Invalid HF Raw manifest identity")
         if manifest.get("format")=="foodradar-immutable-http-body-v2":
-            entries=list(api.get_paths_info(repo,[manifest["index_path"]],repo_type="dataset"))
-            if len(entries)!=1:
-                raise ValueError("Missing immutable Raw index: "+batch)
-            direct_raw[batch]={
-                "manifest":{"path":path,"bytes":manifest_file.stat().st_size,"sha256":digest(manifest_file)},
-                "format":"foodradar-raw-index-v2",
-                "batch_id":batch,
-                "frames":{"path":manifest["archive_path"],"sha256":manifest["frames_sha256"]},
-                "index":{"path":manifest["index_path"],"sha256":manifest["index_sha256"],
-                         "bytes":entries[0].size},
-            }
+            prefix="current" if is_current else "history/raw/"+batch
+            manifest_desc=local_descriptor(manifest_file,path,prefix+"/manifest.json")
+            index_desc={"path":manifest["index_path"],"sha256":manifest["index_sha256"]}
+            frames_desc={"path":manifest["archive_path"],"sha256":manifest["frames_sha256"]}
+            if is_current:
+                index_desc.update(local="current/capture.index.json.zst")
+                local_file(index_desc)
+                if current_meta["frames_sha256"]!=frames_desc["sha256"] or current_meta["index_sha256"]!=index_desc["sha256"]:
+                    raise ValueError("Raw publication receipt differs")
+                frames_desc.update(local="current/capture.frames.zst",bytes=current_meta["frames_bytes"])
+            else:
+                index_desc=stage_historical(repo,token,index_desc,prefix+"/capture.index.json.zst")
+                frames_desc=stage_historical(repo,token,frames_desc,prefix+"/capture.frames.zst")
+            direct_raw[batch]={"manifest":manifest_desc,"format":"foodradar-raw-index-v2","batch_id":batch,
+                               "frames":frames_desc,"index":index_desc}
         else:
             legacy_batches.append(batch)
         tasks,_=manifest_tasks(manifest)
@@ -150,11 +186,9 @@ def plan(mode, through_batch, target, rebuild=False):
     if active:
         if previous:
             from state_pack import read_index as read_state_index
-            item = previous["state"]["index"]
-            local = hf_hub_download(repo, item["path"], repo_type="dataset", token=token)
-            if digest(local) != item["sha256"]:
-                raise ValueError("Prior state index checksum mismatch")
-            old = read_state_index(Path(local).read_bytes())
+            for key,filename in (("pack","stores.pack.zst"),("index","stores.index.json.zst")):
+                previous["state"][key]=stage_historical(repo,token,previous["state"][key],"history/prior/"+filename)
+            old=read_state_index(local_file(previous["state"]["index"]).read_bytes())
             rosters["prior"] = set(old)
             for sid, frame in old.items():
                 weights[sid] = weights.get(sid, 0) + max(1, int(frame[1]) // 1024)

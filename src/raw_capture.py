@@ -299,6 +299,8 @@ def archive_and_upload(root: Path, config: dict, batch: str,
         record["index_path"] = f"{prefix}/capture.index.json.zst"
         record["index_sha256"] = digest_file(index_path)
     payload = json.dumps(record, ensure_ascii=False, separators=(",", ":")).encode()
+    if is_framed:
+        (archive_path.parent / "manifest.json").write_bytes(payload)
     operations = [
         CommitOperationAdd(path_in_repo=record["archive_path"],
                            path_or_fileobj=str(archive_path)),
@@ -342,15 +344,21 @@ def archive_and_upload(root: Path, config: dict, batch: str,
     else:
         from huggingface_hub import hf_hub_download
         if prepared_archive is not None:
-            # Fallback when HF has no LFS SHA256 metadata: do not retain two
-            # complete compressed copies while downloading the remote object.
-            archive_path.unlink()
-        downloaded = Path(hf_hub_download(
-            config["hf_repo_id"], record["archive_path"], repo_type="dataset",
-            token=os.environ["HF_TOKEN"],
-        ))
-        if digest_file(downloaded) != record["archive_sha256"]:
-            raise ValueError("Uploaded HF Raw archive differs from local capture")
+            # Remote verification is not a replacement for the original local file.
+            url="https://huggingface.co/datasets/"+config["hf_repo_id"]+"/resolve/main/"+record["archive_path"]
+            remote=hashlib.sha256()
+            size=0
+            with requests.get(url,headers={"Authorization":"Bearer "+os.environ["HF_TOKEN"],"Accept-Encoding":"identity"},stream=True,timeout=(30,180)) as response:
+                response.raise_for_status()
+                for chunk in response.iter_content(1024*1024):
+                    remote.update(chunk);size+=len(chunk)
+            if remote.hexdigest()!=record["archive_sha256"] or size!=archive_path.stat().st_size:
+                raise ValueError("Uploaded HF Raw archive differs from local capture")
+            downloaded=archive_path
+        else:
+            downloaded=Path(hf_hub_download(config["hf_repo_id"],record["archive_path"],repo_type="dataset",token=os.environ["HF_TOKEN"]))
+            if digest_file(downloaded)!=record["archive_sha256"]:
+                raise ValueError("Uploaded HF Raw archive differs from local capture")
     if prepared_archive is None:
         with open_seekable_raw_archive(downloaded) as archive:
             members = {m.name: m for m in archive.getmembers() if m.isfile()}

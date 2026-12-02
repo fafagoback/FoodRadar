@@ -105,7 +105,10 @@ class RemoteRange:
             except (requests.RequestException, OSError):
                 if attempt == 4:
                     raise
-                time.sleep(min(16, 2 ** attempt))
+                retry=getattr(getattr(__import__("sys").exc_info()[1],"response",None),"headers",{}).get("Retry-After","0")
+                try: delay=float(retry)
+                except (TypeError,ValueError): delay=0
+                time.sleep(max(delay,min(60,2**attempt)))
         raise RuntimeError("Unreachable evidence retry path")
 
 
@@ -134,7 +137,7 @@ def upload_verified(api, repo, path, source):
     return {"path": path, "bytes": source.stat().st_size, "sha256": checksum}
 
 
-def route_batch(batch, run_id, *, publish=True, root=None):
+def route_batch(batch, run_id, *, publish=True, root=None, artifact_only=False):
     if not BATCH.fullmatch(batch) or not RUN_ID.fullmatch(run_id):
         raise ValueError("Invalid immutable batch/run")
     config = json.loads((ROOT / "config.json").read_text(encoding="utf-8"))
@@ -173,7 +176,10 @@ def route_batch(batch, run_id, *, publish=True, root=None):
                          "bytes": frame_path.stat().st_size, "sha256": digest(frame_path)}
         index_receipt = {"path": prefix + "/evidence.index.json.zst",
                          "bytes": index_path.stat().st_size, "sha256": digest(index_path)}
-    receipt = {**stats, "format": "frt-raw-stage-receipt-v1", "source_run": run_id,
+    if artifact_only:
+        for item,filename in ((frame_receipt,"evidence.frames.zst"),(index_receipt,"evidence.index.json.zst")):
+            item["local"]="legacy/frt-hf-index-"+batch+"/"+filename
+    receipt = {**stats, "artifact_local":artifact_only, "format": "frt-raw-stage-receipt-v1", "source_run": run_id,
                "frames": frame_receipt, "index": index_receipt, "published": publish}
     receipt_path = destination / "receipt.json"
     receipt_path.write_text(json.dumps(receipt, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -186,6 +192,7 @@ if __name__ == "__main__":
     parser.add_argument("--batch", required=True)
     parser.add_argument("--run-id", default=os.environ.get("GITHUB_RUN_ID"))
     parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--artifact-only",action="store_true")
     args = parser.parse_args()
     if args.batch=="prior":
         # No new Raw for a State-only rebuild. Prior is already verified in plan.
@@ -193,4 +200,4 @@ if __name__ == "__main__":
         folder.mkdir(parents=True,exist_ok=True)
         (folder/"receipt.json").write_text(json.dumps({"source_run":args.run_id,"prior_only":True}))
     else:
-        route_batch(args.batch, args.run_id, publish=not args.dry_run)
+        route_batch(args.batch, args.run_id, publish=not (args.dry_run or args.artifact_only), artifact_only=args.artifact_only)

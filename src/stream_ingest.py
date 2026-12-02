@@ -399,6 +399,16 @@ def run(source_run_id=None):
     verified=merge_shards(config, parts, count=15, discovery_file=discovery_file, upload_raw=existing is None,
                  prepared_archive=archive_path, prepared_index=index_path, verified_checks=checks_by_worker,
                  batch_override=batch, expected_store_ids=ids)
+    if existing is not None:
+        local_record=dict(existing)
+        local_record.update(format="foodradar-immutable-http-body-v2",archive_path=f"Raw/{batch}/capture.frames.zst",
+                            index_path=f"Raw/{batch}/capture.index.json.zst",
+                            archive_sha256=digest_file(archive_path),frames_sha256=digest_file(archive_path),
+                            index_sha256=digest_file(index_path))
+        (stage/"manifest.json").write_text(json.dumps(local_record,ensure_ascii=False,separators=(",",":")),encoding="utf-8")
+    mf=stage/"manifest.json"
+    raw_meta={"batch_id":batch,"manifest_sha256":digest_file(mf),"index_sha256":digest_file(index_path),"frames_sha256":digest_file(archive_path),"frames_bytes":archive_path.stat().st_size}
+    (stage/"raw-receipt.json").write_text(json.dumps(raw_meta),encoding="utf-8")
     receipt={"source_run_id":str(source_run),"source_sha":sha,
              "batch_id":verified["batch"],"stores":verified["captured_stores"],
              "source_attempt":attempt,"epoch":state["epoch"],

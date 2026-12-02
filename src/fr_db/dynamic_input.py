@@ -12,12 +12,30 @@ from state_pack import read_index as read_state_index
 from raw_store_input import manifest_tasks,evidence_paths
 
 MAX_RANGE_CACHE_BYTES = 64 * 1024 * 1024
+INPUT_ROOT=Path(os.environ.get("FR_DB_INPUT_ROOT",Path(__file__).resolve().parents[2]/"data/db-inputs"))
+
+def local_file(item, *, verify=True):
+    relative=item.get("local")
+    if not relative:
+        raise ValueError("Missing local Artifact input: "+str(item.get("path")))
+    path=(INPUT_ROOT/relative).resolve()
+    if not path.is_relative_to(INPUT_ROOT.resolve()) or not path.is_file():
+        raise FileNotFoundError("Missing verified local input: "+str(path))
+    if item.get("bytes") is not None and path.stat().st_size!=item["bytes"]:
+        raise ValueError("Local input size mismatch")
+    if verify and digest(path)!=item["sha256"]:
+        raise ValueError("Local input checksum mismatch")
+    return path
 
 def roster_digest(ids):
     values=sorted(ids)
     return {"stores":len(values),"sha256":hashlib.sha256(json.dumps(values,separators=(",",":"),ensure_ascii=False).encode()).hexdigest()}
 
 def checked_index(repo,item,token):
+    if item.get("local"):
+        return local_file(item)
+    if os.environ.get("FR_DB_LOCAL_ONLY")=="1":
+        raise ValueError("Remote input forbidden in production DB stage")
     path=Path(hf_hub_download(repo,item["path"],repo_type="dataset",token=token))
     if path.stat().st_size!=item["bytes"] or digest(path)!=item["sha256"]:
         raise ValueError("Index size or checksum mismatch")
@@ -59,7 +77,7 @@ def load_raw_index(plan,batch,receipt):
             task["responses"]={name:obj["stores"][sid][name] for name in sorted(paths)}
         return tasks
     if (receipt.get("source_run")!=plan["source_run_id"] or receipt.get("batch_id")!=batch
-        or not receipt.get("published") or fmt!="frt-raw-stage-receipt-v1"):
+        or not (receipt.get("published") or receipt.get("artifact_local")) or fmt!="frt-raw-stage-receipt-v1"):
         raise ValueError("Raw stage provenance mismatch")
     with checked_index(plan["repo"],receipt["index"],token).open("rb") as source:
         obj=read_index(source)
@@ -98,31 +116,22 @@ def cached_ranges(reader,spans,*,gap=16384,max_span=8*1024*1024):
 class StoreInput:
     def __init__(self,plan,indices,old):
         self.plan,self.indices,self.old=plan,indices,old
-        self.local=threading.local()
-        self._cache=OrderedDict()
-        self._cache_bytes=0
-        self._cache_lock=threading.Lock()
+        self.paths={}
+        for batch in plan["selected_batches"]:
+            entry=plan["staged"][batch]["frames"]
+            self.paths[entry["path"]]=local_file(entry)
+        if plan.get("previous"):
+            entry=plan["previous"]["state"]["pack"]
+            self.paths[entry["path"]]=local_file(entry)
     def reader(self,path):
-        if not hasattr(self.local,"session"):
-            self.local.session=requests.Session()
-        raw_reader=RemoteRange(self.plan["repo"],path,os.environ.get("HF_TOKEN"),self.local.session)
-        def cached(offset,size):
-            key=(path,offset,size)
-            with self._cache_lock:
-                if key in self._cache:
-                    self._cache.move_to_end(key)
-                    return self._cache[key]
-            data=raw_reader(offset,size)
-            if size<=MAX_RANGE_CACHE_BYTES:
-                with self._cache_lock:
-                    if key not in self._cache:
-                        while self._cache and self._cache_bytes+size>MAX_RANGE_CACHE_BYTES:
-                            _,evicted=self._cache.popitem(last=False)
-                            self._cache_bytes-=len(evicted)
-                        self._cache[key]=data
-                        self._cache_bytes+=size
+        file=self.paths[path]
+        def read(offset,size):
+            if offset<0 or size<=0:raise ValueError("Invalid local evidence range")
+            with file.open("rb") as fp:
+                fp.seek(offset);data=fp.read(size)
+            if len(data)!=size:raise ValueError("Truncated local evidence range")
             return data
-        return cached
+        return read
     def raw(self,sid,batch):
         task=self.indices[batch].get(sid)
         if task is None or not task["captures"]:return None
