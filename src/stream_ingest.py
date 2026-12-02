@@ -104,27 +104,21 @@ def recovery_evidence(gh, run_id):
     if (run.get("status") != "completed" or run.get("conclusion") not in ("failure","cancelled","timed_out")
             or run.get("head_branch") != "main" or run.get("path") != ".github/workflows/crawl.yml"):
         raise ValueError("Recovery source is not a completed crawl workflow")
-    jobs = gh.pages("/actions/runs/" + run_id + "/jobs", "jobs")
-    workers = [j for j in jobs if re.fullmatch(r"爬蟲工作機 \d+", j["name"])]
-    if ({int(j["name"].split()[-1]) for j in workers} != set(range(1, 16))
-            or len(workers) != 15 or any(j["conclusion"] != "success" for j in workers)
-            or any(not any((s["name"] == "一次確認本台全部店家已持久保存" or "動態爬取、本機保存" in s["name"])
-                           and s["conclusion"] == "success" for s in j["steps"]) for j in workers)):
-        raise ValueError("Recovery source lacks all 15 durable finalized workers")
-    plan = [j for j in jobs if j["name"] == "檢查是否需要故障接手"]
-    recovery = [j for j in jobs if j["name"].startswith("接手 01")]
-    ingest = [j for j in jobs if j["name"].startswith(("第十六台", "16｜"))]
-    discovery_jobs = [j for j in jobs if j["name"].startswith(("統一探索設定範圍","全台店家去重"))]
-    if len(discovery_jobs) != 1 or discovery_jobs[0]["conclusion"] != "success":
-        raise ValueError("Recovery source lacks successful discovery for its latest attempt")
-    if (len(plan) != 1 or plan[0]["conclusion"] != "success"
-            or not recovery or any(j["conclusion"] != "skipped" for j in recovery)
-            or len(ingest) != 1 or ingest[0]["conclusion"] != "failure"):
-        raise ValueError("Recovery requires original zero-recovery plan and failed ingest")
-    # Never assign an old observation the date of the repair.
-    batch = datetime.fromisoformat(ingest[0]["started_at"].replace("Z", "+00:00")).astimezone(TW).strftime("%Y%m%d%H%M%S")
-    return (run["head_sha"], run["run_attempt"], batch,
-            discovery_jobs[0]["started_at"], discovery_jobs[0]["completed_at"])
+    jobs=gh.pages("/actions/runs/"+run_id+"/jobs?filter=all","jobs")
+    discovery=[j for j in jobs if j["name"].startswith(("統一探索設定範圍","全台店家去重")) and j.get("conclusion")=="success"]
+    if not discovery:raise ValueError("Recovery source lacks verified discovery")
+    first=min(discovery,key=lambda j:j["started_at"])
+    ingest=[j for j in jobs if j["name"].startswith(("第十六台","16｜")) and j.get("started_at")]
+    # The immutable source SB registry and accepted Artifact tokens, verified below,
+    # establish completeness even if one original worker required recovery.
+    if ingest:
+        stamp=min(j["started_at"] for j in ingest)
+    else:
+        completed=[j["completed_at"] for j in jobs if (re.fullmatch(r"爬蟲工作機 \\d+",j["name"]) or j["name"].startswith("接手 01")) and j.get("conclusion")=="success" and j.get("completed_at")]
+        if not completed:raise ValueError("No completed crawler timestamp")
+        stamp=max(completed)
+    batch=datetime.fromisoformat(stamp.replace("Z","+00:00")).astimezone(TW).strftime("%Y%m%d%H%M%S")
+    return run["head_sha"],1,batch,first["started_at"],first["completed_at"]
 
 
 def select_feed_artifact(artifacts, *, epoch=None, started_at=None, completed_at=None):

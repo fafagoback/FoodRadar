@@ -29,18 +29,19 @@ def main():
         outputs(active=str(bool(p.get("weights"))).lower(),needs_raw_index=str(bool(batches)).lower(),matrix=json.dumps({"include":[{"batch":b} for b in batches or ["prior"]]}),batch_id=p["batch_id"])
         return
     if mode=="resume-raw":
-        source=resume_source()
-        if not source:outputs(found="false",raw_run_id=current());return
-        items=inventory(source)
+        original=resume_source() or current()
+        candidates=[current()] if os.environ.get("GITHUB_RUN_ATTEMPT","1")!="1" else []
+        if original!=current():candidates.append(original)
         names={"fr-db-source","fr-current-raw","fr-current-raw-metadata"}
-        if not names.issubset(items):
+        source=next((run for run in dict.fromkeys(candidates) if names.issubset(inventory(run))),None)
+        if not source:
             outputs(found="false",raw_run_id=current());return
         # No copying the large Raw; workers download that original producer's Artifact.
         download("fr-db-source","data",source)
         download("fr-current-raw-metadata","data/raw-stage",source)
         receipt=json.loads(Path("data/fr-db-source.json").read_text())
         raw=json.loads(Path("data/raw-stage/raw-receipt.json").read_text())
-        if str(receipt["source_run_id"])!=source or receipt["batch_id"]!=raw["batch_id"]:raise ValueError("Raw receipt provenance mismatch")
+        if str(receipt["source_run_id"])!=original or receipt["batch_id"]!=raw["batch_id"]:raise ValueError("Raw receipt provenance mismatch")
         for filename,key in (("manifest.json","manifest_sha256"),("capture.index.json.zst","index_sha256")):
             if hashlib.sha256((Path("data/raw-stage")/filename).read_bytes()).hexdigest()!=raw[key]:raise ValueError("Raw metadata checksum mismatch")
         outputs(found="true",raw_run_id=source)
@@ -50,8 +51,11 @@ def main():
         batch=os.environ["BATCH"]
         name="frt-hf-index-"+batch
         # Existing receipt is reused if present; otherwise only genuinely historical Raw is read from HF.
-        if source and name in inventory(source):
-            download(name,"data/hf-stage/"+batch,source);outputs(found="true")
+        candidates=[current()] if os.environ.get("GITHUB_RUN_ATTEMPT","1")!="1" else []
+        if source:candidates.append(source)
+        producer=next((run for run in dict.fromkeys(candidates) if name in inventory(run)),None)
+        if producer:
+            download(name,"data/hf-stage/"+batch,producer);outputs(found="true")
         else:outputs(found="false")
         return
     if mode=="db-plan":

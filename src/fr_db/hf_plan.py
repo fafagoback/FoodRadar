@@ -112,6 +112,12 @@ def select_batches(manifest_paths, previous=None, through_batch=None):
 
 
 def plan(mode, through_batch, target, rebuild=False):
+    from pool_identity import identity
+    pool_run,pool_attempt=identity()
+    if os.environ.get("FR_POOL_RESUME_RUN") or int(os.environ.get("GITHUB_RUN_ATTEMPT","1"))>1:
+        status=DBTaskPool(plan={"pool_run_id":pool_run,"pool_attempt":pool_attempt}).status()
+        if sum(int(status.get(k,0)) for k in ("pending","running","local_done","completed","failed")):
+            raise RuntimeError("Existing DB pool requires its original immutable plan Artifact; refusing to recalculate")
     config = json.loads((ROOT / "config.json").read_text(encoding="utf-8"))
     repo, token = config["hf_repo_id"], os.environ.get("HF_TOKEN")
     api = HfApi(token=token)
@@ -176,8 +182,6 @@ def plan(mode, through_batch, target, rebuild=False):
         del manifest,tasks,_
     selected=verified
     active=bool(selected or (previous and (rebuild or previous.get("legacy_migrated"))))
-    from pool_identity import identity
-    pool_run,pool_attempt=identity()
     run_id = pool_run
     if not run_id.isdecimal():
         raise ValueError("Invalid workflow identity")

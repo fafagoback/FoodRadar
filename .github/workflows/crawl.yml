@@ -65,6 +65,7 @@ jobs:
           python -m unittest discover -s tests -p 'test_parallel_worker_slots.py' -v
           python -m unittest discover -s tests -p 'test_batch_crawl.py' -v
           python -m unittest discover -s tests -p 'test_live_pool_worker.py' -v
+          python -m unittest discover -s tests -p 'test_resume_pool_identity.py' -v
           python -m unittest discover -s tests -p 'test_catalog_complete.py' -v
           python -m unittest discover -s tests -p 'test_stream_raw_io.py' -v
           python -m unittest discover -s tests -p 'test_sb_discovery_evidence.py' -v
@@ -401,6 +402,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: foodradar-run-metrics
+          overwrite: true
           path: action-reports/metrics/
           retention-days: 5
           if-no-files-found: warn
@@ -820,6 +822,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: fr-published-batch
+          overwrite: true
           path: data/fr-published-batch.txt
           retention-days: 3
           if-no-files-found: error
@@ -827,6 +830,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: frt-publish-report
+          overwrite: true
           path: |
             data/frt-release/db16-report.json
             data/frt-release/report.json
