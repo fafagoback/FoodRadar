@@ -43,12 +43,6 @@ let APP_STATE = {
   globalHasNext: false,
 
   chartInstance: null,
-  locationFilter: {
-    latitude: null,
-    longitude: null,
-    radiusKm: 5,
-    enabled: false
-  },
   filters: {
     discountMinPct: 30,
     discountMinSavings: 0,
@@ -122,9 +116,8 @@ const SNAPSHOT_CONTROLS = {
 };
 
 function dashboardScope() {
-  const f=APP_STATE.locationFilter;
-  return JSON.stringify([Boolean(f.enabled),f.enabled?Number(f.latitude):null,
-    f.enabled?Number(f.longitude):null,f.enabled?Number(f.radiusKm):null]);
+  // FR is always the entire single-point dataset; reject old scoped snapshots.
+  return JSON.stringify([false,null,null,null]);
 }
 function hasDashboardSnapshot() {
   return Boolean(DASHBOARD_SNAPSHOT && DASHBOARD_SNAPSHOT.scope===dashboardScope()
@@ -243,19 +236,24 @@ async function startDashboard() {
   return ok;
 }
 
+const DASHBOARD_LOADING_IDS=['batch-time-text','stat-big-discounts','stat-max-savings',
+  'stat-new-stores','stat-total-stores','stat-new-products','stat-promotions',
+  'new-stores-counter','new-products-counter','promos-counter','global-counter','discounts-counter'];
+function initDashboardLoading(){
+  for(const id of DASHBOARD_LOADING_IDS){
+    const el=document.getElementById(id);
+    if(!el)continue;
+    const sync=()=>el.classList.toggle('frt-loading-text',/^(?:讀取|載入|計算)中[.…]*$/.test(el.textContent.trim()));
+    sync();
+    new MutationObserver(sync).observe(el,{childList:true,characterData:true,subtree:true});
+  }
+}
+
 async function bootstrap() {
   if (window.__FR_ENTRY_READY__ && !await window.__FR_ENTRY_READY__) return;
   initTheme();
-  if(window.UBER_RADAR_CONFIG?.SINGLE_POINT){
-    initEventListeners();initFRTLocation();
-    if(frtHasLocation()){
-      if(automaticPageRestore()&&!frtExplicitSearch)await startDashboard();
-      else await frtRunDashboard(startDashboard,'initial');
-    }
-    if(window.lucide)lucide.createIcons();
-    return;
-  }
   initEventListeners();
+  initDashboardLoading();
   await startDashboard();
   if (window.lucide) lucide.createIcons();
 }
@@ -315,15 +313,12 @@ async function loadDashboardData() {
   }
   try {
     window.__FR_LAST_LOAD_ERROR__ = null;
-    const rawClient = await getCatalogClient();
-    const overview = window.UBER_RADAR_CONFIG?.SINGLE_POINT && APP_STATE.locationFilter.enabled ? rawClient.frScopedOverview(APP_STATE.locationFilter) : null;
-    const client = overview ? {...rawClient,metadata:async()=>(await overview).meta,fastSummary:async()=>(await overview).summary} : rawClient;
+    const client = await getCatalogClient();
     const [meta, summary] = await Promise.all([client.metadata(), client.fastSummary()]);
     const exactDiscountCount = await client.discountCount({
       keyword: APP_STATE.filters.discountSearch.trim(),
       minDiscount: APP_STATE.filters.discountMinPct,
-      minSavings: APP_STATE.filters.discountMinSavings,
-      location: APP_STATE.locationFilter
+      minSavings: APP_STATE.filters.discountMinSavings
     });
     if (await fetchDiscounts(APP_STATE.discountsPage || 1) !== true) return false;
     APP_STATE.discountsTotal = exactDiscountCount;
@@ -415,8 +410,7 @@ async function fetchDiscounts(page = 1) {
       keyword: discountSearch.trim(),
       minDiscount: discountMinPct,
       minSavings: discountMinSavings,
-      sort: discountSort,
-      location: APP_STATE.locationFilter
+      sort: discountSort
     });
     if (requestId !== discountsSearchSequence) return;
     APP_STATE.discounts = response.rows;
@@ -633,8 +627,7 @@ async function fetchNewStores(page = 1) {
       keyword: storeSearch,
       city: storeCity,
       newOnly: storeScope !== 'all',
-      sort: storeSort,
-      location: APP_STATE.locationFilter
+      sort: storeSort
     });
     if (sequence !== storeSearchSequence) return;
     APP_STATE.filteredStores = result.rows;
@@ -699,8 +692,7 @@ async function fetchNewProducts(page = 1) {
       newDays: productDays,
       priceRange: productPrice,
       newPromo: productPromo,
-      sort: productSort,
-      location: APP_STATE.locationFilter
+      sort: productSort
     });
     if (requestId !== newProductsSearchSequence) return;
     APP_STATE.filteredProducts = result.rows;
@@ -769,8 +761,7 @@ async function fetchPromotions(page = 1) {
       page,
       keyword: promoSearch.trim(),
       promoType,
-      sort: promoSort,
-      location: APP_STATE.locationFilter
+      sort: promoSort
     });
     if (requestId !== promotionsRequestSequence) return;
     APP_STATE.filteredPromotions = result.rows;
@@ -863,7 +854,6 @@ async function fetchGlobalProducts(page = 1) {
       priceRange: APP_STATE.filters.globalPrice,
       newPromo: APP_STATE.filters.globalPromo,
       sort: sortMode,
-      location: APP_STATE.locationFilter,
       onCount: updateExactCount,
       shouldCount: () => sequence === globalSearchSequence
     });

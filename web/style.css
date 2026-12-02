@@ -367,48 +367,7 @@ body.dark .header-feedback[data-status="error"]{color:#ff796b}
 
 #tab-global-search .deal-actions button{color:var(--swiss-muted);font:inherit;white-space:nowrap}
 
-/* Shared compact location entry, preserving Swiss Style. */
-html:not(.frt-location-ready) main > :not(#frt-location-panel):not(#frt-data-notice),
-html:not(.frt-location-ready) #btn-global-search,
-html:not(.frt-location-ready) #btn-refresh,
-html:not(.frt-location-ready) #batch-time-text {display:none!important}
-html:not(.frt-location-ready) main {display:flex;flex-direction:column;justify-content:center;align-items:center}
-#frt-location-panel{width:100%;margin:0 auto 16px;padding:16px 0;border-bottom:1px solid var(--swiss-line);text-align:center}
-html:not(.frt-location-ready) #frt-location-panel{max-width:640px;padding:32px 0 50px;border:0;margin:0 auto}
-#frt-location-panel .location-intro h2{font-size:clamp(25px,4vw,36px);font-weight:900;letter-spacing:-.045em;line-height:1.3;margin:0 0 12px}
-#frt-location-panel .location-intro p{font-size:16px;color:#65727d}
-#frt-location-form{display:flex;flex-direction:column;align-items:center;gap:12px}
-#frt-geolocate{display:inline-flex;align-items:center;justify-content:center;gap:10px;background:#059669;color:#fff;font-weight:800;border:0;min-height:56px;min-width:min(292px,100%);padding:0 24px;font-size:20px;margin:24px 0 0}
-#frt-geolocate svg{width:24px;height:24px}
-#frt-location-panel .location-hint{font-size:14px;color:#65727d;margin:0}
-#frt-location-panel .location-settings,#frt-manual{display:flex;align-items:center;justify-content:center;flex-wrap:wrap;gap:12px 20px;font-size:14px}
-#frt-location-panel .location-settings{margin-top:9px}
-#frt-location-panel label{display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
-#frt-remember-location{width:16px;height:16px;accent-color:#059669}
-#frt-radius{width:52px;text-align:center;border:1px solid var(--swiss-line);background:transparent;padding:3px;font-size:13px}
-#frt-manual-toggle{display:inline-flex;align-items:center;gap:5px;border:1px solid var(--swiss-line);padding:6px 9px;background:transparent;font-size:13px}
-#frt-manual-toggle svg{width:14px;height:14px}
-#frt-manual-toggle[aria-expanded=true] svg:last-child{transform:rotate(180deg)}
-#frt-manual[hidden]{display:none!important}
-#frt-manual{gap:8px;font-size:13px}
-#frt-manual input{width:105px;height:32px;border:1px solid #dce3eb;background:#f5f7f9;padding:4px 6px;font-size:13px}
-#frt-search-location{height:32px;background:#059669;color:#fff;padding:0 13px;font-weight:700;font-size:13px}
-#frt-location-status,.frt-load-feedback{font-size:13px;line-height:1.5}
-#frt-location-status:empty,.frt-load-feedback:not(:has(#frt-load-status:not(:empty))){display:none}
-#frt-location-panel .location-features{display:flex;justify-content:center;flex-wrap:wrap;gap:10px 0;border-top:1px solid var(--swiss-line);padding-top:18px;margin-top:36px;font-size:14px}
-#frt-location-panel .location-features span{display:flex;align-items:center;gap:7px;padding:0 13px;border-right:1px solid var(--swiss-line);white-space:nowrap}
-#frt-location-panel .location-features span:last-child{border:0}
-#frt-location-panel .location-features svg{width:16px;height:16px;color:#059669}
-html.frt-location-ready #frt-location-panel .location-intro,html.frt-location-ready #frt-location-panel .location-hint,html.frt-location-ready #frt-location-panel .location-features{display:none}
-html.frt-location-ready #frt-location-form{flex-direction:row;flex-wrap:wrap;justify-content:flex-start;gap:8px 14px}
-html.frt-location-ready #frt-geolocate{min-width:0;min-height:36px;font-size:14px;padding:0 12px;margin:0}
-html.frt-location-ready #frt-geolocate svg{width:16px;height:16px}
-html.frt-location-ready #frt-location-panel .location-settings{margin:0}
-#frt-location-panel button:disabled,#frt-location-panel input:disabled{opacity:.6;cursor:wait}
-.dark #frt-location-panel .location-intro p,.dark #frt-location-panel .location-hint{color:#bfc3c3}
-.dark #frt-manual input{background:#272a2b;border-color:#555;color:#f2f2ed}
+/* Dashboard loading animation. */
 @keyframes frt-loading-pulse{0%,100%{opacity:1}50%{opacity:.42}}
 .frt-loading-text{animation:frt-loading-pulse 1.5s ease-in-out infinite}
-html.frt-location-loading :is(#discounts-grid,#new-stores-grid,#new-products-grid,#promos-grid,#global-products-grid){visibility:hidden}
 @media(prefers-reduced-motion:reduce){.frt-loading-text{animation:none}}
-@media(max-width:600px){#frt-location-panel .location-features{gap:10px}#frt-location-panel .location-features span{border:0;padding:0 4px}#frt-location-panel .location-settings{gap:8px 12px}html.frt-location-ready #frt-location-form{justify-content:center}}
