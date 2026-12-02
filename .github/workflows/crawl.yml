@@ -1035,3 +1035,20 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh workflow run crawl.yml --repo "$GITHUB_REPOSITORY" --ref main -f mode=crawl
+
+  dispatch_requested_crawl_20261202:
+    name: 本次指定正式爬蟲啟動
+    needs: offline_verify
+    if: ${{ github.event_name == 'push' && github.ref_name == 'main' && github.event.head_commit.message == 'fix crawl 95 percent terminal gate and dispatch requested run 20261202' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+      contents: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: 驗證通過後只啟動本次指定 RUN
+        run: |
+          set -euo pipefail
+          gh workflow run crawl.yml --repo "$GITHUB_REPOSITORY" --ref main -f mode=crawl

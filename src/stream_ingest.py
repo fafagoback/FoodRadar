@@ -18,7 +18,8 @@ import zipfile
 import requests
 
 from crawl_queue import artifact_name
-from distributed_crawl import ROOT, TW, load_shared_discovery, merge_shards
+from distributed_crawl import ROOT, TW, load_shared_discovery, merge_shards, shard_for_uuid
+from release_policy import finalized_crawl_failures
 from dynamic_crawl import shared_identity, verify_queue, runtime_queue, validate_task_document, worker_reports
 from raw_archive import FramedRawWriter
 from discovery_evidence import FeedEvidence
@@ -114,7 +115,7 @@ def recovery_evidence(gh, run_id):
     if ingest:
         stamp=min(j["started_at"] for j in ingest)
     else:
-        completed=[j["completed_at"] for j in jobs if (re.fullmatch(r"爬蟲工作機 \d+",j["name"]) or j["name"].startswith("接手 01")) and j.get("conclusion")=="success" and j.get("completed_at")]
+        completed=[j["completed_at"] for j in jobs if (re.fullmatch(r"爬蟲工作機 \d+",j["name"]) or j["name"].startswith("接手 01")) and j.get("conclusion") in ("success","failure","cancelled","timed_out") and j.get("completed_at")]
         if not completed:raise ValueError("No completed crawler timestamp")
         stamp=max(completed)
     batch=datetime.fromisoformat(stamp.replace("Z","+00:00")).astimezone(TW).strftime("%Y%m%d%H%M%S")
@@ -275,11 +276,13 @@ def run(source_run_id=None):
     discovery_file = discovery / "discovery.json"
     with source_identity(source_run, sha, attempt):
         shared, digest, ids = shared_identity(discovery_file)
-        load_shared_discovery(discovery_file, config, discovery, -1, validated_manifest=shared)
+        discovered, _, _, _ = load_shared_discovery(discovery_file, config, discovery, -1, validated_manifest=shared)
         verify_queue(state, shared, digest, ids)
         ids = state["tasks"]
-        if state["pending"] or state["leased"] or state.get("local_done") or state.get("catalog_groups") or set(state["completed"]) != set(ids):
-            raise ValueError("Task pool not fully finalized as whole stores")
+        failed = finalized_crawl_failures(state)
+        failed_records = {sid: {"store_uuid":sid,"store_url":discovered[sid]["store_url"],
+                                "success":False,"error":detail["reason"],"retry_count":detail["attempt"]}
+                          for sid, detail in failed.items()}
         accepted = defaultdict(dict)
         for sid, lease in state["completed"].items():
             accepted[lease["batch_name"]][sid] = lease
@@ -328,8 +331,18 @@ def run(source_run_id=None):
             disk_report("worker_complete", stage, worker=worker + 1,
                         verified_stores=len(owners), raw_bytes=writer.raw_bytes,
                         archive_bytes=archive_path.stat().st_size)
+        if set(owners) != set(state["completed"]):
+            raise ValueError("Worker artifacts do not cover exactly the finalized successful stores")
+        # Failed stores get explicit manifest entries, never fabricated HTTP bodies.
+        # Their empty index groups preserve the original roster and let DB tasks
+        # quarantine these stores instead of treating them as absent or removed.
+        for sid, record in sorted(failed_records.items()):
+            worker = shard_for_uuid(sid, 15)  # bookkeeping only; failed leases have no owner
+            owners[sid] = worker
+            by_worker[worker].append(record)
+            writer.add_store_group(sid, [])
         if set(owners) != set(ids):
-            raise ValueError("Worker artifacts do not cover exactly the original discovery roster")
+            raise ValueError("Worker artifacts and terminal failures do not cover discovery")
         writer.finalize(batch_id=batch)
         response_checks = writer.checks
         raw_bytes = writer.raw_bytes

@@ -76,7 +76,7 @@ def run(config,index,discovery_file):
     try:
         return execute(expected=len(ids),threads=MAX_WORKER_THREADS,claim=claim,pulse=lambda:queue.pulse(index,owner),process=process,publish=publish,
             retry=lambda lease,error:queue.retry_store(index,owner,lease["sid"],lease["token"],error),
-            stop_claim=lambda:global_limiter.snapshot()["cooldown_remaining_seconds"]>0)
+            stop_claim=lambda:global_limiter.snapshot()["cooldown_remaining_seconds"]>0,allow_store_failures=True)
     finally:
         transport.close()
         evidence=root/"failed-evidence"

@@ -119,13 +119,17 @@ class SupabaseQueue:
         ids=[r["task_key"] for r in stores]
         state=initial_state(self.run_id,first["epoch"],first["source_sha"],ids,
                             {r["task_key"]:r["priority"] for r in stores})
-        state["pending"]=[]; state["catalog_groups"]={}
+        state["pending"]=[]; state["catalog_groups"]={}; state["terminal_failed"]={}
         def place(target,key,row):
             status=row["status"]
             if status in ("pending","retry"):
                 target["pending"].append(key)
             elif status=="failed":
-                target["pending"].append(key)  # failed tasks are explicitly requeued by recovery RPC
+                # Keep compatibility with the legacy queue roster, but explicitly
+                # identify terminal store failures for the final quality gate.
+                target["pending"].append(key)
+                if target is state:
+                    target["terminal_failed"][key]={"reason":(row.get("result") or {}).get("reason") or "Task retry budget exhausted","attempt":row["retry_count"]}
             elif status in ("running","local_done","completed"):
                 target["leased" if status=="running" else status][key]=self._lease(row)
             else:

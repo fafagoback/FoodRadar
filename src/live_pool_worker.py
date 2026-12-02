@@ -2,8 +2,9 @@
 from concurrent.futures import ThreadPoolExecutor,wait,FIRST_COMPLETED
 import json,time,random
 from collections import deque
+from release_policy import failure_budget_allows
 
-def execute(*,expected,threads,claim,pulse,process,publish,retry,stop_claim=lambda:False,batch_size=200,flush_seconds=45):
+def execute(*,expected,threads,claim,pulse,process,publish,retry,stop_claim=lambda:False,batch_size=200,flush_seconds=45,allow_store_failures=False):
     active={};ready=[];published=failed=0;last_pulse=0.;last_flush=time.monotonic()
     status=None;upload=None;upload_rows=[];sequence=0;next_claim=0.0;empty_delay=0.25
     started=time.monotonic();idle=0.;claim_seconds=0.;peak_active=0
@@ -52,8 +53,11 @@ def execute(*,expected,threads,claim,pulse,process,publish,retry,stop_claim=lamb
                 upload_rows=chunk
                 upload=uploader.submit(publish,sequence,chunk)
             if not active and not ready and upload is None and int(status.get("completed",0))+int(status.get("failed",0))==expected:
-                if int(status.get("failed",0)):
+                terminal_failed=int(status.get("failed",0))
+                if terminal_failed and (not allow_store_failures or not failure_budget_allows(terminal_failed,expected)):
                     raise RuntimeError(f"Terminal task failures; preserve published checkpoints: {status}")
+                if terminal_failed:
+                    print("POOL_ACCEPTED_PARTIAL="+json.dumps({"completed":expected-terminal_failed,"failed":terminal_failed,"expected":expected}),flush=True)
                 report={"expected":expected,"committed":published,"retries":failed,"threads":threads,"peak_active":peak_active,"worker_seconds":round(time.monotonic()-started,3),"idle_seconds":round(idle,3),"claim_seconds":round(claim_seconds,3)}
                 print("POOL_GLOBAL_COMPLETE="+json.dumps(report),flush=True)
                 return report

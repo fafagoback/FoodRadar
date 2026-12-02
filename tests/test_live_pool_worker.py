@@ -2,6 +2,7 @@ import unittest,sys,threading,time
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"src"))
 from live_pool_worker import execute
+from release_policy import finalized_crawl_failures
 class LiveBarrierTests(unittest.TestCase):
     def test_idle_machine_waits_for_failed_task_and_takes_it(self):
         state={"pending":0,"running":1,"completed":0,"failed":0}
@@ -24,6 +25,32 @@ class LiveBarrierTests(unittest.TestCase):
     def test_terminal_failure_is_not_success(self):
         with self.assertRaisesRegex(RuntimeError,"Terminal task failures"):
             execute(expected=1,threads=1,claim=lambda n:[],pulse=lambda:{"failed":1},process=lambda l:None,publish=lambda s,r:0,retry=lambda l,e:None)
+
+    def test_crawl_terminal_threshold_is_inclusive_but_db_stays_strict(self):
+        def terminal(good,bad,allow):
+            return execute(expected=good+bad,threads=1,claim=lambda n:[],
+                pulse=lambda:{"completed":good,"failed":bad},process=lambda l:None,
+                publish=lambda s,r:0,retry=lambda l,e:None,allow_store_failures=allow)
+        self.assertEqual(terminal(95,5,True)["expected"],100)
+        self.assertEqual(terminal(53407,27,True)["expected"],53434)
+        with self.assertRaisesRegex(RuntimeError,"Terminal task failures"):
+            terminal(94,6,True)
+        with self.assertRaisesRegex(RuntimeError,"Terminal task failures"):
+            terminal(95,5,False)
+
+    def test_crawl_gate_rejects_missing_unfinished_and_over_budget(self):
+        tasks=[str(i) for i in range(100)]
+        failed={sid:{"reason":"fixture","attempt":5} for sid in tasks[-5:]}
+        state={"tasks":tasks,"completed":dict.fromkeys(tasks[:95]),"pending":list(failed),
+               "terminal_failed":failed,"leased":{},"local_done":{},"catalog_groups":{}}
+        self.assertEqual(finalized_crawl_failures(state),failed)
+        with self.assertRaisesRegex(ValueError,"not fully finalized"):
+            finalized_crawl_failures({**state,"terminal_failed":{}})
+        with self.assertRaisesRegex(ValueError,"not fully finalized"):
+            finalized_crawl_failures({**state,"leased":{"x":{}}})
+        more={**failed,tasks[94]:{"reason":"fixture","attempt":5}}
+        with self.assertRaisesRegex(ValueError,"exceeds 5%"):
+            finalized_crawl_failures({**state,"completed":dict.fromkeys(tasks[:94]),"pending":list(more),"terminal_failed":more})
 
     def test_failed_upload_releases_lease_and_does_not_mark_completed(self):
         state={"pending":1,"running":0,"completed":0,"failed":0}

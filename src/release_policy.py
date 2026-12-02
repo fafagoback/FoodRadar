@@ -29,3 +29,17 @@ def validate_partial_manifest(meta, *, enforce_budget=True):
     if enforce_budget:
         require_failure_budget(len(failed), len(stores))
     return passed, failed
+
+
+def finalized_crawl_failures(state):
+    """Only explicitly terminal failed stores may be excluded from a verified batch."""
+    tasks = set(state["tasks"])
+    completed = set(state["completed"])
+    failed = state.get("terminal_failed", {})
+    if (not isinstance(failed, dict) or completed & set(failed)
+            or set(state["pending"]) != set(failed)
+            or state["leased"] or state.get("local_done") or state.get("catalog_groups")
+            or completed | set(failed) != tasks):
+        raise ValueError("Task pool not fully finalized as whole stores")
+    require_failure_budget(len(failed), len(tasks))
+    return failed
