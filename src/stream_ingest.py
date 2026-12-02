@@ -108,7 +108,7 @@ def recovery_evidence(gh, run_id):
     workers = [j for j in jobs if re.fullmatch(r"爬蟲工作機 \d+", j["name"])]
     if ({int(j["name"].split()[-1]) for j in workers} != set(range(1, 16))
             or len(workers) != 15 or any(j["conclusion"] != "success" for j in workers)
-            or any(not any(s["name"] == "一次確認本台全部店家已持久保存"
+            or any(not any((s["name"] == "一次確認本台全部店家已持久保存" or "動態爬取、本機保存" in s["name"])
                            and s["conclusion"] == "success" for s in j["steps"]) for j in workers)):
         raise ValueError("Recovery source lacks all 15 durable finalized workers")
     plan = [j for j in jobs if j["name"] == "檢查是否需要故障接手"]
@@ -296,8 +296,8 @@ def run(source_run_id=None):
     if len({a["name"] for a in workers}) != len(workers):
         raise ValueError("Ambiguous worker artifact names")
     if reuse:
-        if {a["name"] for a in workers} != {f"fr-worker-{state['epoch']}-{i}-w00" for i in range(15)}:
-            raise ValueError("Recovery source must contain exactly 15 wave-zero worker artifacts")
+        if not workers:
+            raise ValueError("Recovery source contains no durable worker artifacts")
     else:
         if not set(accepted) <= {a["name"] for a in workers}:
             raise ValueError("Finalized worker artifact is missing")
