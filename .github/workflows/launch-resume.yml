@@ -1,0 +1,21 @@
+name: One-time FR resume from verified Raw
+on:
+  push:
+    branches: [codex/fr-resume-46791715409]
+permissions:
+  actions: write
+  contents: read
+jobs:
+  dispatch:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Continue DB only with original producer artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          test "$(gh api repos/$GH_REPO/branches/main --jq .commit.sha)" = "4826a79c56b747e645bc56bb6c163eddbeba8403"
+          test "$(gh api repos/$GH_REPO/actions/runs/46791715409 --jq .conclusion)" = failure
+          test "$(gh api "repos/$GH_REPO/actions/workflows/crawl.yml/runs?branch=main&per_page=30" --jq '[.workflow_runs[] | select(.status != "completed" and .event != "push")] | length')" = 0
+          gh workflow run crawl.yml --ref main -f mode=resume -f source_run_id=46791715409
