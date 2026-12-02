@@ -233,10 +233,14 @@ function distance(a,b,c,d){
   const h=Math.sin(lat/2)**2+Math.cos(a*r)*Math.cos(c*r)*Math.sin(lon/2)**2;
   return 12742*Math.asin(Math.min(1,Math.sqrt(h)));
 }
+function searchRadiusKm(value){
+  const radius=Number(value);
+  return Number.isFinite(radius)&&radius>=0.1?Math.min(radius,5):NaN;
+}
 function nearby(s,location){
   if(!location?.enabled)return true;
   return distance(Number(location.latitude),Number(location.longitude),Number(s[4]),Number(s[5]))
-    <=Number(location.radiusKm);
+    <=searchRadiusKm(location.radiusKm);
 }
 function priceOf(d,p){return d.prices.get(Number(p[3]))||null;}
 function originalPrice(d,p){const t=priceOf(d,p);return t?Number(t.effective_cents)/100:0;}
@@ -1333,7 +1337,7 @@ export function normalizePriceHistoryEvents(events){return (events||[]).slice().
   (a,b)=>String(a.event_time||"").localeCompare(String(b.event_time||"")));}
 export function geoTileKeys(location,cellDegrees=0.025){
   if(!location?.enabled)return [];
-  const lat=Number(location.latitude),lon=Number(location.longitude),radius=Number(location.radiusKm);
+  const lat=Number(location.latitude),lon=Number(location.longitude),radius=searchRadiusKm(location.radiusKm);
   if(![lat,lon,radius].every(Number.isFinite))return [];
   const delta=radius/111,keys=[];
   for(let a=Math.floor((lat-delta)/cellDegrees);a<=Math.floor((lat+delta)/cellDegrees);a++)
