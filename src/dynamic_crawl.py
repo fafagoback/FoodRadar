@@ -70,7 +70,7 @@ def verify_queue(state, shared, digest, ids):
 
 def artifact(*args):
     proc = subprocess.run(["node", str(HELPER), *map(str, args)],
-                          text=True, capture_output=True, timeout=180)
+                          text=True, capture_output=True, timeout=1800)
     if proc.returncode:
         raise RuntimeError("Actions artifact operation failed: " + proc.stderr[-1000:])
     for line in reversed(proc.stdout.splitlines()):
@@ -335,7 +335,7 @@ def assemble(config, discovery_file, task_dir, summary_dir, output, queue=None):
         name = artifact_name(state, sid, lease)
         if lease.get("batch_name"):
             batch = lease["batch_name"]
-            if not __import__("re").fullmatch(r"fr-worker-[0-9a-f]{16}-\d+-w\d{2}", batch):
+            if not __import__("re").fullmatch(r"fr-worker-[0-9a-f]{16}-\d+-w\d{2,}", batch):
                 raise ValueError("Invalid accepted batch name")
             folder = summary_dir / batch / "tasks" / name
         else:

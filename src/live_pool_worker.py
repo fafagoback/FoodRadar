@@ -6,6 +6,7 @@ from collections import deque
 def execute(*,expected,threads,claim,pulse,process,publish,retry,stop_claim=lambda:False,batch_size=200,flush_seconds=45):
     active={};ready=[];published=failed=0;last_pulse=0.;last_flush=time.monotonic()
     status=None;upload=None;sequence=0;next_claim=0.0;empty_delay=0.25
+    started=time.monotonic();idle=0.;claim_seconds=0.;peak_active=0
     # Publish in a separate thread so it does not block the eight compute slots.
     with ThreadPoolExecutor(max_workers=threads) as workers,ThreadPoolExecutor(max_workers=1) as uploader:
         while True:
@@ -22,11 +23,14 @@ def execute(*,expected,threads,claim,pulse,process,publish,retry,stop_claim=lamb
                 else:ready.append((lease,result))
             # Retain bounded local results; immediately refill free compute slots.
             if len(active)<threads and len(ready)<batch_size*2 and not stop_claim() and now>=next_claim:
+                claim_started=time.monotonic()
                 leases=claim(threads-len(active))
+                claim_seconds+=time.monotonic()-claim_started
                 if leases:empty_delay=0.25;next_claim=0.0
                 else:next_claim=now+empty_delay;empty_delay=min(5.,empty_delay*1.5)
                 for lease in leases:
                     active[workers.submit(process,lease)]=lease
+                peak_active=max(peak_active,len(active))
             # Poll global state independently of whether a claim was returned.
             if status is None or now-last_pulse>=5:
                 status=pulse();last_pulse=now
@@ -40,9 +44,11 @@ def execute(*,expected,threads,claim,pulse,process,publish,retry,stop_claim=lamb
             if not active and not ready and upload is None and int(status.get("completed",0))+int(status.get("failed",0))==expected:
                 if int(status.get("failed",0)):
                     raise RuntimeError(f"Terminal task failures; preserve published checkpoints: {status}")
-                print("POOL_GLOBAL_COMPLETE="+json.dumps({"expected":expected,"committed":published,"retries":failed}),flush=True)
-                return {"committed":published,"retries":failed}
+                report={"expected":expected,"committed":published,"retries":failed,"threads":threads,"peak_active":peak_active,"worker_seconds":round(time.monotonic()-started,3),"idle_seconds":round(idle,3),"claim_seconds":round(claim_seconds,3)}
+                print("POOL_GLOBAL_COMPLETE="+json.dumps(report),flush=True)
+                return report
             waiting=set(active)
             if upload is not None:waiting.add(upload)
             if waiting:wait(waiting,timeout=.25,return_when=FIRST_COMPLETED)
-            else:time.sleep(1+random.random()*.25)
+            else:
+                before=time.monotonic();time.sleep(1+random.random()*.25);idle+=time.monotonic()-before

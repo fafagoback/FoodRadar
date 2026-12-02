@@ -266,7 +266,7 @@ def save_shared_discovery(config: dict, root: Path = ROOT, dynamic=False):
     }
     if dynamic and os.environ.get("FR_QUEUE_BACKEND") == "sb":
         manifest["roster_source"] = ROSTER_SOURCE
-        manifest["run_attempt"] = int(os.environ.get("GITHUB_RUN_ATTEMPT", "1"))
+        manifest["run_attempt"] = int(os.environ.get("FR_POOL_ATTEMPT", "1"))
     path = folder / "discovery.json"
     path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf8")
     print("FOODRADAR_SHARED_FEED=" + json.dumps({

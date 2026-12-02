@@ -26,6 +26,7 @@ def main():
             return
     if meta.get("format")!="foodradar-relational-overlay-v9" or not re.fullmatch(r"\d{14}",meta.get("batch","")) or not re.fullmatch(r"[a-f0-9]{64}",meta.get("sha256","")) or not meta.get("path"):
         raise ValueError("Invalid published release")
+    subprocess.run([sys.executable,"scripts/configure_sqlite_site.py","--pointer","DB/current.json"],check=True)
     subprocess.run([sys.executable,"scripts/build_sqlite_site_version.py","--batch",meta["batch"]],check=True)
     file=ROOT/"web/version.json";version=json.loads(file.read_text())
     version.update(db_sha256=meta["sha256"],db_path=meta["path"])

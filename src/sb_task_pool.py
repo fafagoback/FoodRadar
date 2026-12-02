@@ -124,6 +124,8 @@ class SupabaseQueue:
             status=row["status"]
             if status in ("pending","retry"):
                 target["pending"].append(key)
+            elif status=="failed":
+                target["pending"].append(key)  # failed tasks are explicitly requeued by recovery RPC
             elif status in ("running","local_done","completed"):
                 target["leased" if status=="running" else status][key]=self._lease(row)
             else:

@@ -39,8 +39,13 @@ def run(config,index,discovery_file):
                 meta=writer.finalize()["index"]
             (folder/"index.json").write_text(json.dumps(meta));(folder/"task.json").write_text(json.dumps(doc,ensure_ascii=False))
             shutil.rmtree(raw);return folder
-        except Exception:
-            shutil.rmtree(folder,ignore_errors=True);raise
+        except Exception as exc:
+            # Keep unsuccessful HTTP evidence for audit, not as a completed store.
+            failed_dir=root/"failed-evidence"
+            failed_dir.mkdir(exist_ok=True)
+            (folder/"error.json").write_text(json.dumps({"store_uuid":sid,"lease":lease["token"],"reason":str(exc)[:1000]},ensure_ascii=False))
+            folder.rename(failed_dir/folder.name)
+            raise
     def publish(seq,rows):
         nonlocal last
         # Artifact names are unique across all GitHub attempts/recovery waves.
@@ -67,8 +72,14 @@ def run(config,index,discovery_file):
         shutil.rmtree(target)
         print("LIVE_CRAWL_CHECKPOINT="+json.dumps({"worker":index,"batch":serial,"stores":len(records),"artifact_id":result["id"]}),flush=True)
         return len(records)
+    began=time.monotonic()
     try:
         return execute(expected=len(ids),threads=MAX_WORKER_THREADS,claim=claim,pulse=lambda:queue.pulse(index,owner),process=process,publish=publish,
             retry=lambda lease,error:queue.retry_store(index,owner,lease["sid"],lease["token"],error),
             stop_claim=lambda:global_limiter.snapshot()["cooldown_remaining_seconds"]>0)
-    finally:transport.close()
+    finally:
+        transport.close()
+        evidence=root/"failed-evidence"
+        if evidence.is_dir() and any(evidence.iterdir()):
+            artifact("upload",f"fr-failed-evidence-{state['epoch']}-{index}-a{attempt}-w{wave}",evidence)
+        print("LIVE_CRAWL_WORKER_END="+json.dumps({"worker":index+1,"seconds":round(time.monotonic()-began,2),"api":global_limiter.snapshot(),"sb_queue":queue.metrics()}),flush=True)

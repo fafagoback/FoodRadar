@@ -228,7 +228,7 @@ def write_worker_roster(discovery_path, output_path, *, epoch=""):
         "format": "foodradar-worker-roster-v1",
         "run_id": doc["run_id"],
         "source_sha": doc["source_sha"],
-        "run_attempt": doc.get("run_attempt", int(os.environ.get("GITHUB_RUN_ATTEMPT", "1"))),
+        "run_attempt": doc.get("run_attempt", int(os.environ.get("FR_POOL_ATTEMPT", "1"))),
         "epoch": epoch or manifest_digest(src, doc)[:16],
         "assignment_mode": "dynamic",
         "owner_count": 15,
