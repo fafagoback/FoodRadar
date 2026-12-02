@@ -1,0 +1,25 @@
+name: Verify shared pool repairs
+on:
+  push:
+    branches: [codex/frt-pool-repair-ci]
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install -r requirements.txt PyYAML==6.0.2
+      - run: npm install --prefix .github/actions/fr-dynamic-crawl --no-save --ignore-scripts @actions/artifact@2.3.2
+      - run: |
+          python -m compileall -q src scripts
+          node --check .github/actions/fr-dynamic-crawl/main.cjs
+          node --check .github/actions/fr-dynamic-crawl/artifact.cjs
+          python -m unittest discover -s tests -p 'test_live_pool_worker.py' -v
+          python -m unittest discover -s tests -p 'test_sb_task_pool_transport.py' -v
+          python -m unittest discover -s tests -p 'test_db_task_pool.py' -v
+          python -m unittest discover -s tests -p 'test_batch_crawl.py' -v
+          python -m unittest discover -s src/fr_db/tests -v
+          python -m unittest discover -s src/fr_db -p 'test_dynamic_db.py' -v
+          python -m unittest discover -s tests -p 'test_fr_workflow_wiring.py' -v
