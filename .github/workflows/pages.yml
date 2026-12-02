@@ -57,36 +57,17 @@ jobs:
           cp node_modules/sql.js-httpvfs/dist/sql-wasm.wasm web/vendor/sql-wasm.wasm
       - name: 使用已發布的 HF 正式 SQLite
         run: python scripts/configure_sqlite_site.py --pointer DB/current.json
-      - name: 讀取正式 DB 指標並設定網站版本
-        run: |
-          set -euo pipefail
-          batch=$(python - <<'PY'
-          import json,os
-          from urllib.request import Request,urlopen
-          url="https://huggingface.co/datasets/hub-google/FoodRadar/resolve/main/DB/current.json"
-          with urlopen(Request(url,headers={"Cache-Control":"no-cache"}),timeout=30) as response:
-              meta=json.load(response)
-          batch=meta.get("batch","")
-          print(batch)
-          PY
-          )
-          python scripts/build_sqlite_site_version.py --batch "$batch"
-          python - <<'PY'
-          import json,re
-          from pathlib import Path
-          from urllib.request import Request,urlopen
-          url="https://huggingface.co/datasets/hub-google/FoodRadar/resolve/main/DB/current.json"
-          with urlopen(Request(url,headers={"Cache-Control":"no-cache"}),timeout=30) as response:
-              meta=json.load(response)
-          path=Path("web/version.json")
-          version=json.loads(path.read_text())
-          if meta["batch"]!=version["batch"] or not re.fullmatch(r"[a-f0-9]{64}",meta["sha256"]):
-              raise RuntimeError("HF release changed while building Pages")
-          version["db_sha256"]=meta["sha256"]
-          version["db_path"]=meta["path"]
-          path.write_text(json.dumps(version,ensure_ascii=False),encoding="utf-8")
-          PY
-          echo "## 02：只讀 HF DB $batch，不製作、不上傳 DB" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/download-artifact@v4
+        if: ${{ inputs.source_run_id != '' }}
+        with:
+          name: frt-publish-report
+          run-id: ${{ inputs.source_run_id }}
+          github-token: ${{ github.token }}
+          path: data/publication
+      - name: 讀取發布憑證並設定網站版本
+        run: python scripts/pages_release.py --source-report data/publication/published.json
+        env:
+          FR_PUBLICATION_SOURCE: ${{ inputs.source_run_id }}
       - name: 配置 Pages
         uses: actions/configure-pages@v5
       - name: 上傳僅有網頁、程式、SQLite WASM 的 Pages

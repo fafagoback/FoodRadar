@@ -372,6 +372,25 @@ jobs:
           path: data/fr-db-source.json
           retention-days: 3
           if-no-files-found: error
+      - name: 本次 RAW 供 DB 工作機（不從 HF 下載）
+        uses: actions/upload-artifact@v4
+        with:
+          name: fr-current-raw
+          path: data/raw-stage/capture.frames.zst
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: error
+      - name: 本次 RAW 索引及名冊
+        uses: actions/upload-artifact@v4
+        with:
+          name: fr-current-raw-metadata
+          path: |
+            data/raw-stage/capture.index.json.zst
+            data/raw-stage/manifest.json
+            data/raw-stage/raw-receipt.json
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: error
       - name: 保存爬取實際執行指標
         if: always()
         run: python scripts/action_summary.py capture
@@ -456,8 +475,13 @@ jobs:
         with:
           python-version: '3.11'
       - run: pip install -r requirements.txt
-      - name: 核對既存 HF Raw，絕不呼叫 UE
-        if: ${{ inputs.mode != 'rebuild_db' }}
+      - uses: actions/download-artifact@v4
+        if: ${{ needs.ingest.result == 'success' }}
+        with:
+          name: fr-current-raw-metadata
+          path: data/db-inputs/current
+      - name: 歷史補建時核對既存 HF Raw，絕不呼叫 UE
+        if: ${{ inputs.mode == 'replay' }}
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
         run: python scripts/db_stage_hf.py --source-run-id "$SOURCE_RUN" --batch-id "$BATCH"
@@ -478,6 +502,14 @@ jobs:
           name: frt-db-stage-plan
           path: data/frt-db-plan.json
           retention-days: 7
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fr-db-historical-inputs
+          path: data/db-inputs/history/
+          retention-days: 7
+          compression-level: 0
           if-no-files-found: error
 
   raw_index:
@@ -504,17 +536,18 @@ jobs:
           name: frt-db-stage-plan
           path: data
       - name: 每批 Raw 只串流驗證一次，建立共用店家區段索引
-        run: python src/fr_db/hf_index.py --batch "$BATCH"
+        run: python src/fr_db/hf_index.py --batch "$BATCH" --artifact-only
       - uses: actions/upload-artifact@v4
         with:
           name: frt-hf-index-${{ matrix.batch }}
-          path: data/hf-stage/${{ matrix.batch }}/receipt.json
+          path: data/hf-stage/${{ matrix.batch }}/
+          compression-level: 0
           retention-days: 7
           if-no-files-found: error
 
   db_seed:
     name: 唯一店家任務池｜歷史及產品不跨工作機拆分
-    needs: [db_plan, raw_index]
+    needs: [db_plan, raw_index, ingest]
     if: ${{ always() && needs.db_plan.result == 'success' && needs.db_plan.outputs.active == 'true' && (needs.db_plan.outputs.needs_raw_index != 'true' || needs.raw_index.result == 'success') }}
     runs-on: ubuntu-latest
     steps:
@@ -531,12 +564,22 @@ jobs:
         if: ${{ needs.db_plan.outputs.needs_raw_index == 'true' }}
         with:
           pattern: frt-hf-index-*
-          path: data/frt-index-receipts
+          path: data/db-inputs/legacy
           merge-multiple: false
+      - uses: actions/download-artifact@v4
+        if: ${{ needs.ingest.result == 'success' }}
+        with:
+          name: fr-current-raw-metadata
+          path: data/db-inputs/current
+      - uses: actions/download-artifact@v4
+        with:
+          name: fr-db-historical-inputs
+          path: data/db-inputs/history
       - name: 核對封存檔、索引、店家名冊並以 Supabase 分批派工
         env:
+          FR_DB_LOCAL_ONLY: '1'
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
-        run: python src/fr_db/hf_plan.py seed --plan data/frt-db-plan.json --receipts data/frt-index-receipts
+        run: python src/fr_db/hf_plan.py seed --plan data/frt-db-plan.json --receipts data/db-inputs/legacy
       - uses: actions/upload-artifact@v4
         with:
           name: frt-db-seeded-plan
@@ -546,7 +589,7 @@ jobs:
 
   db_workers:
     name: DB 工作機 ${{ matrix.index }}｜FR 價格/ABA/上下架
-    needs: [db_seed]
+    needs: [db_seed, db_plan, ingest]
     if: ${{ always() && needs.db_seed.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 350
@@ -556,6 +599,7 @@ jobs:
       matrix:
         index: [1,2,3,4,5,6,7,8,9,10,11,12,13,14,15]
     env:
+      FR_DB_LOCAL_ONLY: '1'
       HF_TOKEN: ${{ secrets.HF_TOKEN }}
       INDEX: ${{ matrix.index }}
       FR_DB_WAVE: '0'
@@ -570,6 +614,26 @@ jobs:
         with:
           name: frt-db-seeded-plan
           path: data/frt-input
+      - uses: actions/download-artifact@v4
+        with:
+          name: fr-db-historical-inputs
+          path: data/db-inputs/history
+      - uses: actions/download-artifact@v4
+        if: ${{ needs.ingest.result == 'success' }}
+        with:
+          name: fr-current-raw-metadata
+          path: data/db-inputs/current
+      - uses: actions/download-artifact@v4
+        if: ${{ needs.ingest.result == 'success' }}
+        with:
+          name: fr-current-raw
+          path: data/db-inputs/current
+      - uses: actions/download-artifact@v4
+        if: ${{ needs.db_plan.outputs.needs_raw_index == 'true' }}
+        with:
+          pattern: frt-hf-index-*
+          path: data/db-inputs/legacy
+          merge-multiple: false
       - name: 共用池動態領取；先解析 Raw，再讀取該店歷史及完成保留與 State 壓縮
         run: python src/fr_db/db_worker.py worker --index "$INDEX" --plan data/frt-input/frt-db-plan.json
       - name: 整理可驗證暫存成果
@@ -612,7 +676,7 @@ jobs:
 
   db_recovery_workers:
     name: 接手 DB 工作機 ${{ matrix.index }}｜只補店家任務
-    needs: [db_seed, db_recovery_plan]
+    needs: [db_seed, db_recovery_plan, db_plan, ingest]
     if: ${{ always() && needs.db_seed.result == 'success' && needs.db_recovery_plan.result == 'success' && needs.db_recovery_plan.outputs.active == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 350
@@ -622,6 +686,7 @@ jobs:
       matrix:
         index: [1,2,3,4,5,6,7,8,9,10,11,12,13,14,15]
     env:
+      FR_DB_LOCAL_ONLY: '1'
       HF_TOKEN: ${{ secrets.HF_TOKEN }}
       INDEX: ${{ matrix.index }}
       FR_DB_WAVE: '2'
@@ -636,6 +701,26 @@ jobs:
         with:
           name: frt-db-seeded-plan
           path: data/frt-input
+      - uses: actions/download-artifact@v4
+        with:
+          name: fr-db-historical-inputs
+          path: data/db-inputs/history
+      - uses: actions/download-artifact@v4
+        if: ${{ needs.ingest.result == 'success' }}
+        with:
+          name: fr-current-raw-metadata
+          path: data/db-inputs/current
+      - uses: actions/download-artifact@v4
+        if: ${{ needs.ingest.result == 'success' }}
+        with:
+          name: fr-current-raw
+          path: data/db-inputs/current
+      - uses: actions/download-artifact@v4
+        if: ${{ needs.db_plan.outputs.needs_raw_index == 'true' }}
+        with:
+          pattern: frt-hf-index-*
+          path: data/db-inputs/legacy
+          merge-multiple: false
       - name: 執行失敗店家接手
         run: python src/fr_db/db_worker.py worker --index "$INDEX" --plan data/frt-input/frt-db-plan.json
       - name: 整理接手成果
