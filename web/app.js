@@ -5,6 +5,13 @@
 
 const PAGE_SIZE = 50;
 
+// A restored or refreshed page may no longer exist in the current dataset.
+function validResultPage(page, total) {
+  return Number.isInteger(total) && total >= 0
+    ? Math.min(page, Math.max(1, Math.ceil(total / PAGE_SIZE)))
+    : page;
+}
+
 let APP_STATE = {
   loadedTabs: new Set(),
   currentTab: 'tab-discounts',
@@ -181,6 +188,10 @@ function restoreDashboardSnapshot() {
       const view=SNAPSHOT_VIEWS[tab], saved=snapshot.views[tab];
       if (!saved?.data || !Array.isArray(saved.data[view.fields[0]]) || saved.data[view.fields[0]].length>PAGE_SIZE ||
           !Number.isInteger(saved.data[view.page]) || saved.data[view.page]<1) return false;
+      const savedPage = saved.data[view.page];
+      const savedTotal = saved.data[view.fields[1]];
+      if (validResultPage(savedPage, savedTotal) !== savedPage ||
+          (saved.data[view.fields[0]].length === 0 && savedTotal > 0)) return false;
     }
     DASHBOARD_SNAPSHOT=snapshot;
     APP_STATE.loadedTabs=new Set(tabs);
@@ -413,6 +424,8 @@ async function fetchDiscounts(page = 1) {
       sort: discountSort
     });
     if (requestId !== discountsSearchSequence) return;
+    const validPage = validResultPage(page, response.total);
+    if (validPage !== page) return fetchDiscounts(validPage);
     APP_STATE.discounts = response.rows;
     APP_STATE.discountsTotal = response.total;
     APP_STATE.discountsHasNext = response.hasNext;
@@ -630,6 +643,8 @@ async function fetchNewStores(page = 1) {
       sort: storeSort
     });
     if (sequence !== storeSearchSequence) return;
+    const validPage = validResultPage(page, result.total);
+    if (validPage !== page) return fetchNewStores(validPage);
     APP_STATE.filteredStores = result.rows;
     APP_STATE.storesTotal = result.total;
     APP_STATE.storesHasNext = result.hasNext;
@@ -695,6 +710,8 @@ async function fetchNewProducts(page = 1) {
       sort: productSort
     });
     if (requestId !== newProductsSearchSequence) return;
+    const validPage = validResultPage(page, result.total);
+    if (validPage !== page) return fetchNewProducts(validPage);
     APP_STATE.filteredProducts = result.rows;
     APP_STATE.productsTotal = result.total;
     APP_STATE.productsHasNext = result.hasNext;
@@ -764,6 +781,8 @@ async function fetchPromotions(page = 1) {
       sort: promoSort
     });
     if (requestId !== promotionsRequestSequence) return;
+    const validPage = validResultPage(page, result.total);
+    if (validPage !== page) return fetchPromotions(validPage);
     APP_STATE.filteredPromotions = result.rows;
     APP_STATE.promosTotal = result.total;
     APP_STATE.promosHasNext = result.hasNext;
@@ -831,7 +850,7 @@ async function fetchGlobalProducts(page = 1) {
     const client = await getCatalogClient();
     renderGlobalLoadingState(rawSearch || cityFilter);
     const updateExactCount = total => {
-      if (sequence !== globalSearchSequence || APP_STATE.globalPage !== page) return;
+      if (sequence !== globalSearchSequence || APP_STATE.globalPage !== page || validResultPage(page, total) !== page) return;
       APP_STATE.globalTotalItems = total;
       APP_STATE.globalTotalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
       APP_STATE.globalHasNext = page * PAGE_SIZE < total;
@@ -858,6 +877,8 @@ async function fetchGlobalProducts(page = 1) {
       shouldCount: () => sequence === globalSearchSequence
     });
     if (sequence !== globalSearchSequence) return;
+    const validPage = validResultPage(page, response.total);
+    if (validPage !== page) return fetchGlobalProducts(validPage);
     APP_STATE.globalProducts = response.rows;
     APP_STATE.globalTotalItems = response.total;
     APP_STATE.globalTotalPages = response.total === null ? page + (response.hasNext ? 1 : 0) : Math.max(1, Math.ceil(response.total / PAGE_SIZE));
