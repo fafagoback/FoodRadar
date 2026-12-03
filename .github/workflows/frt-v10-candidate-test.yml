@@ -1,0 +1,25 @@
+name: FRT V10 candidate offline test (temporary)
+on:
+  push:
+    branches: [frt-v10-search]
+    paths:
+      - 'src/**'
+      - 'tests/**'
+      - '.github/workflows/frt-v10-candidate-test.yml'
+permissions:
+  contents: read
+jobs:
+  offline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install -r requirements.txt
+      - run: |
+          python -m py_compile src/fr_db/delivery_projection.py src/stream_ingest.py src/compact_web_v10.py src/fr_db/build_serving_db.py
+          python -m unittest discover -s tests -p 'test_delivery_projection.py' -v
+          python -m unittest discover -s tests -p 'test_compact_web_v10.py' -v
+          python -m unittest discover -s tests -p 'test_compact_web_v2.py' -v

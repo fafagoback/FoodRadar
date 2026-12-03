@@ -228,6 +228,48 @@ class TestCompactWebV2(unittest.TestCase):
             self.assertEqual(direct_meta["format"], pub_meta["format"])
             self.assertEqual(direct_meta["counts"], pub_meta["counts"])
 
+            # Same verified checkpoint, isolated V10 candidate; no live publication.
+            from fr_db.delivery_projection import project_verified_discovery
+            from compact_web_v10 import decode_product_block
+            import zstandard as zstd
+            from compact_web_v2_codecs import _unpack
+            sys.path.insert(0, str(ROOT / "src/fr_db"))
+            from build_serving_db import build_serving_db
+            identity = {"batch_id":batch,"source_run_id":"123","source_sha":"a"*40,
+                        "discovery_sha256":"b"*64,"raw_receipt_sha256":"c"*64}
+            shared = {"run_id":"123","source_sha":"a"*40,"feed_pages":1,
+                      "discovery_coverage":{"plan":[{"id":"p","latitude":25.03,"longitude":121.56}],
+                      "reports":[{"point_id":"p","pages":1,"stores":2}]}}
+            roster = project_verified_discovery(shared,{s:{"store_uuid":s,
+                        "discovered_points":[{"point_id":"p","lat":25.03,"lon":121.56}]}
+                        for s in (s1,s2)},identity)
+            v10 = root / "v10-candidate.db"
+            col = open_collection([compact_db])
+            try:
+                report = build_serving_db(col,v10,serving_format="v10",
+                                          delivery_roster=roster,delivery_identity=identity)
+            finally:
+                col.close()
+            self.assertEqual(report["stores"],2)
+            self.assertEqual(report["product_links"],3)
+            self.assertEqual(report["searchable_links"],1)
+            self.assertEqual(report["product_blocks"],1)
+            with contextlib.closing(sqlite3.connect(v10)) as candidate, contextlib.closing(sqlite3.connect(direct_db)) as baseline:
+                self.assertEqual(candidate.execute("SELECT COUNT(*) FROM sqlite_master WHERE type='table'").fetchone()[0],8)
+                for table in ("relational_stores","relational_prices"):
+                    self.assertEqual(candidate.execute(f"SELECT * FROM {table} ORDER BY id").fetchall(),
+                                     baseline.execute(f"SELECT * FROM {table} ORDER BY id").fetchall())
+                self.assertEqual(candidate.execute("SELECT COUNT(*) FROM relational_frontend_index WHERE key='shops'").fetchone()[0],0)
+                blob=candidate.execute("SELECT payload FROM relational_frontend_index WHERE key LIKE 'products:deal:%'").fetchone()[0]
+                row=decode_product_block(_unpack(zstd.ZstdDecompressor().decompress(blob)))[0]
+                self.assertEqual(row[1],0)
+                self.assertEqual(num_dec(row[6]),50)
+                self.assertEqual(num_dec(row[7]),50)
+                self.assertIsNone(row[11])  # no preceding higher observation
+                self.assertEqual(str(row[12][0]),p1)
+            with self.assertRaises(ValueError):
+                validate(v10)  # production V9 gate must reject a candidate
+
             cli_db = root / "cli_direct.db"
             report_path = root / "cli_direct_report.json"
             cli_report = build_web_db(
