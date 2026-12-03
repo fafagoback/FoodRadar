@@ -60,7 +60,8 @@ class CatalogCompleteness(unittest.TestCase):
                 self.calls=[];self.bad=bad
             def post(self,url,json,headers,timeout):
                 ids=json["storeFilters"]["sectionUuids"];self.calls.append(ids)
-                actual=ids[:-1] if self.bad and len(ids)>1 else ids
+                # Live 2026-12-03: multi-section request may return only its first category with hasMore=false.
+                actual=ids[:1] if self.bad and len(ids)>1 else ids
                 return Response({"status":"success","data":{"catalog":[
                     {"catalogSectionUUID":x,"payload":{"standardItemsPayload":{"catalogItems":[
                         sample_item(x,"Item "+x,25900)]}}} for x in actual],

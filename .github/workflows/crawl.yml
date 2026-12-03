@@ -86,12 +86,6 @@ jobs:
           node --check web/app.js
           node tests/web_interactions.cjs
           node tests/web_contract.cjs
-      - name: 多分類唯讀小樣本比對（僅本次指定提交）
-        if: ${{ github.event_name == 'push' && github.event.head_commit.message == 'Verify grouped catalog with native child categories' }}
-        timeout-minutes: 5
-        env:
-          HF_TOKEN: ${{ secrets.HF_TOKEN }}
-        run: python scripts/probe_catalog_grouping.py
 
   discover_once:
     name: 統一探索設定範圍，建立 15 台共用任務池
