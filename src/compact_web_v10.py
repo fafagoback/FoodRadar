@@ -19,7 +19,7 @@ from compact_web_v2 import (
 )
 from compact_web_v2_codecs import (
     _pack, _unpack, col_encode, col_decode, num_enc, num_dec,
-    adaptive_cjk_encode, front_encode_bytes, pack_uuids_122,
+    adaptive_cjk_encode, front_encode_bytes, pack_uuids_122, leb128_encode, leb128_decode,
 )
 from fr_db.delivery_projection import build_delivery_index
 
@@ -194,7 +194,6 @@ def build_frontend_blocks(src, pools, active_entries, shop_coords, history_coord
     ordered = {int(s[0]): rows for _, _, _, s, rows in active_entries}
     writer = BlockWriter(encoder)
     geos, headers, header_directory = [], [], []
-    summary_by_id = {}
     tok = pools.tok_or_neg1
     sorted_shops = sorted(src.f_shops, key=geographic_key)
     total = 0
@@ -245,8 +244,7 @@ def build_frontend_blocks(src, pools, active_entries, shop_coords, history_coord
             summary[6] += deal
             summary[7] = max(summary[7], _float(p[6]))
         total += len(products)
-        geos.append([sid, s[4], s[5], int(bool(s[8])), *summary])
-        summary_by_id[sid] = summary
+        geos.append([sid, s[4], s[5], int(bool(s[8])), *summary, s[6]])
         headers.append([sid, tok(s[9], pools.ts_map), tok(s[10], pools.ts_map),
                         len(s[11]), s[12], _encode_store_url(s[13], s[1], raw_id),
                         *shop_coords.get(sid,(0,0)), *history_coords.get(sid,(0,0)),
@@ -260,7 +258,21 @@ def build_frontend_blocks(src, pools, active_entries, shop_coords, history_coord
                                                         "headers": header_directory})
     delivery = build_delivery_index(delivery_roster, delivery_identity,
                                      {u: sid for sid,u in src.store_rows.items()})
-    writer.payloads["delivery_index"] = _packed(encoder, delivery)
+    # Keep the full 1,558-point directory compact, and download only the
+    # geographically relevant membership blocks (never the whole island).
+    points = sorted(delivery["points"], key=lambda p: geographic_key([0,None,None,None,p[1],p[2]]))
+    directory = []
+    for start in range(0,len(points),16):
+        key = f"delivery:{start//16:06d}"
+        rows = []
+        for pid, lat, lon, ids in points[start:start+16]:
+            delta = [ids[0]] + [b-a for a,b in zip(ids,ids[1:])] if ids else []
+            rows.append([pid,len(ids),leb128_encode(delta)])
+            directory.append([pid,lat,lon,key])
+        writer.payloads[key] = _packed(encoder, rows)
+    writer.payloads["delivery_points"] = _packed(encoder,{
+        "source":delivery["source"],"roster_sha256":delivery["roster_sha256"],
+        "unmapped_store_count":delivery["unmapped_store_count"],"points":directory})
     return writer.payloads, total
 
 
@@ -328,20 +340,35 @@ def validate_candidate(db, meta):
         return r[0]
     geos = read(index("geo_stores"))
     manifest = read(index("geo_manifest"))
-    delivery = read(index("delivery_index"))
+    delivery = read(index("delivery_points"))
     store_ids = {r[0] for r in db.execute("SELECT id FROM relational_stores")}
     prices = {r[0] for r in db.execute("SELECT id FROM relational_prices")}
     if len(geos) != len(store_ids) or {r[0] for r in geos} != store_ids:
         raise ValueError("Geo store inventory mismatch")
     if delivery["source"] != meta["delivery_source"] or delivery["source"]["batch_id"] != meta["batch"]:
         raise ValueError("Delivery provenance mismatch")
-    if any(not set(r[3]) <= store_ids for r in delivery["points"]):
-        raise ValueError("Invalid delivery store reference")
+    point_ids = set()
+    delivery_blocks = defaultdict(set)
+    for pid, lat, lon, key in delivery["points"]:
+        if pid in point_ids or not math.isfinite(lat) or not math.isfinite(lon):
+            raise ValueError("Invalid delivery point directory")
+        point_ids.add(pid)
+        delivery_blocks[key].add(pid)
+    for key, expected_points in delivery_blocks.items():
+        rows = read(index(key))
+        if {r[0] for r in rows}!=expected_points or len(rows)!=len(expected_points):
+            raise ValueError("Delivery block directory mismatch")
+        for pid,count,delta in rows:
+            last=0
+            for d in leb128_decode(delta,count):
+                last+=d
+                if d<=0 or last not in store_ids:
+                    raise ValueError("Invalid delivery store reference")
     # Avoid a set of fourteen million Python tuples: bitsets per store ordinal.
     expected = {r[0]:r[4] for r in geos}
     seen = {sid:bytearray((n+7)//8) for sid,n in expected.items() if n}
     counted = defaultdict(int)
-    keys = {"geo_stores","geo_manifest","delivery_index"}
+    keys = {"geo_stores","geo_manifest","delivery_points",*delivery_blocks}
     for key, ids, mask, size, length, digest in manifest["products"]:
         if key in keys:
             raise ValueError("Duplicate product block key")

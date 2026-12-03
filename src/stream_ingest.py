@@ -496,10 +496,12 @@ def run(source_run_id=None):
     if os.getenv("FRT_DELIVERY_PROJECTION") == "1":
         # The validated store roster is already in memory. Never re-read Feed bodies.
         from fr_db.delivery_projection import project_verified_discovery, write_roster
-        projection = project_verified_discovery(
-            shared, discovered, {**receipt, "discovery_sha256": digest,
-                "raw_receipt_sha256": digest_file(stage/"raw-receipt.json")})
+        identity = {**receipt, "discovery_sha256": digest,
+                    "raw_receipt_sha256": digest_file(stage/"raw-receipt.json")}
+        projection = project_verified_discovery(shared, discovered, identity)
         write_roster(stage/"delivery-roster.json.zst", projection)
+        (stage/"delivery-identity.json").write_text(
+            json.dumps(projection["source"], sort_keys=True), encoding="utf-8")
         print("FRT_DELIVERY_PROJECTION_POINTS=" + str(len(projection["points"])), flush=True)
     file=ROOT/"data"/"fr-db-source.json"
     file.write_text(json.dumps(receipt,ensure_ascii=False,sort_keys=True),encoding="utf-8")
