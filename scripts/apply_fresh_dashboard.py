@@ -16,6 +16,23 @@ def apply_fresh_dashboard(web, canonical_app):
     start = s.index("// Per-tab session cache")
     end = s.index("async function bootstrap()", start)
     s = s[:start] + block + s[end:]
+    # The historical FR app also has an unused SINGLE_POINT bootstrap branch.
+    # Strip that obsolete branch instead of carrying two initializers forward.
+    start = s.index("async function bootstrap()")
+    end = s.index("if (document.readyState", start)
+    s = s[:start] + """async function bootstrap() {
+  if (window.__FR_ENTRY_READY__ && !await window.__FR_ENTRY_READY__) return;
+  initTheme();
+  initEventListeners();
+  initFRTLocation();
+  if (frtHasLocation() && !window.FRT_DATA_PENDING) {
+    const ok=await startDashboard();
+    if(ok===true && !window.__FR_LAST_LOAD_ERROR__) frtShowDataNotice(null);
+  }
+  if(window.lucide) lucide.createIcons();
+}
+
+""" + s[end:]
     start = s.index("  if (hasDashboardSnapshot()) {")
     end = s.index("  const message = /查詢範圍過大/", start)
     s = s[:start] + s[end:]
