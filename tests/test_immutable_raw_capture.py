@@ -203,10 +203,10 @@ class StoreRetryScopeTests(unittest.TestCase):
                               (json.get("pagingInfo") or {}).get("offset")))
                 return replies.pop(0)
             session.post=post
-            with tempfile.TemporaryDirectory() as temp, \\
-                    patch("raw_capture.requests.Session",return_value=session), \\
-                    patch("raw_capture.attach_delivery_location",return_value=True), \\
-                    patch("raw_capture.global_limiter.wait"), \\
+            with tempfile.TemporaryDirectory() as temp, \
+                    patch("raw_capture.requests.Session",return_value=session), \
+                    patch("raw_capture.attach_delivery_location",return_value=True), \
+                    patch("raw_capture.global_limiter.wait"), \
                     patch("raw_capture.global_limiter.record_success"):
                 result=fetch_store_raw(self.STORE,Path(temp),catalog_options=options)
                 self.assertFalse(replies)
