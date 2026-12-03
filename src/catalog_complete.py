@@ -745,12 +745,34 @@ def capture_catalog(session, store_uuid, base_data, root, headers, capture_respo
                 page += 1
 
         def walk(index, section):
-            # A store-level boundary says nothing about the completeness of
-            # individual child rosters. In the live Watsons comparison, V1
-            # plus a parent boundary omitted 65 distinct products. Until a
-            # complete native roster is established, use the verified legacy
-            # discovery path for the large store, without any parent probes.
-            return verified_partition(index, section)
+            # Only the whole store is probed at 1000. For a large store, read
+            # the first parent page once to discover actual child identifiers.
+            # Live same-batch Watsons prefix comparison: all six deep parent
+            # rosters were present in V1 + V2 first-page metadata.
+            records, bodies, terminal = collect(index, section, stop_before_offset=1)
+            if terminal:
+                return records, bodies, "section", 0
+            native = _native_subsections_from_catalog(bodies, section)
+            declared = _subsections_for(base_data, section)
+            children = list(dict.fromkeys(declared + native))
+            if not native or not children or not _catalog_skus(bodies):
+                return verified_partition(index, section)
+            child_records, child_bodies = [], []
+            for cr, cb, _, _ in assisted_map(verified_partition,
+                    [(index, section, c, frozenset({section})) for c in children]):
+                child_records.extend(cr)
+                child_bodies.extend(cb)
+            # First-page evidence is a coverage check, not independent proof
+            # that an upstream roster is exhaustive. If it disagrees, retain
+            # the verified prefix path; all successful pages are cached.
+            if not child_records or not _catalog_skus(bodies) <= _catalog_skus(child_bodies):
+                return verified_partition(index, section)
+            print("CATALOG_FIRST_PAGE_CHILDREN=" + json.dumps({
+                "store_uuid": store_uuid, "section_uuid": section,
+                "children": len(children), "first_page_skus": len(_catalog_skus(bodies)),
+                "child_unique_skus": len(_catalog_skus(child_bodies)),
+            }), flush=True)
+            return child_records, child_bodies, "first_page_native_children", len(children)
 
         def add(index, section, records, bodies, mode, children):
             skus = _catalog_skus(bodies)
@@ -765,6 +787,7 @@ def capture_catalog(session, store_uuid, base_data, root, headers, capture_respo
                 "item_occurrences": sum(r["item_count"] for r in records),
                 "unique_skus": len(skus), "mode": mode, "subsections": children,
                 "coverage_evidence": ("empty_boundary_bounded_scan" if bounded else
+                                      "first_page_subset_and_terminal_children" if mode == "first_page_native_children" else
                                       "observed_parent_subset_and_terminal_children" if children else
                                       "terminal_pagination"),
                 "terminal_has_more": bounded,
@@ -778,8 +801,15 @@ def capture_catalog(session, store_uuid, base_data, root, headers, capture_respo
             if paging.get("hasMore") is True or not section_uuids:
                 raise ValueError("Whole-store boundary nonempty; native category roster unavailable or incomplete")
             pairs = list(enumerate(section_uuids))
-            for (index, section), (records, bodies, mode, children) in zip(
-                    pairs, assisted_map(walk, pairs)):
+            partitions = assisted_map(walk, pairs)
+            observed = set().union(*(_catalog_skus(p[1]) for p in partitions))
+            if not _catalog_skus([whole[1]]) <= observed:
+                # Recheck the original prefix only for accelerated partitions;
+                # never claim a successful store when known SKUs are missing.
+                for i, ((index, section), part) in enumerate(zip(pairs, partitions)):
+                    if part[2] == "first_page_native_children":
+                        partitions[i] = verified_partition(index, section)
+            for (index, section), (records, bodies, mode, children) in zip(pairs, partitions):
                 add(index, section, records, bodies, mode, children)
             if not _catalog_skus([whole[1]]) <= unique:
                 raise RuntimeError("Native categories omitted whole-store boundary probe SKUs")
