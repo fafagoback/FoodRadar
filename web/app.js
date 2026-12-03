@@ -101,155 +101,23 @@ async function getCatalogClient() {
   return CATALOG_CLIENT;
 }
 
-// Per-tab session cache, not a full SQLite download. Save only successful
-// rendered pages, with their actual batch and geographic filter.
-const SNAPSHOT_KEY = 'foodradar-view-v1:' + (window.location?.pathname || '/');
-const SNAPSHOT_LIMIT = 750000;
-let DASHBOARD_SNAPSHOT = null;
-const SNAPSHOT_VIEWS = {
-  'tab-discounts': {prefix:'discount',fields:['discounts','discountsTotal','discountsHasNext','discountsPage'],render:()=>renderDiscounts(),page:'discountsPage',load:p=>fetchDiscounts(p)},
-  'tab-stores': {prefix:'store',fields:['filteredStores','storesTotal','storesHasNext','storesPage'],render:()=>renderNewStores(),page:'storesPage',load:p=>fetchNewStores(p)},
-  'tab-products': {prefix:'product',fields:['filteredProducts','productsTotal','productsHasNext','productsPage'],render:()=>renderNewProducts(),page:'productsPage',load:p=>fetchNewProducts(p)},
-  'tab-promos': {prefix:'promo',fields:['filteredPromotions','promosTotal','promosHasNext','promosPage'],render:()=>renderPromotions(),page:'promosPage',load:p=>fetchPromotions(p)},
-  'tab-global-search': {prefix:'global',fields:['globalProducts','globalTotalItems','globalTotalPages','globalHasNext','globalPage'],render:()=>renderGlobalProducts(),page:'globalPage',load:p=>fetchGlobalProducts(p)}
+// Shared fresh-document lifecycle (FR and FRT).
+// The only retained query results live in APP_STATE of this document.
+const DASHBOARD_VIEWS = {
+  'tab-discounts': 'discounts',
+  'tab-stores': 'new-stores',
+  'tab-products': 'new-products',
+  'tab-promos': 'promos',
+  'tab-global-search': 'global-products'
 };
-const SNAPSHOT_CONTROLS = {
-  discountMinPct:'discount-pct-select',discountMinSavings:'discount-savings-select',discountSearch:'discount-search-input',
-  storeSearch:'store-search-input',storeScope:'store-scope-select',storeCity:'store-city-select',
-  productSearch:'product-search-input',productDays:'product-days-select',productPrice:'product-price-select',productPromo:'product-promo-select',
-  promoSearch:'promo-search-input',promoType:'promo-type-select',
-  globalSearch:'global-search-input',globalCity:'global-city-select',globalDays:'global-days-select',
-  globalPrice:'global-price-select',globalPromo:'global-promo-select'
-};
-
-function dashboardScope() {
-  // FR is always the entire single-point dataset; reject old scoped snapshots.
-  return JSON.stringify([false,null,null,null]);
-}
-function hasDashboardSnapshot() {
-  return Boolean(DASHBOARD_SNAPSHOT && DASHBOARD_SNAPSHOT.scope===dashboardScope()
-    && DASHBOARD_SNAPSHOT.stats?.latest_batch && !window.FRT_DATA_PENDING);
-}
-function automaticPageRestore() {
-  return document.wasDiscarded===true ||
-    window.performance?.getEntriesByType?.('navigation')?.[0]?.type==='back_forward';
-}
-function writeDashboardSnapshot() {
-  if (!hasDashboardSnapshot()) return;
-  try {
-    const raw=JSON.stringify(DASHBOARD_SNAPSHOT);
-    if (raw.length<=SNAPSHOT_LIMIT) sessionStorage.setItem(SNAPSHOT_KEY,raw);
-    else sessionStorage.removeItem(SNAPSHOT_KEY);
-  } catch {}
-}
-function rememberActiveView() {
-  if (!hasDashboardSnapshot()) return;
-  if (DASHBOARD_SNAPSHOT.views[APP_STATE.currentTab]) {
-    DASHBOARD_SNAPSHOT.active=APP_STATE.currentTab;
-    writeDashboardSnapshot();
-  }
-}
-function rememberRenderedView(tab) {
-  const view=SNAPSHOT_VIEWS[tab];
-  if (!view || !hasDashboardSnapshot() ||
-      window.__FR_SQLITE_RELEASE__?.batch!==DASHBOARD_SNAPSHOT.stats.latest_batch) return;
-  const filters=Object.fromEntries(Object.entries(APP_STATE.filters).filter(([key])=>key.startsWith(view.prefix)));
-  const data=Object.fromEntries(view.fields.map(key=>[key,APP_STATE[key]]));
-  // JSON cloning avoids later mutation of a remembered rendered page.
-  DASHBOARD_SNAPSHOT.views[tab]=JSON.parse(JSON.stringify({filters,data}));
-  rememberActiveView();
-  writeDashboardSnapshot();
-}
-function rememberDashboard() {
-  const stats=APP_STATE.stats;
-  const release=window.__FR_SQLITE_RELEASE__;
-  const pointer=window.__FR_SQLITE_POINTER_META__;
-  if (!stats?.latest_batch || stats.intelligence_unavailable || release?.batch!==stats.latest_batch ||
-      pointer?.batch!==stats.latest_batch) return;
-  if (!hasDashboardSnapshot() || DASHBOARD_SNAPSHOT.stats.latest_batch!==stats.latest_batch) {
-    DASHBOARD_SNAPSHOT={scope:dashboardScope(),stats,meta:pointer,active:'tab-discounts',views:{}};
-  } else {
-    DASHBOARD_SNAPSHOT.stats=stats;
-    DASHBOARD_SNAPSHOT.meta=pointer;
-  }
-  rememberRenderedView('tab-discounts');
-}
-function restoreDashboardSnapshot() {
-  if (window.FRT_DATA_PENDING || !window.UBER_RADAR_CONFIG?.ENABLE_SQLITE) return false;
-  try {
-    const raw=sessionStorage.getItem(SNAPSHOT_KEY);
-    if (!raw || raw.length>SNAPSHOT_LIMIT) return false;
-    const snapshot=JSON.parse(raw);
-    if (snapshot?.scope!==dashboardScope() || !/^\d{14}$/.test(snapshot.stats?.latest_batch||'') ||
-        snapshot.stats.intelligence_unavailable || snapshot.meta?.batch!==snapshot.stats.latest_batch ||
-        !snapshot.views?.['tab-discounts']) return false;
-    const tabs=Object.keys(snapshot.views).filter(tab=>Object.hasOwn(SNAPSHOT_VIEWS,tab));
-    for (const tab of tabs) {
-      const view=SNAPSHOT_VIEWS[tab], saved=snapshot.views[tab];
-      if (!saved?.data || !Array.isArray(saved.data[view.fields[0]]) || saved.data[view.fields[0]].length>PAGE_SIZE ||
-          !Number.isInteger(saved.data[view.page]) || saved.data[view.page]<1) return false;
-      const savedPage = saved.data[view.page];
-      const savedTotal = saved.data[view.fields[1]];
-      if (validResultPage(savedPage, savedTotal) !== savedPage ||
-          (saved.data[view.fields[0]].length === 0 && savedTotal > 0)) return false;
-    }
-    DASHBOARD_SNAPSHOT=snapshot;
-    APP_STATE.loadedTabs=new Set(tabs);
-    for (const tab of tabs) {
-      const view=SNAPSHOT_VIEWS[tab], saved=snapshot.views[tab];
-      for (const key of view.fields) APP_STATE[key]=saved.data[key];
-      for (const [key,value] of Object.entries(saved.filters||{})) {
-        if (key.startsWith(view.prefix) && Object.hasOwn(APP_STATE.filters,key) &&
-            typeof value===typeof APP_STATE.filters[key]) APP_STATE.filters[key]=value;
-      }
-    }
-    for (const [key,id] of Object.entries(SNAPSHOT_CONTROLS)) {
-      const el=document.getElementById(id);
-      if (el) el.value=String(APP_STATE.filters[key]);
-    }
-    for (const {prefix} of Object.values(SNAPSHOT_VIEWS)) {
-      const value=APP_STATE.filters[prefix+'Sort'];
-      const select=document.getElementById(prefix+'-sort-select');
-      const button=document.getElementById(prefix+'-sort-direction');
-      if (!select||!button||!value) continue;
-      const special=['promo_first','promo_only'].includes(value);
-      const direction=value.endsWith('_desc')?'desc':'asc';
-      select.value=special?value:value.replace(/_(asc|desc)$/,'');
-      button.dataset.direction=direction;
-      button.disabled=special;
-      button.classList.toggle('opacity-50',special);
-      button.textContent=direction==='desc'?'↓ 倒序':'↑ 正序';
-    }
-    updateStatsUI(snapshot.stats);
-    for (const tab of tabs) SNAPSHOT_VIEWS[tab].render();
-    const active=tabs.includes(snapshot.active)?snapshot.active:'tab-discounts';
-    if (active!=='tab-discounts') switchTab(active);
-    // On an OS-discard/back-forward restart, keep the previously viewed
-    // immutable DB for later queries; explicit reload opens the latest DB.
-    if (automaticPageRestore()) window.__FR_RESTORE_SQLITE_META__=snapshot.meta;
-    return true;
-  } catch (err) {
-    console.warn('Unable to restore saved dashboard view:',err);
-    DASHBOARD_SNAPSHOT=null;
-    return false;
-  }
-}
-async function startDashboard() {
-  const restored=restoreDashboardSnapshot();
-  if (restored && automaticPageRestore()) return true;
-  const active=APP_STATE.currentTab;
-  const view=SNAPSHOT_VIEWS[active];
-  const page=view?APP_STATE[view.page]:1;
-  const ok=await loadDashboardData();
-  if (ok!==false && active!=='tab-discounts' && view) {
-    if (await view.load(page||1)!==false) APP_STATE.loadedTabs.add(active);
-  }
-  return ok;
-}
-
 const DASHBOARD_LOADING_IDS=['batch-time-text','stat-big-discounts','stat-max-savings',
   'stat-new-stores','stat-total-stores','stat-new-products','stat-promotions',
   'new-stores-counter','new-products-counter','promos-counter','global-counter','discounts-counter'];
+function dashboardScope() {
+  const f=APP_STATE.locationFilter;
+  return JSON.stringify([Boolean(f?.enabled),f?.enabled?Number(f.latitude):null,
+    f?.enabled?Number(f.longitude):null,f?.enabled?Number(f.radiusKm):null]);
+}
 function initDashboardLoading(){
   for(const id of DASHBOARD_LOADING_IDS){
     const el=document.getElementById(id);
@@ -259,6 +127,52 @@ function initDashboardLoading(){
     new MutationObserver(sync).observe(el,{childList:true,characterData:true,subtree:true});
   }
 }
+function setViewLoading(tab){
+  const prefix=DASHBOARD_VIEWS[tab];
+  if(!prefix)return;
+  const grid=document.getElementById(prefix+'-grid');
+  if(grid){
+    grid.style.opacity='1';
+    grid.setAttribute('aria-busy','true');
+    const row=document.createElement('tr'),td=document.createElement('td');
+    td.colSpan=grid.closest('table')?.tHead?.rows[0]?.cells.length||8;
+    td.className='py-12 text-center frt-loading-text';
+    td.textContent='讀取中…';
+    row.appendChild(td);
+    grid.replaceChildren(row);
+  }
+  document.getElementById(prefix+'-empty')?.classList.add('hidden');
+  const pagination=document.getElementById(prefix==='global-products'?'global-pagination':prefix+'-pagination');
+  if(pagination)pagination.replaceChildren();
+  const counter=document.getElementById(prefix==='global-products'?'global-counter':prefix+'-counter');
+  if(counter)counter.textContent='讀取中…';
+}
+function markDashboardLoading(){
+  for(const id of DASHBOARD_LOADING_IDS){
+    const el=document.getElementById(id);
+    if(el)el.textContent='讀取中…';
+  }
+  for(const tab of Object.keys(DASHBOARD_VIEWS))setViewLoading(tab);
+}
+async function startDashboard(){
+  // Discard the legacy persisted rendering once; never read or write it.
+  try{sessionStorage.removeItem('foodradar-view-v1:'+(window.location?.pathname||'/'));}catch{}
+  APP_STATE.loadedTabs.clear();
+  markDashboardLoading();
+  APP_STATE.loadedTabs.add('tab-discounts');
+  const task=async()=>{
+    try{
+      const ok=await loadDashboardData();
+      if(ok!==true)APP_STATE.loadedTabs.delete('tab-discounts');
+      return ok;
+    }catch(error){
+      APP_STATE.loadedTabs.delete('tab-discounts');
+      return showDatabaseUnavailable(error);
+    }
+  };
+  return typeof frtRunDashboard==='function'?frtRunDashboard(task):task();
+}
+// End shared fresh-document lifecycle.
 
 async function bootstrap() {
   if (window.__FR_ENTRY_READY__ && !await window.__FR_ENTRY_READY__) return;
@@ -278,19 +192,6 @@ if (document.readyState === 'loading') {
 function showDatabaseUnavailable(error, gridId) {
   console.error('FoodRadar dataset query failed:', error);
   if (!gridId) window.__FR_LAST_LOAD_ERROR__ = String(error?.message || error);
-  if (hasDashboardSnapshot()) {
-    const tab=Object.keys(SNAPSHOT_VIEWS).find(t=>({
-      'tab-discounts':'discounts-grid','tab-stores':'new-stores-grid',
-      'tab-products':'new-products-grid','tab-promos':'promos-grid',
-      'tab-global-search':'global-products-grid'
-    })[t]===gridId);
-    const saved=tab&&DASHBOARD_SNAPSHOT.views[tab];
-    const sameFilters=saved&&Object.entries(saved.filters).every(([k,v])=>APP_STATE.filters[k]===v);
-    if (!gridId || (sameFilters && APP_STATE[SNAPSHOT_VIEWS[tab].page]===saved.data[SNAPSHOT_VIEWS[tab].page])) {
-      showToast('更新失敗，保留原資料','請稍後按更新資料重試。','alert-triangle',4000);
-      return false;
-    }
-  }
   const message = /查詢範圍過大/.test(String(error?.message || ''))
     ? '搜尋範圍太廣，請增加關鍵字或縮小地區。'
     : '資料暫時無法載入，請稍後重新查詢。';
@@ -298,6 +199,9 @@ function showDatabaseUnavailable(error, gridId) {
     const el = document.getElementById(id);
     if (el) {
       el.style.opacity = '1';
+      el.removeAttribute('aria-busy');
+      const tab=Object.keys(DASHBOARD_VIEWS).find(t=>DASHBOARD_VIEWS[t]+'-grid'===id);
+      if(tab)APP_STATE.loadedTabs.delete(tab);
       el.innerHTML = '';
       if(el.tagName==='TBODY'){
         const row=document.createElement('tr'),td=document.createElement('td');
@@ -331,9 +235,6 @@ async function loadDashboardData() {
       minDiscount: APP_STATE.filters.discountMinPct,
       minSavings: APP_STATE.filters.discountMinSavings
     });
-    if (await fetchDiscounts(APP_STATE.discountsPage || 1) !== true) return false;
-    APP_STATE.discountsTotal = exactDiscountCount;
-    APP_STATE.loadedTabs = new Set(['tab-discounts']);
     updateStatsUI({
       latest_batch: meta.latest_batch,
       latest_batch_formatted: meta.latest_processed_at || formatBatchDate(meta.latest_batch),
@@ -346,13 +247,14 @@ async function loadDashboardData() {
       active_platform_promotions: Number(meta.active_platform_promotions || 0),
       total_monitored_stores: Number(meta.source_counts?.stores || 0),
       total_monitored_products: Number(meta.source_counts?.products || 0),
-      big_discounts_count: Number(APP_STATE.discountsTotal || 0),
+      big_discounts_count: Number(exactDiscountCount),
       new_stores_count: Number(summary.stores || 0),
       new_products_count: Number(summary.newProducts || 0),
       promotions_count: Number(summary.promotions || 0),
       max_savings_twd: Number(summary.maxSavings || 0)
     });
-    rememberDashboard();
+    if (await fetchDiscounts(APP_STATE.discountsPage || 1) !== true) return false;
+    APP_STATE.loadedTabs.add('tab-discounts');
     return true;
   } catch (error) {
     return showDatabaseUnavailable(error);
@@ -410,6 +312,7 @@ function updateStatsUI(stats) {
 // 2. TAB 1: 今日大特價 (-30%+)
 // -----------------------------------------------------------------------------
 async function fetchDiscounts(page = 1) {
+  setViewLoading('tab-discounts');
   const requestId = ++discountsSearchSequence;
   APP_STATE.discountsPage = page;
   const { discountMinPct, discountMinSavings, discountSort, discountSearch } = APP_STATE.filters;
@@ -430,7 +333,6 @@ async function fetchDiscounts(page = 1) {
     APP_STATE.discountsTotal = response.total;
     APP_STATE.discountsHasNext = response.hasNext;
     renderDiscounts();
-    rememberRenderedView('tab-discounts');
     return true;
   } catch (err) {
     if (requestId !== discountsSearchSequence) return;
@@ -457,6 +359,7 @@ function renderPagedSection({
   renderCard
 }) {
   const container = document.getElementById(gridId);
+  container?.removeAttribute('aria-busy');
   const emptyView = document.getElementById(emptyId);
   const unknownTotal = rawTotal == null;
   const total = rawTotal ?? items.length;
@@ -630,6 +533,7 @@ function renderDiscounts() {
 // 3. TAB 2: 新進店家速報
 // -----------------------------------------------------------------------------
 async function fetchNewStores(page = 1) {
+  setViewLoading('tab-stores');
   const sequence = ++storeSearchSequence;
   APP_STATE.storesPage = page;
   const { storeSearch, storeCity, storeSort, storeScope } = APP_STATE.filters;
@@ -649,7 +553,6 @@ async function fetchNewStores(page = 1) {
     APP_STATE.storesTotal = result.total;
     APP_STATE.storesHasNext = result.hasNext;
     renderNewStores();
-    rememberRenderedView('tab-stores');
     return true;
   } catch (err) {
     if (sequence === storeSearchSequence) return showDatabaseUnavailable(err, 'new-stores-grid');
@@ -695,6 +598,7 @@ function renderNewStores() {
 // 4. TAB 3: 老店新菜推薦
 // -----------------------------------------------------------------------------
 async function fetchNewProducts(page = 1) {
+  setViewLoading('tab-products');
   const requestId = ++newProductsSearchSequence;
   APP_STATE.productsPage = page;
   const { productSearch, productSort, productDays, productPrice, productPromo } = APP_STATE.filters;
@@ -716,7 +620,6 @@ async function fetchNewProducts(page = 1) {
     APP_STATE.productsTotal = result.total;
     APP_STATE.productsHasNext = result.hasNext;
     renderNewProducts();
-    rememberRenderedView('tab-products');
     return true;
   } catch (err) {
     if (requestId === newProductsSearchSequence) return showDatabaseUnavailable(err, 'new-products-grid');
@@ -763,10 +666,11 @@ function renderNewProducts() {
 // 5. TAB 4: 折扣活動專區
 // -----------------------------------------------------------------------------
 async function fetchPromotions(page = 1) {
+  setViewLoading('tab-promos');
   const requestId = ++promotionsRequestSequence;
   const counter = document.getElementById('promos-counter');
   if (counter) {
-    counter.textContent = '載入中...';
+    counter.textContent = '讀取中…';
     counter.dataset.filterReady = 'false';
   }
   APP_STATE.promosPage = page;
@@ -791,7 +695,6 @@ async function fetchPromotions(page = 1) {
       counter.dataset.filterReady = 'true';
       counter.dataset.filterType = promoType || '全部';
     }
-    rememberRenderedView('tab-promos');
     return true;
   } catch (err) {
     if (requestId === promotionsRequestSequence) return showDatabaseUnavailable(err, 'promos-grid');
@@ -840,6 +743,7 @@ function renderPromotions() {
 // 6. TAB 5: 全庫商品即時檢索
 // -----------------------------------------------------------------------------
 async function fetchGlobalProducts(page = 1) {
+  setViewLoading('tab-global-search');
   const sequence = ++globalSearchSequence;
   APP_STATE.globalPage = page;
   const sortMode = APP_STATE.filters.globalSort || 'price_asc';
@@ -848,7 +752,6 @@ async function fetchGlobalProducts(page = 1) {
 
   try {
     const client = await getCatalogClient();
-    renderGlobalLoadingState(rawSearch || cityFilter);
     const updateExactCount = total => {
       if (sequence !== globalSearchSequence || APP_STATE.globalPage !== page || validResultPage(page, total) !== page) return;
       APP_STATE.globalTotalItems = total;
@@ -884,7 +787,6 @@ async function fetchGlobalProducts(page = 1) {
     APP_STATE.globalTotalPages = response.total === null ? page + (response.hasNext ? 1 : 0) : Math.max(1, Math.ceil(response.total / PAGE_SIZE));
     APP_STATE.globalHasNext = response.hasNext ?? (page * PAGE_SIZE < response.total);
     renderGlobalProducts();
-    rememberRenderedView('tab-global-search');
     return true;
   } catch (err) {
     if (sequence === globalSearchSequence) return showDatabaseUnavailable(err, 'global-products-grid');
@@ -896,18 +798,10 @@ function changeGlobalPage(page) {
   smoothScrollToTab('tab-global-search');
 }
 
-function renderGlobalLoadingState(rawSearch) {
-  const container = document.getElementById('global-products-grid');
-  if (!container) return;
-  container.style.opacity = '0.5';
-  container.innerHTML = '<tr><td colspan="8" class="py-12 text-center">正在搜尋完整商品庫…</td></tr>';
-  const pagination = document.getElementById('global-pagination');
-  if (pagination) pagination.innerHTML = '';
-}
-
 function renderGlobalProducts() {
   const container = document.getElementById('global-products-grid');
   if (!container) return;
+  container.removeAttribute('aria-busy');
   const items = APP_STATE.globalProducts || [];
   const totalItems = APP_STATE.globalTotalItems ?? null;
   container.style.opacity = '1';
@@ -975,7 +869,6 @@ function initEventListeners() {
       document.querySelectorAll('.tab-content').forEach(c => c.classList.add('hidden'));
       document.getElementById(target).classList.remove('hidden');
       APP_STATE.currentTab = target;
-      rememberActiveView();
 
       if (!APP_STATE.loadedTabs.has(target)) {
         APP_STATE.loadedTabs.add(target);
@@ -1008,7 +901,7 @@ function initEventListeners() {
     document.getElementById('store-city-select').value = '全部';
     document.getElementById('new-stores-grid').innerHTML = '';
     document.getElementById('new-stores-empty').classList.add('hidden');
-    document.getElementById('new-stores-counter').textContent = '載入中...';
+    document.getElementById('new-stores-counter').textContent = '讀取中…';
     APP_STATE.loadedTabs.delete('tab-stores');
     switchTab('tab-stores');
   });
@@ -1023,7 +916,7 @@ function initEventListeners() {
     document.getElementById('product-promo-select').value = 'all';
     document.getElementById('new-products-grid').innerHTML = '';
     document.getElementById('new-products-empty').classList.add('hidden');
-    document.getElementById('new-products-counter').textContent = '載入中...';
+    document.getElementById('new-products-counter').textContent = '讀取中…';
     APP_STATE.loadedTabs.delete('tab-products');
     switchTab('tab-products');
   });
@@ -1058,7 +951,7 @@ function initEventListeners() {
     APP_STATE.filters.storeScope = e.target.value;
     document.getElementById('new-stores-grid').innerHTML = '';
     document.getElementById('new-stores-empty').classList.add('hidden');
-    document.getElementById('new-stores-counter').textContent = '載入中...';
+    document.getElementById('new-stores-counter').textContent = '讀取中…';
     fetchNewStores(1);
   });
 
@@ -1112,10 +1005,8 @@ function initEventListeners() {
     fetchGlobalProducts(1);
   });
 
-  // Explicit user action is the only full-page refresh. A fresh document
-  // opens the latest immutable DB; the session snapshot paints immediately.
+  // A full-page refresh always opens the latest published immutable DB.
   document.getElementById('btn-refresh')?.addEventListener('click', () => {
-    writeDashboardSnapshot();
     window.location.reload();
   });
 
