@@ -6,6 +6,7 @@ from collections import defaultdict
 from contextlib import contextmanager
 from datetime import datetime
 import hashlib
+import math
 import json
 import os
 from pathlib import Path
@@ -230,6 +231,48 @@ def read_worker(archive, names, state, artifact, expected, writer, reports_dir):
     return worker, stores, selected_checks
 
 
+def valid_metric_number(value):
+    return type(value) in (int,float) and math.isfinite(value) and value>=0
+
+
+def prefer_final_metrics(summary, totals):
+    """Diagnostic sidecars must never block or falsify verified Raw publication."""
+    result=dict(summary)
+    result["final_metrics_available"]=False
+    if not totals:
+        return result
+    try:
+        identities={(m["attempt"],m["wave"]) for m in totals}
+        if len(identities)!=len(totals):
+            raise ValueError("Duplicate final worker metric identity")
+        categories={
+            "api":("requests","successes","rate_limit_events"),
+            "sb_queue":("rpc_calls","http_429","retry_seconds","http_seconds"),
+            "timing":("worker_seconds","claim_seconds","compression_cpu_wall_sum_seconds","artifact_upload_seconds"),
+        }
+        merged={}
+        for category,required in categories.items():
+            if any(not isinstance(m.get(category),dict) for m in totals):
+                raise ValueError("Invalid metric category "+category)
+            keys=set(required)
+            if category=="timing" and all("idle_queue_seconds" in m[category] for m in totals):
+                keys.add("idle_queue_seconds")
+            for k in keys:
+                if not all(valid_metric_number(m[category].get(k)) for m in totals):
+                    raise ValueError("Missing or invalid metric "+category+"/"+k)
+            merged[category]={k:round(sum(m[category][k] for m in totals),3) for k in keys}
+        if not all(type(m.get("artifact_uploads")) is int and m["artifact_uploads"]>=0 for m in totals):
+            raise ValueError("Invalid upload count")
+        uploads=sum(m["artifact_uploads"] for m in totals)
+        if uploads<summary.get("artifact_uploads",0) or any(merged["api"][k]<summary.get("api",{}).get(k,0) for k in categories["api"]):
+            raise ValueError("Final metrics incomplete relative to accepted checkpoints")
+        result.update(merged,artifact_uploads=uploads,final_metrics_available=True,
+                      public_ip=totals[-1].get("public_ip"))
+    except (ValueError,KeyError,TypeError,OverflowError) as exc:
+        print("CRAWL_METRICS_FALLBACK="+str(exc),flush=True)
+    return result
+
+
 def run(source_run_id=None):
     config = json.loads((ROOT / "config.json").read_text())
     current_run = os.environ["GITHUB_RUN_ID"]
@@ -355,7 +398,7 @@ def run(source_run_id=None):
                         verified_stores=len(owners), raw_bytes=writer.raw_bytes,
                         archive_bytes=archive_path.stat().st_size)
         if set(owners) != set(state["completed"]):
-            raise ValueError("Worker artifacts do not cover exactly the finalized successful stores")
+            raise ValueError("Worker artifacts do not cover exactly the finalized store records")
         # Failed stores get explicit manifest entries, never fabricated HTTP bodies.
         # Their empty index groups preserve the original roster and let DB tasks
         # quarantine these stores instead of treating them as absent or removed.
@@ -374,20 +417,7 @@ def run(source_run_id=None):
     archive_bytes = archive_path.stat().st_size
     for index in range(15):
         summary = worker_reports(reports_dir, state, index)
-        totals=final_metrics[index]
-        if totals:
-            # Exact final totals take precedence over partial checkpoint snapshots.
-            unique={(m['attempt'],m['wave']):m for m in totals}
-            if len(unique)==len(totals):
-                for category in ('api','sb_queue','timing'):
-                    keys=set().union(*(m.get(category,{}) for m in totals))
-                    summary[category]={k:round(sum(m[category][k] for m in totals),3)
-                                       for k in keys if all(type(m.get(category,{}).get(k)) in (int,float) for m in totals)
-                                       and k not in ('interval_seconds','cooldown_remaining_seconds')}
-                summary['artifact_uploads']=sum(m['artifact_uploads'] for m in totals)
-                summary['final_metrics_available']=True
-                summary['public_ip']=totals[-1].get('public_ip')
-        summary.setdefault('final_metrics_available',False)
+        summary = prefer_final_metrics(summary, final_metrics[index])
         folder = parts / f"foodradar-raw-shard-{index}"
         folder.mkdir(parents=True, exist_ok=False)
         # Only metadata is written; Raw is already inside the single archive.

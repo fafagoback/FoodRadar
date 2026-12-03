@@ -7,7 +7,7 @@ import live_crawl_worker as crawl
 import live_db_worker as db
 from dynamic_crawl import artifact as actual_artifact
 from raw_archive import FramedRawWriter,FramedRawReader
-from stream_ingest import read_worker
+from stream_ingest import read_worker, prefer_final_metrics
 from db_16 import merge_artifacts
 from test_db_store_result import SID,observation
 from db_store_result import compute_store
@@ -50,6 +50,23 @@ class FixturePool:
                     sid=row["store_uuid"];lease=self.running.pop(sid);assert lease["token"]==row["token"]
                     self.done[sid]={"status":"completed","store_uuid":sid,"result":{"artifact":name,"sha256":row["sha256"]}}
 class LiveArtifactTest(unittest.TestCase):
+    def test_final_metrics_include_tail_and_bad_sidecars_do_not_block(self):
+        checkpoint={"artifact_uploads":1,"api":{"requests":10,"successes":8,"rate_limit_events":1}}
+        final={"attempt":1,"wave":0,"artifact_uploads":2,
+               "api":{"requests":15,"successes":12,"rate_limit_events":2},
+               "sb_queue":{"rpc_calls":7,"http_429":0,"retry_seconds":0.0,"http_seconds":0.5},
+               "timing":{"worker_seconds":10.0,"claim_seconds":1.0,"compression_cpu_wall_sum_seconds":2.0,"artifact_upload_seconds":3.0}}
+        result=prefer_final_metrics(checkpoint,[final])
+        self.assertTrue(result["final_metrics_available"])
+        self.assertEqual(result["api"]["requests"],15)
+        self.assertEqual(result["timing"]["artifact_upload_seconds"],3)
+        for malformed in (dict(final,artifact_uploads="two"),dict(final,api={"requests":float("nan")}),dict(final,api=None),dict(final,artifact_uploads=0)):
+            result=prefer_final_metrics(checkpoint,[malformed])
+            self.assertFalse(result["final_metrics_available"])
+            self.assertEqual(result["api"],checkpoint["api"])
+        self.assertFalse(prefer_final_metrics(checkpoint,[final,final])["final_metrics_available"])
+
+
     def test_failed_http_capture_is_persisted_once_without_requeue(self):
         run="100";sha="a"*40;epoch="abcdef0123456789"
         with tempfile.TemporaryDirectory() as tmp,patch.dict(os.environ,{"GITHUB_RUN_ID":run,"GITHUB_SHA":sha,"GITHUB_RUN_ATTEMPT":"1","FR_CRAWL_WAVE":"0"}):

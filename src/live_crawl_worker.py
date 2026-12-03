@@ -110,14 +110,20 @@ def run(config,index,discovery_file):
         transport.close()
         evidence=root/"failed-evidence"
         if evidence.is_dir() and any(evidence.iterdir()):
-            artifact("upload",f"fr-failed-evidence-{state['epoch']}-{index}-a{attempt}-w{wave}",evidence)
+            try:
+                artifact("upload",f"fr-failed-evidence-{state['epoch']}-{index}-a{attempt}-w{wave}",evidence)
+            except Exception as exc:
+                print("LIVE_CRAWL_EVIDENCE_UNAVAILABLE="+str(exc),flush=True)
         # Save uncommitted local evidence separately on abnormal worker exit;
         # it is never counted as a durable published result.
         local=[p for p in root.iterdir() if p.is_dir() and p.name.startswith(("store-","batch-"))]
         if local:
-            recovery=root/"uncommitted-evidence";recovery.mkdir(exist_ok=True)
-            for folder in local:folder.rename(recovery/folder.name)
-            artifact("upload",f"fr-uncommitted-{state['epoch']}-{index}-a{attempt}-w{wave}",recovery)
+            try:
+                recovery=root/"uncommitted-evidence";recovery.mkdir(exist_ok=True)
+                for folder in local:folder.rename(recovery/folder.name)
+                artifact("upload",f"fr-uncommitted-{state['epoch']}-{index}-a{attempt}-w{wave}",recovery)
+            except Exception as exc:
+                print("LIVE_CRAWL_EVIDENCE_UNAVAILABLE="+str(exc),flush=True)
         # Metrics are diagnostic, never a new release gate. Preserve full
         # worker totals, including the final upload and zero-result workers.
         final={"run_id":state["run_id"],"source_sha":state["source_sha"],"epoch":state["epoch"],

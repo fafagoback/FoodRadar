@@ -73,6 +73,42 @@ class DistributionTests(unittest.TestCase):
             (part / "shard.json").write_text(json.dumps(meta), encoding="utf-8")
         return parts
 
+    def test_95_percent_merge_gate_inclusive_and_94_percent_rejected(self):
+        # Exercise the actual runner-16 merger, not just the arithmetic helper.
+        ids=[f"{n:08x}-0000-4000-8000-000000000000" for n in range(100)]
+        for failures in (5,6):
+            with self.subTest(failures=failures), tempfile.TemporaryDirectory() as temp:
+                root=Path(temp);parts=self.make_parts(root,ids)
+                bad=set(ids[-failures:])
+                for index in range(15):
+                    folder=parts/f"foodradar-raw-shard-{index}"
+                    path=folder/"shard.json";meta=json.loads(path.read_text())
+                    for row in meta["stores"]:
+                        sid=row["store_uuid"]
+                        if sid in bad:
+                            continue
+                        rel=f"stores/{sid}.body";body=b'{"data":{"title":"fixture"}}'
+                        target=folder/"raw"/rel
+                        target.parent.mkdir(exist_ok=True)
+                        target.write_bytes(body)
+                        meta["responses"][rel]=hashlib.sha256(body).hexdigest()
+                        row.update(success=True,response_path=rel,catalog_complete=True,
+                                   catalog_section_count=0,catalog_sections_finished=0,catalog_responses=[])
+                        row.pop("error",None)
+                    path.write_text(json.dumps(meta))
+                with patch("distributed_crawl.archive_and_upload") as upload:
+                    if failures==5:
+                        report=merge_shards({},parts,root=root,batch_override="20261203090000")
+                        self.assertTrue(report["partial_replayable"])
+                        self.assertEqual(report["verified_stores"],95)
+                        self.assertEqual(report["failed_stores"],5)
+                        self.assertTrue(upload.call_args.kwargs["partial_replayable"])
+                    else:
+                        with self.assertRaisesRegex(RuntimeError,"exceeds 5%"):
+                            merge_shards({},parts,root=root,batch_override="20261203090000")
+                        self.assertFalse(upload.call_args.kwargs["partial_replayable"])
+                    self.assertFalse(upload.call_args.args[4])
+
     def test_shared_feed_fails_if_original_http_body_was_changed(self):
         from distributed_crawl import load_shared_discovery
         with tempfile.TemporaryDirectory() as temp:
