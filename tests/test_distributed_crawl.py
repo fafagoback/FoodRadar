@@ -132,7 +132,7 @@ class DistributionTests(unittest.TestCase):
             # CI injects the real GITHUB_RUN_ID/GITHUB_SHA; fixture uses "local".
             # Make that environment explicit so this test reaches checksum logic.
             with patch.dict("os.environ", {"GITHUB_RUN_ID":"local",
-                                          "GITHUB_SHA":"local"}):
+                                          "GITHUB_SHA":"local", "FR_DISCOVERY_SCOPE":"single"}):
                 with self.assertRaisesRegex(ValueError,"checksum mismatch"):
                     load_shared_discovery(doc,{"latitude":25.12,"longitude":121.53},
                                           folder/"output",0)
