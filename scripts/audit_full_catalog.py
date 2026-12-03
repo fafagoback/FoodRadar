@@ -198,10 +198,11 @@ def audit_turso(latest_batch):
 
 def main():
     token=os.environ["HF_TOKEN"]
-    manifest_path=Path(hf_hub_download("hub-google/FoodRadar","Raw/latest.json",
+    repo=json.loads((ROOT/"config.json").read_text(encoding="utf-8"))["hf_repo_id"]
+    manifest_path=Path(hf_hub_download(repo,"Raw/latest.json",
                           repo_type="dataset",token=token))
     manifest=json.loads(manifest_path.read_text(encoding="utf-8"))
-    archive_path=Path(hf_hub_download("hub-google/FoodRadar",manifest["archive_path"],
+    archive_path=Path(hf_hub_download(repo,manifest["archive_path"],
                           repo_type="dataset",token=token))
     if hashlib.sha256(archive_path.read_bytes()).hexdigest()!=manifest["archive_sha256"]:
         raise AssertionError("HF archive SHA-256 differs from manifest")

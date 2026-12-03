@@ -52,6 +52,39 @@ class Session:
 
 
 class CatalogCompleteness(unittest.TestCase):
+    def test_grouped_categories_one_body_and_identical_items(self):
+        sid = "store"
+        base={"aisles":{"catalog":[{"catalogSectionUUID":x} for x in ("a","b","c","d")]}}
+        class GroupSession:
+            def __init__(self, bad=False):
+                self.calls=[];self.bad=bad
+            def post(self,url,json,headers,timeout):
+                ids=json["storeFilters"]["sectionUuids"];self.calls.append(ids)
+                actual=ids[:-1] if self.bad and len(ids)>1 else ids
+                return Response({"status":"success","data":{"catalog":[
+                    {"catalogSectionUUID":x,"payload":{"standardItemsPayload":{"catalogItems":[
+                        sample_item(x,"Item "+x,25900)]}}} for x in actual],
+                    "pagingInfo":{"hasMore":False,"offset":len(actual)}}})
+        def run(grouped,bad=False):
+            session=GroupSession(bad);saved={}
+            result=capture_catalog(session,sid,base,Path("."),{},lambda root,name,response:saved.update({name:response.obj}),grouped_catalog=grouped)
+            bodies=[saved[row["path"]] for row in result["catalog_responses"]]
+            items=[item for group in merge_catalog_pages(base,bodies)["catalogSectionsMap"]["v2_catalog"]
+                   for item in group["payload"]["standardItemsPayload"]["catalogItems"]]
+            return session.calls,result,items
+        single_calls,single,expected=run(False)
+        calls,result,items=run(True)
+        self.assertEqual(len(single_calls),4)
+        self.assertEqual(calls,[["a","b","c","d"]])
+        self.assertEqual(len(result["catalog_responses"]),1)
+        self.assertEqual(result["catalog_sections_finished"],4)
+        self.assertEqual(result["catalog_item_occurrences"],4)
+        self.assertEqual(items,expected)
+        fallback_calls,fallback,items=run(True,True)
+        self.assertEqual(len(fallback_calls),5)
+        self.assertEqual(len(fallback["catalog_responses"]),4)
+        self.assertEqual(items,expected)
+
     def test_native_aisles_can_recover_explicit_subsections(self):
         raw = {
             "sections": [{"uuid": "other", "subsectionUuids": ["wrong"]}],

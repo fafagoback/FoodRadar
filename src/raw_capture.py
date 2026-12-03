@@ -232,7 +232,10 @@ def archive_and_upload(root: Path, config: dict, batch: str,
         from release_policy import require_failure_budget
         require_failure_budget(len(failed), len(stores))
     folder = config["hf_folder"].strip("/")
-    if config["hf_repo_id"] not in ("hub-google/FoodRadar", "hub-google/Foodradar-TW") or folder != "Raw":
+    expected_repos = {"fr": "hub-google/FoodRadar", "frt": "hub-google/Foodradar-TW"}
+    configured = config.get("project")
+    if (config["hf_repo_id"] not in expected_repos.values() or folder != "Raw"
+            or (configured is not None and expected_repos.get(configured) != config["hf_repo_id"])):
         raise ValueError("Raw must go to dedicated FoodRadar/Foodradar-TW dataset /Raw")
     prefix = f"{folder}/{batch}"
     if (prepared_archive is None) != (verified_responses is None):

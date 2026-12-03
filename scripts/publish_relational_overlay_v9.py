@@ -7,7 +7,7 @@ from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"src"))
 from compact_web_v2 import INVENTORY_SOURCE,validate_compact_web_v2
 
-REPO="hub-google/FoodRadar"
+REPO=json.loads((Path(__file__).resolve().parents[1]/"config.json").read_text(encoding="utf-8"))["hf_repo_id"]
 POINTER="DB/preview.json"
 
 def digest(path):

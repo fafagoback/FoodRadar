@@ -86,11 +86,15 @@ def main(kind):
             add("近七日新增商品數", integer(summary["newProducts"]))
         if "promotions" in summary:
             add("促銷商品數", integer(summary["promotions"]))
-    title = {"ci": "品質測試", "crawl": "01｜資料爬取與更新",
+    config = read(Path(__file__).resolve().parents[1] / "config.json") or {}
+    is_frt = config.get("project") == "frt"
+    project_name = "FRT" if is_frt else "FoodRadar"
+    repo_name = "FoodRadar-TW" if is_frt else "FoodRadar"
+    title = {"ci": "品質測試", "crawl": ("01｜全台資料爬取與更新" if is_frt else "01｜資料爬取與更新"),
              "pages": "02｜網站部署"}[kind]
     add("本次執行編號", os.environ.get("GITHUB_RUN_NUMBER"))
     add("執行紀錄", "[開啟此次執行](https://github.com/" +
-        os.environ.get("GITHUB_REPOSITORY", "fafagoback/FoodRadar") +
+        os.environ.get("GITHUB_REPOSITORY", "fafagoback/" + repo_name) +
         "/actions/runs/" + os.environ.get("GITHUB_RUN_ID", "") + ")")
     if kind == "ci":
         path = Path("action-reports/python-tests.log")
@@ -189,9 +193,9 @@ def main(kind):
         complete = deploy == "success"
         add("最終部署結論", "**網站已成功部署**" if complete else
             "**網站未成功部署**")
-        add("網站網址", "[開啟 FoodRadar](https://fafagoback.github.io/FoodRadar/)")
+        add("網站網址", f"[開啟 {repo_name}](https://fafagoback.github.io/{repo_name}/)")
         messages.append("網站發布及線上版號核對成功，即判定部署成功。")
-    lines = ["## FoodRadar " + title, "", "| 指標 | 實際結果 |", "|---|---|"]
+    lines = ["## " + project_name + " " + title, "", "| 指標 | 實際結果 |", "|---|---|"]
     lines.extend("| " + key + " | " + value + " |" for key, value in rows)
     if messages:
         lines.extend(["", "### 補充說明"])

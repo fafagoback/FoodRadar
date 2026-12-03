@@ -166,7 +166,7 @@ class BatchCrawlTests(unittest.TestCase):
 
     def test_workflow_uses_live_worker_and_no_old_cleanup_job(self):
         text = (ROOT/".github/workflows/crawl.yml").read_text()
-        first = text.split("  crawl_shard:",1)[1].split("  plan_recovery:",1)[0]
+        first = text.split("  crawl_shard:",1)[1].split("  ingest:",1)[0]
         self.assertIn("uses: ./.github/actions/fr-dynamic-crawl",first)
         self.assertIn("phase: crawl",first)
         self.assertNotIn("uses: actions/upload-artifact@v4",first)

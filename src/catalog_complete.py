@@ -192,7 +192,7 @@ def _catalog_skus(raw_bodies):
 def capture_catalog(session, store_uuid, base_data, root, headers, capture_response, store_attempt=1,
                     session_factory=None, section_workers=1, refresh_native_metadata=None,
                     section_indices=None, subsection_path=None, defer_children=None,
-                    promote_store=None, deferred_roster=None):
+                    promote_store=None, deferred_roster=None, grouped_catalog=False):
     """Fetch every native category; split deep failing categories by real subsections.
 
     Uber's getCatalogPresentationV2 can return HTTP 200 + status=failure /
@@ -541,6 +541,70 @@ def capture_catalog(session, store_uuid, base_data, root, headers, capture_respo
         }), flush=True)
         return child_records, child_bodies, "native_children_before_deep_offset", len(children)
 
+    def try_group(pairs_to_group):
+        """One original HTTP body; only accept explicit terminal coverage.
+        
+        Unknown category ownership, missing/empty groups, ambiguous SKU IDs
+        or additional pages all fall back to the established single-section
+        path. This feature remains opt-in until live equivalence is verified.
+        """
+        requested = [section for _, section in pairs_to_group]
+        payload = {"sortAndFilters": None, "storeFilters": {
+            "storeUuid": store_uuid, "sectionUuids": requested, "subsectionUuids": None},
+            "pagingInfo": {"enabled": True, "offset": 0}, "source": "NV_L2_CATALOG"}
+        first, last = pairs_to_group[0][0], pairs_to_group[-1][0]
+        try:
+            global_limiter.wait()
+            resp = session.post(CATALOG_API, json=payload, headers=headers, timeout=30)
+            relative = (f"catalog/{store_uuid}/store-attempt-{store_attempt:02d}-"
+                        f"group-{first:03d}-{last:03d}-offset-000000-status-{resp.status_code}.body")
+            capture_response(root, relative, resp)
+            _check_rate_limit(resp, None, 1)
+            if resp.status_code != 200:
+                return {}
+            body = resp.json()
+            _check_rate_limit(resp, body, 1)
+            data, entries = _catalog_entries(body)
+            global_limiter.record_success()
+            if data["pagingInfo"]["hasMore"]:
+                return {}
+            scoped = {sid: [] for sid in requested}
+            for entry in entries:
+                if not isinstance(entry, dict):
+                    return {}
+                section = entry.get("catalogSectionUUID") or entry.get("sectionUuid")
+                standard = (entry.get("payload") or {}).get("standardItemsPayload") or {}
+                items = standard.get("catalogItems") or []
+                if not isinstance(items, list):
+                    return {}
+                if not items:
+                    continue
+                if section not in scoped or any(not isinstance(item, dict) or
+                        not (item.get("uuid") or item.get("itemUuid") or item.get("id")) for item in items):
+                    return {}
+                scoped[section].append(entry)
+            if any(not groups for groups in scoped.values()):
+                return {}
+            bodies = {sid: {"status":"success","data":{"catalog":groups,
+                "pagingInfo":data["pagingInfo"]}} for sid,groups in scoped.items()}
+            # Require any visible native preview SKUs to remain present.
+            for sid in requested:
+                preview = (base_data.get("catalogSectionsMap") or {}).get(sid, [])
+                if isinstance(preview, dict):
+                    preview = [preview]
+                if isinstance(preview, list):
+                    known = _catalog_skus([{"data":{"catalog":preview,"pagingInfo":{"hasMore":False}}}])
+                    if not known <= _catalog_skus([bodies[sid]]):
+                        return {}
+            record = {"path": relative, "section_uuid": requested[0],
+                      "section_uuids": requested, "subsection_uuid": None,
+                      "section_index": first, "page": 0, "offset": 0,
+                      "item_count": _item_count(entries), "request_payload": payload}
+            return {sid: ([record], [bodies[sid]], "grouped_terminal", 0) for sid in requested}
+        except (requests.RequestException, ValueError):
+            # Rate limit state is shared; fallback still honors Retry-After.
+            return {}
+
     responses, section_reports = [], []
     response_paths, unique_skus = set(), set()
     def capture_section(pair):
@@ -565,6 +629,18 @@ def capture_catalog(session, store_uuid, base_data, root, headers, capture_respo
         if not wanted or not wanted <= set(range(len(pairs))):
             raise ValueError("Invalid native category indices")
         pairs = [p for p in pairs if p[0] in wanted]
+    grouped_partitions = {}
+    if (grouped_catalog and not target_path and defer_children is None and promote_store is None
+            and section_indices is None and section_workers == 1):
+        eligible = [pair for pair in pairs if not _subsections_for(base_data, pair[1])]
+        for start in range(0, len(eligible), 4):
+            candidates = eligible[start:start+4]
+            if len(candidates) < 2:
+                continue
+            verified = try_group(candidates)
+            if not verified:
+                break  # unsupported or large group: avoid repeated extra probes for this store
+            grouped_partitions.update(verified)
     # Different native sections can overlap network wait, never bypass shared
     # request pacing, and each pagination chain remains strictly sequential.
     if (session_factory is not None and section_workers > 1 and len(pairs) > 1
@@ -574,7 +650,7 @@ def capture_catalog(session, store_uuid, base_data, root, headers, capture_respo
     else:
         partitions = []
         for i, pair in enumerate(pairs):
-            part = capture_section(pair)
+            part = grouped_partitions.get(pair[1]) or capture_section(pair)
             if part[2] == "promote_store":
                 deferred_roster = [s for _,s in pairs[i:]]
                 promote_store(deferred_roster)
@@ -595,7 +671,8 @@ def capture_catalog(session, store_uuid, base_data, root, headers, capture_respo
         section_reports.append({
             "section_uuid": section_uuid,
             "pages": len(records),
-            "item_occurrences": sum(x["item_count"] for x in records),
+            "item_occurrences": (sum(_item_count(_catalog_entries(b)[1]) for b in bodies)
+                                 if mode == "grouped_terminal" else sum(x["item_count"] for x in records)),
             "unique_skus": len(section_skus),
             "coverage_evidence": ("observed_parent_subset_and_terminal_children"
                                   if children_count else "terminal_pagination"),

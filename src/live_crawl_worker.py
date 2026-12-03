@@ -29,7 +29,8 @@ def run(config,index,discovery_file):
         sid=lease["sid"];folder=root/("store-"+lease["token"]);raw=folder/"raw";raw.mkdir(parents=True)
         start=time.monotonic()
         try:
-            result=fetch_store_raw(discovered[sid],raw,session_factory=transport.session)
+            result=fetch_store_raw(discovered[sid],raw,session_factory=transport.session,
+                                   catalog_options={"grouped_catalog": config.get("catalog_grouping",False) is True})
             # HTTP retry budget is exhausted inside fetch_store_raw. Preserve
             # the actual failure and HTTP bodies rather than re-crawling it.
             if result.get("success") is not True:

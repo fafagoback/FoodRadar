@@ -69,6 +69,7 @@ jobs:
           python -m unittest discover -s tests -p 'test_parallel_worker_slots.py' -v
           python -m unittest discover -s tests -p 'test_batch_crawl.py' -v
           python -m unittest discover -s tests -p 'test_live_pool_worker.py' -v
+          python -m unittest discover -s tests -p 'test_release_policy.py' -v
           python -m unittest discover -s tests -p 'test_live_artifact_workers.py' -v
           python -m unittest discover -s tests -p 'test_resume_pool_identity.py' -v
           python -m unittest discover -s tests -p 'test_catalog_complete.py' -v

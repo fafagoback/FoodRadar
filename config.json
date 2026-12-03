@@ -8,5 +8,6 @@
   "hf_folder": "Raw",
   "discovery_scope": "single",
   "discovery_grid_spacing": 0.04,
-  "hf_raw_retention_days": 60
+  "hf_raw_retention_days": 60,
+  "catalog_grouping": false
 }

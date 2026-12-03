@@ -13,7 +13,7 @@ from huggingface_hub import HfApi, CommitOperationDelete, hf_hub_download
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from raw_capture import documents_from_hf_raw
 
-REPO = "hub-google/FoodRadar"
+REPO = json.loads((Path(__file__).resolve().parents[1]/"config.json").read_text(encoding="utf-8"))["hf_repo_id"]
 
 def paths(batch):
     if not re.fullmatch(r"\d{14}", batch):

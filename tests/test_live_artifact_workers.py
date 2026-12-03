@@ -50,6 +50,20 @@ class FixturePool:
                     sid=row["store_uuid"];lease=self.running.pop(sid);assert lease["token"]==row["token"]
                     self.done[sid]={"status":"completed","store_uuid":sid,"result":{"artifact":name,"sha256":row["sha256"]}}
 class LiveArtifactTest(unittest.TestCase):
+    def test_failed_http_capture_is_persisted_once_without_requeue(self):
+        run="100";sha="a"*40;epoch="abcdef0123456789"
+        with tempfile.TemporaryDirectory() as tmp,patch.dict(os.environ,{"GITHUB_RUN_ID":run,"GITHUB_SHA":sha,"GITHUB_RUN_ATTEMPT":"1","FR_CRAWL_WAVE":"0"}):
+            root=Path(tmp);pool=FixturePool([SID],run,sha,epoch);saved=root/"saved";saved.mkdir()
+            def store_artifact(op,name,target):
+                shutil.copytree(target,saved/name);return {"id":1}
+            def fetch(item,raw,**kw):
+                return {"store_uuid":SID,"store_url":"https://www.ubereats.com/tw/store/a/"+SID,"success":False,"error":"HTTP 403"}
+            with patch.object(crawl,"ROOT",root),patch.object(crawl,"shared_identity",return_value=({"stores":[{"store_uuid":SID}]},epoch,[SID])),patch.object(crawl,"runtime_queue",return_value=pool),patch.object(crawl,"verify_queue"),patch.object(crawl,"public_ip",return_value="fixture"),patch.object(crawl,"fetch_store_raw",side_effect=fetch) as call,patch.object(crawl,"artifact",side_effect=store_artifact),patch.object(crawl,"global_limiter") as limiter:
+                limiter.snapshot.return_value={"cooldown_remaining_seconds":0}
+                crawl.run({},0,root/"roster.json")
+            self.assertEqual(call.call_count,1)
+            task=next(saved.rglob("task.json"))
+            self.assertFalse(json.loads(task.read_text())["store"]["success"])
     def test_crawl_checkpoint_to_local_db_to_merge(self):
         run=os.environ.get("GITHUB_RUN_ID","100")
         sha=os.environ.get("GITHUB_SHA","a"*40);epoch="abcdef0123456789"
