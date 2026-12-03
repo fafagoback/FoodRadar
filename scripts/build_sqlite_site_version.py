@@ -43,75 +43,59 @@ def version_assets(web):
     return tag
 
 def build_fixed_entry(web):
-    """Publish one fixed entry and one fixed page; never redirect the address bar."""
+    """Render the full homepage immediately; check for newer releases in the background."""
     index=web/"index.html"
     page=index.read_text(encoding="utf-8")
-    # Both the current FR and the pinned FRT layout have this entry contract.
     pattern=r"(?ms)^\s*<script>\s*// Check exactly once on a new document.*?^\s*</script>"
     old=re.search(pattern,page)
     if old is None:raise ValueError("Missing version entry contract")
     version=re.search(r"window\.__APP_LOAD_TIME__\s*=\s*'([a-zA-Z0-9_-]+)'",old.group(0))
     if version is None:raise ValueError("Missing release version")
     marker='<script>window.__APP_LOAD_TIME__ = '+json.dumps(version.group(1))+'; window.__FR_ENTRY_READY__ = Promise.resolve(true);</script>'
-    page=page[:old.start()]+"\n  "+marker+page[old.end():]
-    # The actual site keeps its HTML, layout, scripts and SEO unchanged.
-    (web/"site.html").write_text(page,encoding="utf-8")
-    head=page.split("</head>",1)[0]
-    metadata="\n".join(re.findall(r'(?is)<title>.*?</title>|<meta\b[^>]*>|<link\b[^>]*rel="canonical"[^>]*>|<script type="application/ld\+json">.*?</script>',head))
-    seo=re.search(r"(?s)<!-- FOODRADAR SEO INFO START -->.*?<!-- FOODRADAR SEO INFO END -->",page)
-    loader="""<script>
-(async function(){
-  // Remove legacy cache-busting parameters only; normal visits never change URL.
+    check="""<script>
+(function(){
   const clean=new URL(location.href);
   if(clean.searchParams.has('_frv')||clean.searchParams.has('_frt')){
     clean.searchParams.delete('_frv');clean.searchParams.delete('_frt');
     history.replaceState(history.state,'',clean.href);
   }
-  const request=async (url,cache)=>{
+  // Never block first paint or app bootstrap on the release endpoint.
+  window.addEventListener('load',async function(){
     const controller=new AbortController();
-    const timer=setTimeout(()=>controller.abort(),15000);
+    const timer=setTimeout(()=>controller.abort(),3000);
     try{
-      const response=await fetch(url,{cache,signal:controller.signal});
-      if(!response.ok)throw Error('HTTP '+response.status);
-      return await response.text();
+      const url=new URL('version.json',location.href);
+      url.searchParams.set('_t',String(Date.now()));
+      const response=await fetch(url,{cache:'no-store',signal:controller.signal});
+      if(!response.ok)return;
+      const latest=(await response.json()).version;
+      if(typeof latest!=='string'||!/^[a-zA-Z0-9_-]{1,100}$/.test(latest))return;
+      const key='foodradar:reload:'+location.pathname;
+      const attempted=sessionStorage.getItem(key);
+      if(latest===window.__APP_LOAD_TIME__){
+        sessionStorage.removeItem(key);
+        return;
+      }
+      // A CDN may briefly serve different releases. Reload at most once per
+      // target in this tab; never change the URL or replace the document.
+      if(attempted===latest)return;
+      sessionStorage.setItem(key,latest);
+      location.reload();
+    }catch(_){
+      // A failed check or unavailable session storage must not block the site.
     }finally{clearTimeout(timer);}
-  };
-  const versionURL=new URL('version.json',location.href);
-  versionURL.searchParams.set('_t',String(Date.now()));
-  let version=null;
-  try{
-    const info=JSON.parse(await request(versionURL,'no-store'));
-    if(typeof info.version==='string'&&/^[a-zA-Z0-9_-]{1,100}$/.test(info.version))version=info.version;
-  }catch(_){}
-  const pageURL=new URL('site.html',location.href);
-  if(version)pageURL.searchParams.set('v',version);
-  else pageURL.searchParams.set('_t',String(Date.now()));
-  const matches=text=>{
-    const match=text.match(/window\\.__APP_LOAD_TIME__\\s*=\\s*"([a-zA-Z0-9_-]+)"/);
-    return !!match&&(!version||match[1]===version);
-  };
-  try{
-    let html=await request(pageURL,version?'default':'no-store');
-    if(!matches(html)){
-      pageURL.searchParams.set('_t',String(Date.now()));
-      html=await request(pageURL,'no-store');
-    }
-    if(!matches(html))throw Error('Release not yet available');
-    // The entry has no application scripts, so the new document runs them once.
-    // Explicit open/write/close preserves the top-level URL and HTML script order.
-    document.open();document.write(html);document.close();
-  }catch(error){
-    const status=document.getElementById('fr-entry-status');
-    status.textContent='網站暫時無法載入，請按重新整理。';
-    console.error('FoodRadar entry:',error);
-  }
+  },{once:true});
 })();
 </script>"""
-    shell=('<!DOCTYPE html>\n<html lang="zh-TW"><head>\n'+metadata+
-           '\n</head><body><main><p id="fr-entry-status" role="status">網站載入中…</p>'+
-           (seo.group(0) if seo else '')+'</main><noscript>請啟用 JavaScript。</noscript>'+
-           loader+'</body></html>\n')
-    index.write_text(shell,encoding="utf-8")
+    page=page[:old.start()]+"\n  "+marker+"\n  "+check+page[old.end():]
+    index.write_text(page,encoding="utf-8")
+    # Compatibility for previously cached loader-only index.html documents.
+    # New documents never request site.html; it is only a legacy fallback.
+    (web/"site.html").write_text(page,encoding="utf-8")
+    # Cloudflare Pages can revalidate the entry; GitHub Pages ignores _headers.
+    headers=web/"_headers"
+    if not headers.exists():
+        headers.write_text("/\n  Cache-Control: no-cache\n/index.html\n  Cache-Control: no-cache\n/version.json\n  Cache-Control: no-cache\n/site.html\n  Cache-Control: no-cache\n",encoding="utf-8")
 
 def prepare(db_batch,web):
     if len(db_batch)!=14 or not db_batch.isdecimal():raise ValueError("Invalid immutable crawl batch")
