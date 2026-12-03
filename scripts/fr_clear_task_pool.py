@@ -37,10 +37,9 @@ def main():
     }, b"{}")
     if (str(result.get("run_id")) != os.environ["GITHUB_RUN_ID"]
             or int(result.get("run_attempt", 0)) != int(os.environ["GITHUB_RUN_ATTEMPT"])
-            or type(result.get("deleted")) is not int or result["deleted"] < 0
-            or type(result.get("deleted_db")) is not int or result["deleted_db"]<0):
+            or result.get("cleared") is not True):
         raise RuntimeError("Unexpected SB task-pool clear confirmation")
-    message = f"已清除爬蟲 {result['deleted']} 筆、DB {result['deleted_db']} 筆 SB 任務；保留表結構"
+    message = "已清空爬蟲及 DB 的 SB 任務池；保留表結構"
     print(message)
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
     if summary:

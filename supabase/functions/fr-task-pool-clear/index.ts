@@ -25,7 +25,7 @@ Deno.serve(async (req) => {
   if (String(claims.repository_id) !== "1406536272" ||
       claims.workflow_ref !== workflow || claims.ref !== "refs/heads/main" ||
       !["push","schedule","workflow_dispatch"].includes(String(claims.event_name)) ||
-      !/^\d+$/.test(run) || !Number.isSafeInteger(attempt) || attempt < 1) {
+      !/^\d+$/.test(run) || attempt !== 1) {
     return json({error:"workflow_not_authorized"},403);
   }
   const url = Deno.env.get("SUPABASE_URL");
@@ -39,10 +39,10 @@ Deno.serve(async (req) => {
     });
     if (!response.ok) {
       console.error("FR pool reset RPC status",response.status);
-      return json({error:"pool_reset_rejected"},409);
+      return json({error:"pool_reset_failed"},503);
     }
     const result=await response.json();
-    if (!Number.isSafeInteger(result.deleted) || !Number.isSafeInteger(result.deleted_db) || result.run_id!==run || result.run_attempt!==attempt) return json({error:"invalid_reset_result"},502);
+    if (result.cleared!==true || result.run_id!==run || result.run_attempt!==attempt) return json({error:"invalid_reset_result"},502);
     return json(result);
   } catch {
     return json({error:"pool_reset_unavailable"},503);
