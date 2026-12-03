@@ -22,7 +22,7 @@
 ## 2026-11-09 每日三軌查核及全店驗收契約（最新補充）
 
 - **不得以單一品牌作為驗收範圍**：哈根達斯只是漏抓案例。每天對同一固定配送點下，最新成功 HF Raw 批次包含的**每一間店、每一款原生 UUID 商品、每一個分頁及原生價格**進行對帳；不得宣稱知道 Uber Eats 沒有向 API 公開的隱藏商品。
-- **採集主流程（A）**：既有 GitHub Actions `getFeedV1 → getStoreV1 → getCatalogPresentationV2`，按 `hasMore/offset` 遍歷完整回應、SHA-256 無損封存 HF Raw。每店商品按原生 UUID 去重，不可拿含重複分類的出現次數冒充不同商品數。
+- **採集主流程（A）**：既有 GitHub Actions `getFeedV1 → getStoreV1 → getCatalogPresentationV2`，每間正常店家先取 V1，再以 V2 `offset=1000` 探測整店；空頁從 0 正常翻頁至終止或上限，有商品才拆原生父分類；父分類採相同探測，已有原生子分類清單且邊界商品獲涵蓋時直接讀子分類。SHA-256 無損封存 HF Raw。每店商品按原生 UUID 去重，不可拿含重複分類的出現次數冒充不同商品數。
 - **第二種真正獨立的網頁畫面查核（B，2026-11-09 已在 GitHub Actions 實跑）**：使用 Playwright **WebKit（Safari 核心）**實際開啟 Uber Eats 商店，讀取瀏覽器畫面上 `data-testid="store-item-<UUID>"` 商品卡、商品圖片 alt 商品名稱、可見標價；點擊每個 `role=tab` 分類，持續捲動收集出現的商品。**禁止讀取 `__REACT_QUERY_STATE__`、禁止以另一份 `getStoreV1` API JSON 充當網頁資料，也不能使用 HF/Turso 當 B 輸入。** Chromium 先前受 403 阻擋，實測 WebKit 及 Firefox 均可在 GitHub 開啟好市多、全聯、優市三家店 HTTP 200 且讀到真實商品卡。真正同一次 A/B 逐 UUID 比對（只走前兩個分類）：好市多 API 123／UI 167／UI 獨有 66；全聯 API 515／UI 255／UI 獨有 60；優市 API 1032／UI 374／UI 獨有 57。共 **183 款 UI 獨有 SKU**；另有 1 款價格原生 cents 差 1（須確認浮點顯示四捨五入）。第二種確實找到第一種未收錄的商品，但只看兩個分類尚非全店掃描，不能宣稱 100% 涵蓋；每日正式 B 預設試圖遍歷所有分類並維持不完整標記，不得將比對自動修正為 A 的值。GitHub 實測紀錄：`42589395192`。
 - **全資料層稽核（額外、不可冒充第二來源）**：`scripts/audit_full_catalog.py` 從 HF `Raw/latest.json` 下載原始封存，檢驗封存 SHA-256、所有 HTTP body、店家與頁數、每一個 SKU 有無從原始回應遺失於 ETL、價格換算一致性，再核對正式 Turso `latest_batch`。這是資料**傳遞完整性**，不是獨立驗證 Uber 當天的全部品項。
 - **排程**：台灣時間每日 04:00 先執行 `.github/workflows/daily-dual-audit.yml` 產出 API 與網頁 DOM 兩軌差異，以及全批次資料層報告；06:15 使用既有「排隊怪獸」LINE OA `hub-google/LINE/.github/workflows/foodradar-daily-line-report.yml` 推送，再於 06:30 進入正式爬蟲（GitHub Actions 可能延遲，通知須明示報告日期）。LINE 僅能推送給明確設定的 `REPORT_LINE_USER_ID` **或**透過「排隊怪獸」平台 OA 傳送「訂閱FoodRadar」明確同意訂閱的用戶（以簽章驗證的 LINE webhook 存在 RLS 私有資料表，HMAC 認證取回訂閱收件人）；使用者傳送「取消FoodRadar訂閱」停止。當沒有收件人時必須失敗並提示，**不得廣播所有 OA 顧客**。
@@ -35,7 +35,7 @@
 ## 2026-11-09 最新契約（優先於下方歷史條款）
 
 1. **業務邏輯不改**：維持平台促銷、同品買 X 送 Y 實質單價、七日內最高有效實質單價比較、實質降幅 ≥30%、新品與新店的既有定義；平台刪除線價絕不當成七日歷史最高價。
-2. **僅保留三支 GitHub Actions 已實測 API**：`getFeedV1` 發現指定配送座標店家；`getStoreV1` 取得店家狀態及 `aisles.catalogSectionUUID`；`getCatalogPresentationV2` 一次查詢多分類並沿 `pagingInfo.offset` 迭代至 `hasMore=false`，不得只抓第一頁。跨分類同 SKU 按 `store_uuid+product_uuid` 去重。
+2. **僅保留三支 GitHub Actions 已實測 API**：`getFeedV1` 發現指定配送座標店家；`getStoreV1` 取得店家狀態及 `aisles.catalogSectionUUID`；`getCatalogPresentationV2` 依當次成功的 `offset=1000` 回應分流，正常翻頁使用原生 `pagingInfo.offset`，絕不請求大於 1000 的 offset；無完整原生分類清單不得猜測 UUID。跨分類同 SKU 按 `store_uuid+product_uuid` 去重。
 3. **HF 僅原始回應**：每份 HTTP body 以原始位元組加到無損壓縮檔，不修改、不正規化、不覆寫；保存失敗回應及所有重試，外層重試與內層分頁的路徑必須唯一。只有完整所有店家及分頁、上傳並重新下載 SHA-256 驗證均通過的批次才能更新 `Raw/latest.json` 並進入 DB。
 4. **Turso 只存網頁需要的衍生欄位**：`products.catalog_web`（精簡 JSON）與 `web_products.card` 包含商品圖片網址、平台刪除線價、原生活動 ID/類型、另有滿額活動文字、商品售罄/可售狀態、所有分類 UUID。**不得儲存另一份完整 API JSON 到 Turso**；原始證據只在 HF Raw。
 5. **三套價格嚴格分離**：`price` 是平台現在標價；`display_original_price` 是平台刪除線參考價；`seven_day_reference_price` 是 FoodRadar 真正觀測到的過去七日最高有效實質單價。買送與單品折價由 `verified_prices.py` 根據原生數值計算。滿額折抵只有文案與活動 ID，**不攤提到單品價格**。
@@ -63,7 +63,7 @@
 ### 2026-11-09 原生分類 API 空頁兼容（已實測）
 
 - GitHub 真實 HF Raw 批次 `20261109105106` 發現 4/523 間店的 `getCatalogPresentationV2` 回應為 **HTTP 200、`data.catalog=null`**，同時具有合法 `data.pagingInfo.hasMore`。其中三間是 `hasMore=false` 的末頁，一間是 `hasMore=true` 且 `offset` 持續前進的中途空頁；**這不是 HTTP 失敗或找不到店家**。
-- 只有在回應明確具有 `catalog` 欄位且 `pagingInfo.hasMore` 為布林值時，才將 `catalog=null` 視為「本頁 0 筆」，仍要原封不動存 HF Raw；`hasMore=true` 時下一個 `offset` 必須嚴格增加，`hasMore=false` 才算結束。缺欄位、錯誤型別、offset 停滯、分頁超出上限仍禁止完整發布。
+- 只有在回應明確具有 `catalog` 欄位且 `pagingInfo.hasMore` 為布林值時，才將 `catalog=null` 視為「本頁 0 筆」，仍要原封不動存 HF Raw；`hasMore=true` 時下一個 `offset` 必須嚴格增加；一般以 `hasMore=false` 結束。依 2026-12-03 確認的新分流規則，若整店或父分類的原始 offset=1000 成功回應無商品且正常翻頁達到上限，允許以空邊界結束，並明確記錄 `boundary_empty` 及真實 `terminal_has_more`，不宣稱獨立庫存已驗證。缺欄位、錯誤型別、offset 停滯、存取拒絕不得認作空頁。
 - 實際重測前述四間店皆成功：分類頁數 4/4/2/15、商品出現紀錄 62/80/41/198；同時保留 121 項 Python 回歸測試，包含空中途頁、空末頁與惡意循環分頁。
 - **HF 完整性仍是發布必要條件**：若其他店的 API 真正失敗，整批仍保留 `complete=false` 原始資料，不產生新 DB 最新批次；重播历史時略過失敗 Raw，但不得刪除原始證據。
 
