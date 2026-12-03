@@ -896,6 +896,41 @@ class BoundaryFirstRouting(unittest.TestCase):
         self.assertEqual(len(result["catalog_responses"]),1)
         self.assertEqual(result["catalog_unique_skus"],1)
 
+    def test_first_page_native_children_skip_parent_prefix(self):
+        base={"aisles":{"store":[{"catalogSectionUUID":"p"}]},
+              "sections":[{"uuid":"p","subsectionUuids":["a"]}]}
+        preview=self.page(["a-item","b-item"],True,60)
+        for item,child in zip(preview.obj["data"]["catalog"][0]["payload"]["standardItemsPayload"]["catalogItems"],("a","b")):
+            item["subsectionUuid"]=child
+        preview.content=json.dumps(preview.obj).encode()
+        result,calls=self.capture(base,{
+            (None,None,1000):self.page(["b-item"],True,1060),
+            ("p",None,0):preview,
+            (None,"a",0):self.page(["a-item","a-later"]),
+            (None,"b",0):self.page(["b-item"]),
+        })
+        self.assertEqual(calls,[(None,None,1000),("p",None,0),(None,"a",0),(None,"b",0)])
+        self.assertEqual(result["catalog_unique_skus"],3)
+        self.assertEqual(result["catalog_section_reports"][0]["mode"],"first_page_native_children")
+        self.assertFalse(result["catalog_independent_inventory_verified"])
+
+    def test_missing_boundary_sku_rechecks_parent_using_cached_pages(self):
+        base={"aisles":{"store":[{"catalogSectionUUID":"p"}]}}
+        first=self.page(["a-item"],True,60)
+        first.obj["data"]["catalog"][0]["payload"]["standardItemsPayload"]["catalogItems"][0]["subsectionUuid"]="a"
+        first.content=json.dumps(first.obj).encode()
+        later=self.page(["b-item"],True,1020)
+        later.obj["data"]["catalog"][0]["payload"]["standardItemsPayload"]["catalogItems"][0]["subsectionUuid"]="b"
+        later.content=json.dumps(later.obj).encode()
+        result,calls=self.capture(base,{
+            (None,None,1000):self.page(["b-item"],True,1060),
+            ("p",None,0):first,("p",None,60):later,
+            (None,"a",0):self.page(["a-item"]),(None,"b",0):self.page(["b-item"]),
+        })
+        self.assertEqual(calls,[(None,None,1000),("p",None,0),(None,"a",0),("p",None,60),(None,"b",0)])
+        self.assertEqual(result["catalog_unique_skus"],2)
+        self.assertEqual(result["catalog_section_reports"][0]["mode"],"native_children_before_deep_offset")
+
     def test_access_denial_is_not_an_empty_page(self):
         failure = Response({"status":"failure","data":{"code":403}})
         with self.assertRaisesRegex(RuntimeError, "access rejected"):
