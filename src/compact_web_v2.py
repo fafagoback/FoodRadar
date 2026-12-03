@@ -344,7 +344,7 @@ def _predict_vd_pct(ev_str, disp_c, mq_eff_val, p_val, eff_val):
     return 0.0
 
 
-def _pack_v3_records(src: _OverlaySource, pools: _TokenPools):
+def _pack_v3_records(src: _OverlaySource, pools: _TokenPools, *, store_sort_key=None):
     tok = pools.tok_or_neg1
     active_entries = []
     for shop_idx, s in enumerate(src.f_shops):
@@ -368,7 +368,10 @@ def _pack_v3_records(src: _OverlaySource, pools: _TokenPools):
         priority_tier = 0 if max_deal30 >= 30 else (1 if has_promo_or_new else 2)
         active_entries.append((priority_tier, -max_deal30, shop_idx, s, ordered_sprods))
 
-    active_entries.sort(key=lambda x: (x[0], x[1], x[2]))
+    if store_sort_key is None:
+        active_entries.sort(key=lambda x: (x[0], x[1], x[2]))
+    else:
+        active_entries.sort(key=lambda x: store_sort_key(x[3]))
 
     # Partition chunks: Chunk 1 = 16 stores for fast homepage, Chunks 2..N = 96 stores
     chunk_groups = []
@@ -921,7 +924,7 @@ def _write_compacted_sqlite(
     file: Path,
     price_rows: dict[int, tuple[int, int, int, str]],
     pid_remap: dict[int, int],
-    index_payload: bytes,
+    index_payload: bytes | dict[str, bytes],
     dict_entries: dict[str, bytes],
     uuid_chunk_blobs: list[bytes],
     shop_chunk_blobs: list[bytes],
@@ -981,7 +984,11 @@ def _write_compacted_sqlite(
                     "INSERT INTO relational_prices VALUES(?,?,?,?,?)",
                     (new_pid, orig_c, eff_c, qty, promo),
                 )
-            out.execute("INSERT INTO relational_frontend_index VALUES('shops', ?)", (index_payload,))
+            if isinstance(index_payload, dict):
+                out.executemany("INSERT INTO relational_frontend_index VALUES(?, ?)",
+                                sorted(index_payload.items()))
+            else:
+                out.execute("INSERT INTO relational_frontend_index VALUES('shops', ?)", (index_payload,))
             for k, blob in sorted(dict_entries.items()):
                 out.execute("INSERT INTO dictionary VALUES(?, ?)", (k, blob))
             for idx, blob in enumerate(uuid_chunk_blobs, 1):
