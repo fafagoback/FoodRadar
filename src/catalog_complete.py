@@ -671,6 +671,12 @@ def capture_catalog(session, store_uuid, base_data, root, headers, capture_respo
                 raise ValueError("Cyclic native catalog subsection")
             if key in partition_results:
                 return partition_results[key]
+            # Known leaves normally fit in one or a few pages. Start at zero;
+            # only probe the inclusive boundary if the leaf reaches it.
+            if child is not None and not _subsections_for(base_data, current):
+                result = verified_partition(index, section, child, visited)
+                partition_results[key] = result
+                return result
             probe = boundary(index, section, child)
             if probe[0]["item_count"] == 0:
                 records, bodies = scan(index, section, child, probe)
