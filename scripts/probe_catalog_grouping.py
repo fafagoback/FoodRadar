@@ -62,6 +62,18 @@ def main():
             if ProbeSession.halted:break
             candidate=fetch_store_raw(item,second,max_retries=1,session_factory=ProbeSession,catalog_options={"grouped_catalog":True})
             grouped=any(r.get("section_uuids") for r in candidate.get("catalog_responses",[]))
+            if not grouped:
+                for path in second.rglob("*group-*.body"):
+                    try:
+                        body=json.loads(path.read_bytes()); data,entries=_catalog_entries(body)
+                        groups=[]
+                        for entry in entries[:8]:
+                            standard=(entry.get("payload") or {}).get("standardItemsPayload") or {}
+                            items=standard.get("catalogItems") or []
+                            sample=items[0] if items else {}
+                            groups.append({"group_keys":sorted(entry),"standard_keys":sorted(standard),"group_section":{k:v for k,v in entry.items() if "uuid" in k.lower() and isinstance(v,str)},"sample_item_section":{k:v for k,v in sample.items() if ("section" in k.lower()) and isinstance(v,str)},"count":len(items)})
+                        print("GROUP_RESPONSE_SHAPE="+json.dumps({"paging":data["pagingInfo"],"groups":groups}),flush=True)
+                    except Exception as exc:print("GROUP_RESPONSE_SHAPE_ERROR="+str(exc),flush=True)
             same=bool(baseline.get("success") and candidate.get("success") and not baseline.get("inactive") and not candidate.get("inactive") and inventory(first,baseline)==inventory(second,candidate) and baseline.get("catalog_section_count")==candidate.get("catalog_section_count"))
             row={"store":item["store_uuid"],"grouped":grouped,"same_native_items":same,"single_pages":len(baseline.get("catalog_responses",[])),"grouped_pages":len(candidate.get("catalog_responses",[])),"error":candidate.get("error") or baseline.get("error")}
             print("CATALOG_GROUPING_PROBE="+json.dumps(row),flush=True)

@@ -632,7 +632,9 @@ def capture_catalog(session, store_uuid, base_data, root, headers, capture_respo
     grouped_partitions = {}
     if (grouped_catalog and not target_path and defer_children is None and promote_store is None
             and section_indices is None and section_workers == 1):
-        eligible = [pair for pair in pairs if not _subsections_for(base_data, pair[1])]
+        # Child UUIDs do not imply a large category. Accept a grouped request
+        # only when its real response proves terminal coverage of every category.
+        eligible = pairs
         for start in range(0, len(eligible), 4):
             candidates = eligible[start:start+4]
             if len(candidates) < 2:
