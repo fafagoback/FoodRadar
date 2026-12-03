@@ -8,11 +8,13 @@ permissions:
 jobs:
   inspect:
     runs-on: ubuntu-latest
-    timeout-minutes: 3
+    timeout-minutes: 6
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
+      - run: pip install -r requirements.txt
       - run: |
           python -u - <<'PY'
           import json,urllib.request,urllib.parse,urllib.error,time
@@ -36,13 +38,31 @@ jobs:
           v1=call("getStoreV1",{"storeUuid":sid,"sfNuggetCount":24})
           for k in ("sections","subsectionsMap","sectionEntitiesMap","navigationConfig","catalogSectionPagingInfo"):
               print("META="+json.dumps({"field":k,"shape":shape(v1.get(k))},ensure_ascii=False),flush=True)
-          missing={"cb931d5d-4821-51bc-bdeb-3dfbcd36dfed","898a026b-cccc-546c-8074-9838b6e21281","bf3a5153-487d-55c3-988d-c7913d3e9e08","a877b3d9-22d4-5e8d-b9ad-0ebe1cc1eb2c","61c8b826-ef75-56cc-bb87-b530ca072fdd","62a5fdd9-2735-58f7-9ea7-d5bba1630c99","87917603-887c-50b4-ae16-e240a89831f9","3d66fed3-14d2-5682-8366-c00a9cce8ff8","2d66f3fd-da5e-5a2c-a9fa-a52f65460b33","d196ce22-db62-56dc-8fa5-6377a5eb1d94"}
-          for parent in ("06b7d202-0890-54a5-b981-289e485af39e","9f5e5bbc-12c4-5dfa-a236-d3fff6777e54"):
-              data=call("getCatalogPresentationV2",{"storeFilters":{"storeUuid":sid,"sectionUuids":[parent],"subsectionUuids":None},"pagingInfo":{"enabled":True,"offset":0},"sortAndFilters":None,"source":"NV_L2_CATALOG"})
-              declared={c for sec in v1.get("sections",[]) if sec.get("uuid")==parent for c in sec.get("subsectionUuids",[])}
-              bread=(data.get("breadcrumbs") or {}).get("breadcrumbItems") or []
-              groups=data.get("catalog") or []
-              observed={it.get("subsectionUuid") for g in groups for it in ((g.get("payload") or {}).get("standardItemsPayload") or {}).get("catalogItems",[])}-{None}
-              b_ids={b.get("uuid") for b in bread}-{None}
-              print("BREADCRUMBS="+json.dumps({"parent":parent,"v1":len(declared),"observed":len(observed),"bread":len(b_ids),"bread_new":len(b_ids-declared-observed),"hits":sorted(missing & (b_ids|observed|declared)),"bread_items":[{"uuid":b.get("uuid"),"title":(b.get("title") or {}).get("accessibilityText")} for b in bread],"group_fields":[{"keys":list(g),"section":g.get("catalogSectionUUID"),"subsection":g.get("subsectionUuid"),"payload_keys":list((g.get("payload") or {}).get("standardItemsPayload") or {})} for g in groups[:5]]},ensure_ascii=False),flush=True)
+          import sys
+          sys.path.insert(0,"src")
+          from catalog_complete import _section_ids,_subsections_for,_native_subsections_from_catalog,_catalog_skus
+          parents=["06b7d202-0890-54a5-b981-289e485af39e","9f5e5bbc-12c4-5dfa-a236-d3fff6777e54","e2b979b9-d1e4-512d-974b-52fee6d93604","2ff473f1-9b04-5550-b650-15d6aa10de36","59a74cb8-a8a8-59b2-af9a-94e97d8c0bca","30cb5e9d-5056-57bf-8eba-ab7234373452"]
+          for parent in parents:
+              declared=set(_subsections_for(v1,parent))
+              pages=[];off=0
+              while off<1000:
+                  data=call("getCatalogPresentationV2",{"storeFilters":{"storeUuid":sid,"sectionUuids":[parent],"subsectionUuids":None},"pagingInfo":{"enabled":True,"offset":off},"sortAndFilters":None,"source":"NV_L2_CATALOG"})
+                  pages.append({"status":"success","data":data})
+                  if not data["pagingInfo"]["hasMore"]:break
+                  nxt=data["pagingInfo"]["offset"]
+                  if not isinstance(nxt,int) or nxt<=off:raise SystemExit("PAGING_STALLED")
+                  off=nxt
+              first=set(_native_subsections_from_catalog(pages[:1],parent))
+              whole=set(_native_subsections_from_catalog(pages,parent))
+              first_bread={x.get("uuid") for x in (pages[0]["data"].get("breadcrumbs") or {}).get("breadcrumbItems",[])}-{None,parent}
+              complete=declared|whole
+              candidate=declared|first|first_bread
+              remaining=complete-candidate
+              print("ROSTER_COMPARE="+json.dumps({"parent":parent,"pages":len(pages),"v1":len(declared),"first":len(first),"first_breadcrumbs":len(first_bread),"first_union":len(candidate),"full_union":len(complete),"missing":sorted(remaining),"candidate_extra":sorted(candidate-complete),"first_products":len(_catalog_skus(pages[:1])),"full_products":len(_catalog_skus(pages)),"terminal":not pages[-1]["data"]["pagingInfo"]["hasMore"]},ensure_ascii=False),flush=True)
+              if remaining:
+                  found={}
+                  for j,pg in enumerate(pages):
+                      for c in set(_native_subsections_from_catalog([pg],parent))&remaining:
+                          found.setdefault(c,j)
+                  print("FIRST_SEEN="+json.dumps({"parent":parent,"page_index":found},ensure_ascii=False),flush=True)
           PY
