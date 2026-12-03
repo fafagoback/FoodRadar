@@ -1,0 +1,45 @@
+name: One-time native catalog metadata check
+on:
+  push:
+    branches: ['test/native-catalog-roster-final-20261203']
+    paths: ['.github/workflows/native-roster-final-once.yml']
+permissions:
+  contents: read
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: |
+          python -u - <<'PY'
+          import json,urllib.request,urllib.parse,urllib.error,time
+          sid="43ffb6f5-c33c-5c7d-8311-f651f5863fe5"
+          parent="06b7d202-0890-54a5-b981-289e485af39e"
+          ref="高雄市座標點#foodradar"
+          loc={"address":{"address1":ref,"address2":"","aptOrSuite":"","city":"高雄市","country":"TW","postalCode":"100","region":""},"latitude":22.871145,"longitude":120.460147,"reference":ref,"referenceType":"google_places","type":"google_places"}
+          headers={"User-Agent":"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Safari/537.36","Accept":"*/*","Accept-Language":"zh-TW,zh;q=0.9,en-US;q=0.8","x-csrf-token":"x","Content-Type":"application/json","Cookie":"uev2.loc="+urllib.parse.quote(json.dumps(loc,ensure_ascii=False))}
+          def call(api,p):
+              time.sleep(1.5)
+              try:
+                  with urllib.request.urlopen(urllib.request.Request("https://www.ubereats.com/api/"+api,data=json.dumps(p).encode(),headers=headers,method="POST"),timeout=25) as r: b=json.load(r)
+              except urllib.error.HTTPError as e: raise SystemExit("STOP_HTTP_"+str(e.code))
+              if b.get("status")!="success":raise SystemExit("STOP_APP_"+str((b.get("data") or {}).get("code")))
+              return b["data"]
+          def shape(x,depth=0):
+              if depth>4:return type(x).__name__
+              if isinstance(x,dict):return {"size":len(x),"fields":{k:shape(v,depth+1) for k,v in list(x.items())[:3]}}
+              if isinstance(x,list):return {"length":len(x),"sample":shape(x[0],depth+1) if x else None}
+              return type(x).__name__
+          v1=call("getStoreV1",{"storeUuid":sid,"sfNuggetCount":24})
+          for k in ("sections","subsectionsMap","sectionEntitiesMap","navigationConfig","catalogSectionPagingInfo"):
+              print("META="+json.dumps({"field":k,"shape":shape(v1.get(k))},ensure_ascii=False),flush=True)
+          for enabled in (True,False):
+              data=call("getCatalogPresentationV2",{"storeFilters":{"storeUuid":sid,"sectionUuids":[parent],"subsectionUuids":None},"pagingInfo":{"enabled":enabled,"offset":0},"sortAndFilters":None,"source":"NV_L2_CATALOG"})
+              items=[it for g in (data.get("catalog") or []) for it in ((g.get("payload") or {}).get("standardItemsPayload") or {}).get("catalogItems",[])]
+              ids={it.get("uuid") or it.get("itemUuid") for it in items}-{None}
+              children={it.get("subsectionUuid") for it in items}-{None}
+              print("PAGING="+json.dumps({"enabled":enabled,"paging":data.get("pagingInfo"),"unique_items":len(ids),"child_ids":len(children),"presentation_shape":shape(data.get("catalogPresentationData")),"breadcrumbs_shape":shape(data.get("breadcrumbs"))},ensure_ascii=False),flush=True)
+          PY
