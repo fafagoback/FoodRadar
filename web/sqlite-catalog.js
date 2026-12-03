@@ -1405,3 +1405,7 @@ export async function frScopedOverview(location){
   }
   return {meta:{...d.meta,source_counts:{stores:c.stores,products:c.products},published_searchable_products:c.products,published_searchable_stores:c.stores,active_products:c.products,current_verified_products:c.current,active_comparable_products:c.ref,seven_day_reference_products:c.ref,active_platform_promotions:c.promos},summary:{stores:c.newStores,newProducts:c.newProducts,promotions:c.promos,maxSavings:c.maxSavings,deals:c.deals}};
 }
+
+// Shared codecs and comparison rules for the opt-in FRT V10 reader.
+// No change to the V9 public API or loading path.
+export const v10Primitives = {unpack,unpackStringDict,numDec,distance,uuid,uuidBase64Url,shortUrlDec,colDecode,leb128Decode,observedTime,compareProducts,compareStores,storeView,productCard,warmShops,historyEvents,historyVariants,pageHistoryGroups,norm,money,sortPrice};

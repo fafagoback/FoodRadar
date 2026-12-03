@@ -1,12 +1,19 @@
 /** Verified read-only HF SQLite Range/CORS client; no client secrets or UE API. */
 const BASE="https://huggingface.co/datasets/hub-google/FoodRadar/resolve/main/";
 const FORMAT="foodradar-relational-overlay-v9";
+const V10="foodradar-relational-overlay-v10";
+async function fetchTimed(url,opts,ms=20000){
+  const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),ms);
+  try{return await fetch(url,{...opts,signal:controller.signal});}
+  finally{clearTimeout(timer);}
+}
 let opening=null;
 export async function sqlite(){
   if(opening)return opening;
   opening=(async()=>{
     const pointer=window.UBER_RADAR_CONFIG?.HF_SQLITE_POINTER||"DB/current.json";
-    if(!["DB/current.json","DB/preview.json"].includes(pointer))
+    const candidate=window.UBER_RADAR_CONFIG?.V10_CANDIDATE===true;
+    if(!["DB/current.json","DB/preview.json"].includes(pointer)&&!(candidate&&pointer==="DB/v10-candidate.json"))
       throw Error("Unexpected database pointer");
     const moduleReady=import("./vendor/relational-vfs.mjs");
     // Start WASM wrapper loading while resolving the immutable database pointer.
@@ -18,17 +25,18 @@ export async function sqlite(){
     if(restored) {
       meta={...restored};
     } else {
-      const res=await fetch(BASE+pointer,{cache:"no-store",mode:"cors"});
+      const res=await fetchTimed(BASE+pointer,{cache:"no-store",mode:"cors"});
       if(!res.ok)throw Error("HF database metadata HTTP "+res.status);
       meta=await res.json();
     }
-    if(meta.format!==FORMAT||
+    if((meta.format!==FORMAT&&!(meta.format===V10&&window.UBER_RADAR_CONFIG?.SINGLE_POINT===false))||
+       (candidate&&pointer==="DB/v10-candidate.json"&&meta.format!==V10)||
        !/^DB\/previews\/\d{14}\/[a-f0-9]{16}\/catalog\.db$/.test(meta.path)||
        !Number.isSafeInteger(meta.size)||meta.size<=0||
        ![1024,2048,4096,8192].includes(meta.page_size))
       throw Error("Invalid relational SQLite release");
     const url=BASE+meta.path;
-    const response=await fetch(url,{headers:{Range:"bytes=0-1023"},mode:"cors"});
+    const response=await fetchTimed(url,{headers:{Range:"bytes=0-1023"},mode:"cors"});
     if(response.status!==206||
        response.headers.get("Content-Range")!=="bytes 0-1023/"+meta.size)
       throw Error("HF byte-range read/CORS unavailable");
@@ -45,6 +53,10 @@ export async function sqlite(){
     ]);
     if(JSON.parse(batch[0]?.value||"null")!==meta.batch)
       throw Error("SQLite source batch and pointer mismatch");
+    if(meta.format===V10){
+      const rows=await worker.db.query("SELECT value FROM relational_meta WHERE key='format'");
+      if(JSON.parse(rows[0]?.value||"null")!==V10)throw Error("SQLite format mismatch");
+    }
     meta.counts=JSON.parse(counts[0]?.value||"null");
     if(!meta.counts?.links||!meta.counts?.stores)
       throw Error("Empty relational source");
