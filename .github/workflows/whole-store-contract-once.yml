@@ -16,7 +16,7 @@ jobs:
           python-version: '3.11'
       - run: pip install -r requirements.txt
       - run: |
-          python -m py_compile src/catalog_complete.py
+          python -m py_compile src/catalog_complete.py tests/test_immutable_raw_capture.py
           for suite in test_catalog_complete.py test_immutable_raw_capture.py test_catalog_429_backoff.py test_audit_full_catalog.py test_live_pool_worker.py test_live_artifact_workers.py test_batch_crawl.py test_catalog_broker.py test_shared_catalog.py; do
             python -m unittest discover -s tests -p "$suite" -v || exit 1
           done
