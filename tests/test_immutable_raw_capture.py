@@ -110,7 +110,7 @@ class StoreRetryScopeTests(unittest.TestCase):
                                content=json.dumps(body).encode("utf-8"),
                                json=lambda: body)
 
-    def run_capture(self, replies, offsets=None):
+    def run_capture(self, replies, offsets=None, probe_first=False):
         session = SimpleNamespace()
         calls = []
 
@@ -131,7 +131,7 @@ class StoreRetryScopeTests(unittest.TestCase):
                  patch("raw_capture.global_limiter.record_success"), \
                  patch("raw_capture.global_limiter.trigger_backoff") as backoff, \
                  patch("raw_capture.time.sleep"):
-                result = fetch_store_raw(self.STORE, Path(temp), catalog_options={"probe_first": False})
+                result = fetch_store_raw(self.STORE, Path(temp), catalog_options={"probe_first": probe_first})
                 files = list(Path(temp).rglob("*.body"))
                 if offsets is not None:
                     self.assertEqual([offset for api, offset in calls
@@ -154,12 +154,23 @@ class StoreRetryScopeTests(unittest.TestCase):
 
     def test_structural_partition_failure_never_restarts_store(self):
         result, calls, count, _ = self.run_capture(
-            [self.base(), self.page(True, 1020)] + [self.base()]*3, [0])
+            [self.base(), self.page(True, 1020)] + [self.base()]*3 + [self.page(True, 1060)], [0, 1000])
         self.assertFalse(result["success"])
         self.assertIn("native subsection UUIDs unavailable", result["error"])
-        self.assertEqual(len(calls), 5)
-        self.assertEqual(count, 5)
+        self.assertEqual(len(calls), 6)
+        self.assertEqual(count, 6)
         self.assertNotIn("catalog_complete", result)
+
+    def test_boundary_first_whole_store_capture(self):
+        empty = self.response({"status":"success","data":{
+            "catalog":None,"pagingInfo":{"hasMore":False}}})
+        result,calls,count,_=self.run_capture(
+            [self.base(),empty,self.page()], [1000,0], probe_first=True)
+        self.assertTrue(result["success"])
+        self.assertTrue(result["catalog_complete"])
+        self.assertEqual(result["catalog_unique_skus"],1)
+        self.assertEqual(len(calls),3)
+        self.assertEqual(count,3)
 
     def test_missing_child_ids_refresh_metadata_without_recrawling_parent(self):
         renewed = self.response({"status": "success", "data": {
