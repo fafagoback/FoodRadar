@@ -89,13 +89,11 @@ def build_fixed_entry(web):
 </script>"""
     page=page[:old.start()]+"\n  "+marker+"\n  "+check+page[old.end():]
     index.write_text(page,encoding="utf-8")
-    # Compatibility for previously cached loader-only index.html documents.
-    # New documents never request site.html; it is only a legacy fallback.
-    (web/"site.html").write_text(page,encoding="utf-8")
+    (web/"site.html").unlink(missing_ok=True)
     # Cloudflare Pages can revalidate the entry; GitHub Pages ignores _headers.
     headers=web/"_headers"
     if not headers.exists():
-        headers.write_text("/\n  Cache-Control: no-cache\n/index.html\n  Cache-Control: no-cache\n/version.json\n  Cache-Control: no-cache\n/site.html\n  Cache-Control: no-cache\n",encoding="utf-8")
+        headers.write_text("/\n  Cache-Control: no-cache\n/index.html\n  Cache-Control: no-cache\n/version.json\n  Cache-Control: no-cache\n",encoding="utf-8")
 
 def prepare(db_batch,web):
     if len(db_batch)!=14 or not db_batch.isdecimal():raise ValueError("Invalid immutable crawl batch")
