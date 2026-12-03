@@ -1,4 +1,4 @@
-name: One-time whole-store routing regression
+name: One-time whole-store routing final regression
 on:
   push:
     branches: ['fix/whole-store-routing-20261203']
