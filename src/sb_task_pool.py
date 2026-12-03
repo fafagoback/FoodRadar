@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import datetime
+import json
+from pathlib import Path
 import random
 import threading
 import time
@@ -10,17 +12,28 @@ from crawl_queue import initial_state, validate_state, validate_batch_group
 from oidc_rpc import OIDCRpcClient
 from pool_identity import pool_args
 
-ENDPOINT = "https://unapiwajmgqqtdkixaab.supabase.co/functions/v1/fr-task-pool"
-AUDIENCE = "foodradar:task-pool"
+def pool_identity_for_project(repo=None):
+    path = Path(repo or Path(__file__).resolve().parents[1]) / "config.json"
+    config = json.loads(path.read_text(encoding="utf-8"))
+    project = config.get("project", "fr")
+    resources = {
+        "fr": ("hub-google/FoodRadar", "fr-task-pool", "foodradar:task-pool"),
+        "frt": ("hub-google/Foodradar-TW", "frt-task-pool", "foodradar-tw:task-pool"),
+    }
+    if project not in resources or config["hf_repo_id"] != resources[project][0]:
+        raise ValueError("Invalid project/pool configuration")
+    _, endpoint, audience = resources[project]
+    return "https://unapiwajmgqqtdkixaab.supabase.co/functions/v1/" + endpoint, audience
 
 
 class SupabaseQueue:
     def __init__(self, repo, run_id, attempt=1):
         self.run_id = str(run_id)
         self.attempt = int(attempt)
+        endpoint,audience=pool_identity_for_project(repo)
         self._rpc_client = OIDCRpcClient(
-            ENDPOINT,
-            AUDIENCE,
+            endpoint,
+            audience,
             label="SB pool",
             timeout=20,
             send_json=False,

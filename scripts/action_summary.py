@@ -109,10 +109,6 @@ def main(kind):
     elif kind == "crawl":
         add("店家清單掃描", result(os.environ.get("DISCOVER_RESULT")))
         add("分工抓取", result(os.environ.get("SHARD_RESULT")))
-        if os.environ.get("RECOVERY_PLAN_RESULT") == "success":
-            add("需故障接手的批次", integer(os.environ.get("RECOVERY_COUNT")))
-            if os.environ.get("RECOVERY_COUNT") != "0":
-                add("故障接手結果", result(os.environ.get("RECOVERY_RESULT")))
         add("資料彙整與發布", result(os.environ.get("INGEST_RESULT")))
         m = read("action-reports/metrics/shard-reconciliation.json")
         if m:
@@ -135,6 +131,9 @@ def main(kind):
             add("店家抓取成功率", ratio(good, total))
             add("原始網路回應數", integer(m.get("raw_responses")))
             add("實際請求次數", integer(m.get("sum_api_requests")))
+            if total:
+                add("平均每店 API 請求次數", round(m.get("sum_api_requests",0)/total,2))
+            add("HF Raw 上傳與驗證秒數", m.get("hf_archive_upload_verify_seconds"))
             if "worker_artifact_uploads" in m:
                 add("爬蟲工作機成果上傳次數", integer(m["worker_artifact_uploads"]))
             for row in m.get("worker_timing", []):
@@ -148,13 +147,11 @@ def main(kind):
             add("漏抓店家數", integer(m.get("owner_discovery_gap")))
             add("爬蟲工作機數", integer(m.get("runners")))
             add("同時工作機上限", integer(m.get("max_parallel_runners", 15)))
-            add("有效執行緒學習樣本", integer(m.get("learning_samples")))
-            add("有效最佳執行緒平均值（四捨五入）", integer(m.get("learned_initial_threads")))
-            for row in m.get("worker_learning", []):
-                add("工作機 %02d 執行緒" % row["worker"],
-                    "初始 %s；最佳 %s；結束 %s；成功下限 %s；失敗上限 %s" %
-                    tuple(row.get(k) if row.get(k) is not None else "—" for k in
-                          ("initial_threads","optimal_threads","target","lower","upper")))
+            add("每台店家執行緒上限", integer(m.get("thread_limit_per_runner")))
+            for row in m.get("worker_timing", []):
+                add("工作機 %02d 壓縮／SB" % row["worker"],
+                    "壓縮工作累計 %s 秒；SB HTTP %s 秒；SB 重試等待 %s 秒" %
+                    (row.get("compression_cpu_wall_sum_seconds","—"), row.get("sb_queue",{}).get("http_seconds","—"), row.get("sb_queue",{}).get("retry_seconds","—")))
         else:
             messages.append("本次沒有完整分工抓取統計；重新發布或前段失敗時，不以歷史數量冒充本次抓取成果。")
         m = read("action-reports/metrics/current.json")

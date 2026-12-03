@@ -19,7 +19,7 @@ import requests
 
 from crawl_queue import artifact_name
 from distributed_crawl import ROOT, TW, load_shared_discovery, merge_shards, shard_for_uuid
-from release_policy import finalized_crawl_failures
+from release_policy import finished_matrix_failures
 from dynamic_crawl import shared_identity, verify_queue, runtime_queue, validate_task_document, worker_reports
 from raw_archive import FramedRawWriter
 from discovery_evidence import FeedEvidence
@@ -279,7 +279,7 @@ def run(source_run_id=None):
         discovered, _, _, _ = load_shared_discovery(discovery_file, config, discovery, -1, validated_manifest=shared)
         verify_queue(state, shared, digest, ids)
         ids = state["tasks"]
-        failed = finalized_crawl_failures(state)
+        failed = finished_matrix_failures(state)
         failed_records = {sid: {"store_uuid":sid,"store_url":discovered[sid]["store_url"],
                                 "success":False,"error":detail["reason"],"retry_count":detail["attempt"]}
                           for sid, detail in failed.items()}

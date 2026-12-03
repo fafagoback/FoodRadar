@@ -57,6 +57,9 @@ class PipelineWiringTests(unittest.TestCase):
     def test_one_run_contains_15_crawl_and_15_db_and_publish(self):
         jobs=self.crawl["jobs"]
         self.assertEqual(jobs["crawl_shard"]["strategy"]["max-parallel"],"15")
+        self.assertNotIn("recover_shard", jobs)
+        self.assertNotIn("plan_recovery", jobs)
+        self.assertNotIn("FOODRADAR_SECTION_THREADS", str(jobs["crawl_shard"]))
         self.assertEqual(jobs["db_workers"]["strategy"]["matrix"]["index"],[str(i) for i in range(1,16)])
         self.assertEqual(jobs["db_workers"]["strategy"]["max-parallel"],"15")
         self.assertEqual(set(jobs["db_workers"]["needs"]),{"db_seed","db_plan","ingest"})

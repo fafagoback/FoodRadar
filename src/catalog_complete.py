@@ -74,6 +74,10 @@ class _DeepOffsetRejected(ValueError):
     """Uber returned a verified application-level 500 for a deep page."""
 
 
+class _AccessRejected(RuntimeError):
+    """Upstream explicitly refused this request; do not retry or bypass."""
+
+
 class _UpstreamRateLimit(ValueError):
     """HTTP 429 or Uber's HTTP-200 application error code 429."""
 
@@ -84,6 +88,8 @@ def _check_rate_limit(response, body, attempt):
         str(data.get("code") or "") if isinstance(data, dict)
         and body.get("status") == "failure" else ""
     )
+    if response.status_code in (401, 403) or application_code in ("401", "403"):
+        raise _AccessRejected(f"Catalog access rejected: HTTP {response.status_code}, application {application_code}")
     if response.status_code == 429 or application_code == "429":
         # Uber often sends HTTP 200 + data.code=429. A short local retry alone
         # can keep every worker throttled; pause all threads instead.
@@ -255,7 +261,7 @@ def capture_catalog(session, store_uuid, base_data, root, headers, capture_respo
                    "pagingInfo": {"enabled": True, "offset": offset},
                    "source": "NV_L2_CATALOG"}
         body, data, n, relative = None, None, 0, None
-        rate_retries = max(6, min(12, int(os.getenv("FOODRADAR_CATALOG_429_RETRIES", "6"))))
+        rate_retries = max(1, min(5, int(os.getenv("FOODRADAR_CATALOG_429_RETRIES", "5"))))
         for attempt in range(1, rate_retries + 1):
             try:
                 global_limiter.wait()

@@ -18,6 +18,8 @@ def execute(*,expected,threads,claim,pulse,process,publish,retry,stop_claim=lamb
                 except Exception as exc:
                     # Failed publication cannot keep all of its leases hostage.
                     # Fencing prevents requeueing any row already durably completed.
+                    if allow_store_failures and ("HTTP 403" in str(exc) or "HTTP 401" in str(exc)):
+                        raise
                     for lease,_ in upload_rows:
                         retry(lease,exc)
                         failed+=1

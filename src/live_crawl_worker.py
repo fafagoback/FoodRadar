@@ -21,6 +21,7 @@ def run(config,index,discovery_file):
     attempt=int(os.environ.get("GITHUB_RUN_ATTEMPT","1"))
     wave=int(os.environ.get("FR_CRAWL_WAVE","0"))
     transport=TransportPool();ip=public_ip();last=time.monotonic()
+    previous_api={};previous_queue={}
     def claim(n):
         jobs,_=queue.exchange(owner,index,n,{}, {})
         return [{**lease,"sid":sid} for kind,sid,key,lease in jobs if kind=="store" and key is None]
@@ -29,14 +30,20 @@ def run(config,index,discovery_file):
         start=time.monotonic()
         try:
             result=fetch_store_raw(discovered[sid],raw,session_factory=transport.session)
-            if result.get("success") is not True:raise RuntimeError(result.get("error","Incomplete store"))
+            # HTTP retry budget is exhausted inside fetch_store_raw. Preserve
+            # the actual failure and HTTP bodies rather than re-crawling it.
+            if result.get("success") is not True:
+                result["success"]=False
+                result.setdefault("error","Incomplete store")
             if result.get("catalog_deferred") or result.get("catalog_deferred_children"):raise ValueError("Deferred store")
             checks=body_checksums(raw);result["crawl_elapsed_ms"]=max(1,round((time.monotonic()-start)*1000));result["crawl_api_requests"]=len(checks)
             doc={"run_id":state["run_id"],"source_sha":state["source_sha"],"epoch":state["epoch"],"store_uuid":sid,"token":lease["token"],"worker":index,"store":result,"responses":checks}
             validate_task_document(doc,state,sid,lease,checks)
+            compression_start=time.monotonic()
             with FramedRawWriter(folder/"frames.zst") as writer:
                 writer.add_store_group(sid,((name,(raw/name).read_bytes(),checks[name]) for name in sorted(checks,key=lambda x:(x!=result.get("response_path"),x))))
                 meta=writer.finalize()["index"]
+            result["raw_compression_seconds"]=round(time.monotonic()-compression_start, 3)
             (folder/"index.json").write_text(json.dumps(meta));(folder/"task.json").write_text(json.dumps(doc,ensure_ascii=False))
             shutil.rmtree(raw);return folder
         except Exception as exc:
@@ -47,15 +54,16 @@ def run(config,index,discovery_file):
             folder.rename(failed_dir/folder.name)
             raise
     def publish(seq,rows):
-        nonlocal last
+        nonlocal last,previous_api,previous_queue
         # Artifact names are unique across all GitHub attempts/recovery waves.
         serial=attempt*1000000+wave*10000+seq
         name=f"fr-worker-{state['epoch']}-{index}-w{serial:02d}"
         target=root/("batch-"+str(serial));tasks=target/"tasks";tasks.mkdir(parents=True)
-        records={};req=0
+        records={};req=0;compression_seconds=0.0
         with FramedRawWriter(target/"worker.frames.zst") as writer:
             for lease,folder in rows:
                 sid=lease["sid"];doc=json.loads((folder/"task.json").read_text());records[sid]=lease["token"];req+=len(doc["responses"])
+                compression_seconds+=doc["store"].get("raw_compression_seconds",0)
                 idx=json.loads((folder/"index.json").read_text());writer.append_verified_worker_frames(folder/"frames.zst",idx,doc["responses"])
                 d=tasks/artifact_name(state,sid,lease);d.mkdir();shutil.copyfile(folder/"task.json",d/"task.json")
             idx=writer.finalize()["index"]
@@ -63,14 +71,20 @@ def run(config,index,discovery_file):
         identity={k:state[k] for k in ("run_id","source_sha","epoch")}
         (target/"batch.json").write_text(json.dumps({**identity,"worker":index,"wave":serial,"owner":owner,"name":name,"records":records,"sections":{}}))
         now=time.monotonic()
-        (target/"summary.json").write_text(json.dumps({**identity,"shard_index":index,"wave":serial,"public_ip":ip,"thread_limit":MAX_WORKER_THREADS,"completed":len(records),"sections_completed":0,"artifact_uploads":1,"api":{"requests":req},"timing":{"worker_seconds":now-last}}))
+        snapshot=global_limiter.snapshot();metrics=queue.metrics()
+        api={k:max(0,snapshot.get(k,0)-previous_api.get(k,0)) for k in ("requests","successes","rate_limit_events")}
+        sb={k:round(max(0,metrics.get(k,0)-previous_queue.get(k,0)),3) for k in ("rpc_calls","http_429","retry_seconds","http_seconds")}
+        (target/"summary.json").write_text(json.dumps({**identity,"shard_index":index,"wave":serial,"public_ip":ip,"thread_limit":MAX_WORKER_THREADS,"completed":len(records),"sections_completed":0,"artifact_uploads":1,"api":api,"sb_queue":sb,"timing":{"worker_seconds":now-last,"compression_cpu_wall_sum_seconds":round(compression_seconds,3)}}))
+        previous_api=snapshot;previous_queue=metrics
         last=now
+        upload_start=time.monotonic()
         result=artifact("upload",name,target)
+        upload_seconds=round(time.monotonic()-upload_start,3)
         if not result or not result.get("id"):raise RuntimeError("Artifact upload not durable")
         queue.finalize_batch(owner,records,{},result["id"],name)
         for _,folder in rows:shutil.rmtree(folder)
         shutil.rmtree(target)
-        print("LIVE_CRAWL_CHECKPOINT="+json.dumps({"worker":index,"batch":serial,"stores":len(records),"artifact_id":result["id"]}),flush=True)
+        print("LIVE_CRAWL_CHECKPOINT="+json.dumps({"worker":index,"batch":serial,"stores":len(records),"artifact_id":result["id"],"upload_seconds":upload_seconds}),flush=True)
         return len(records)
     began=time.monotonic()
     try:
@@ -82,4 +96,11 @@ def run(config,index,discovery_file):
         evidence=root/"failed-evidence"
         if evidence.is_dir() and any(evidence.iterdir()):
             artifact("upload",f"fr-failed-evidence-{state['epoch']}-{index}-a{attempt}-w{wave}",evidence)
+        # Save uncommitted local evidence separately on abnormal worker exit;
+        # it is never counted as a durable published result.
+        local=[p for p in root.iterdir() if p.is_dir() and p.name.startswith(("store-","batch-"))]
+        if local:
+            recovery=root/"uncommitted-evidence";recovery.mkdir(exist_ok=True)
+            for folder in local:folder.rename(recovery/folder.name)
+            artifact("upload",f"fr-uncommitted-{state['epoch']}-{index}-a{attempt}-w{wave}",recovery)
         print("LIVE_CRAWL_WORKER_END="+json.dumps({"worker":index+1,"seconds":round(time.monotonic()-began,2),"api":global_limiter.snapshot(),"sb_queue":queue.metrics()}),flush=True)

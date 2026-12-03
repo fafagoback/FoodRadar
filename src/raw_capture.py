@@ -70,7 +70,7 @@ def fetch_store_raw(store: dict, root: Path, max_retries: int = 5, session_facto
     exhausted page or structural partition error. Keep the failed capture
     for audit and let the existing release gate decide whether to publish.
     """
-    max_retries = max(max_retries, min(12, int(os.getenv("FOODRADAR_STORE_RETRIES", str(max_retries)))))
+    max_retries = max(1, min(5, max_retries, int(os.getenv("FOODRADAR_STORE_RETRIES", str(max_retries)))))
     uuid = normalize_store_uuid(store["store_uuid"], store["store_url"])
     if not re.fullmatch(r"[0-9a-f-]{36}", uuid):
         return {"store_uuid": uuid, "error": "Invalid store UUID"}
@@ -104,6 +104,9 @@ def fetch_store_raw(store: dict, root: Path, max_retries: int = 5, session_facto
                         retry_after=response_retry_after(response))
                     result["error"] = "Store HTTP 429 (too many requests)"
                     continue
+                if response.status_code in (401, 403):
+                    result["error"] = f"Store HTTP {response.status_code}: access rejected"
+                    return result
                 # Terminal inactive responses are complete captures too.
                 # Only the DB adapter turns them into an inactive-store record.
                 if response.status_code in (404, 410):
@@ -122,6 +125,9 @@ def fetch_store_raw(store: dict, root: Path, max_retries: int = 5, session_facto
                             "Store application 429", retry_after=response_retry_after(response))
                         result["error"] = "Store application code 429 (too many requests)"
                         continue
+                    if payload.get("status") == "failure" and code in ("401", "403"):
+                        result["error"] = f"Store application code {code}: access rejected"
+                        return result
                     if (payload.get("status") == "failure" and
                             (code in ("404", "410") or "inactive_account" in message)):
                         result.update(success=True, inactive=True, response_path=relative,
@@ -165,17 +171,6 @@ def fetch_store_raw(store: dict, root: Path, max_retries: int = 5, session_facto
                             return current
 
                         options = {"refresh_native_metadata": refresh_native_metadata}
-                        if os.getenv("FOODRADAR_PARALLEL_SECTIONS") == "1":
-                            def section_session():
-                                independent = requests.Session()
-                                independent.cookies.update(session.cookies)
-                                return independent
-                            # Store slots learn independently. Keep nested sections bounded.
-                            section_threads = int(os.getenv("FOODRADAR_SECTION_THREADS", "1"))
-                            if section_threads < 1:
-                                raise ValueError("FOODRADAR_SECTION_THREADS must be positive")
-                            if section_threads > 1:
-                                options.update(session_factory=section_session, section_workers=section_threads)
                         all_catalog = None
                         if catalog_runner is not None:
                             all_catalog = catalog_runner(store, root, relative, data, headers, attempt)

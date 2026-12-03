@@ -2,7 +2,7 @@ import unittest,sys,threading,time
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"src"))
 from live_pool_worker import execute
-from release_policy import finalized_crawl_failures
+from release_policy import finalized_crawl_failures, finished_matrix_failures
 class LiveBarrierTests(unittest.TestCase):
     def test_idle_machine_waits_for_failed_task_and_takes_it(self):
         state={"pending":0,"running":1,"completed":0,"failed":0}
@@ -51,6 +51,16 @@ class LiveBarrierTests(unittest.TestCase):
         more={**failed,tasks[94]:{"reason":"fixture","attempt":5}}
         with self.assertRaisesRegex(ValueError,"exceeds 5%"):
             finalized_crawl_failures({**state,"completed":dict.fromkeys(tasks[:94]),"pending":list(more),"terminal_failed":more})
+
+    def test_finished_matrix_counts_uncommitted_as_failed(self):
+        tasks=[str(i) for i in range(100)]
+        state={"tasks":tasks,"completed":dict.fromkeys(tasks[:95]),"pending":tasks[95:97],
+               "terminal_failed":{tasks[95]:{"reason":"fixture","attempt":5}},
+               "leased":{tasks[97]:{"attempt":1}},"local_done":{sid:{"attempt":1} for sid in tasks[98:]},
+               "catalog_groups":{}}
+        self.assertEqual(set(finished_matrix_failures(state)),set(tasks[-5:]))
+        with self.assertRaisesRegex(ValueError,"Invalid whole-store"):
+            finished_matrix_failures({**state,"pending":tasks[94:97]})
 
     def test_failed_upload_releases_lease_and_does_not_mark_completed(self):
         state={"pending":1,"running":0,"completed":0,"failed":0}

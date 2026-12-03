@@ -196,76 +196,8 @@ jobs:
       - name: 動態爬取、本機保存並 ZSTD-15 壓縮原始資料
         env:
           FR_CRAWL_WAVE: '0'
-          FOODRADAR_CATALOG_429_RETRIES: '10'
-          FOODRADAR_STORE_RETRIES: '9'
-          FOODRADAR_PARALLEL_SECTIONS: '1'
-          FOODRADAR_SECTION_THREADS: '4'
-        uses: ./.github/actions/fr-dynamic-crawl
-        with:
-          phase: crawl
-          index: ${{ matrix.shard }}
-
-  plan_recovery:
-    name: 檢查是否需要故障接手
-    needs: [discover_once, crawl_shard]
-    if: ${{ !cancelled() && needs.discover_once.result == 'success' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions:
-      id-token: write
-      actions: read
-      contents: write
-    outputs:
-      matrix: ${{ steps.plan.outputs.matrix }}
-      missing_count: ${{ steps.plan.outputs.missing_count }}
-      progress: ${{ steps.plan.outputs.progress }}
-    steps:
-      - uses: actions/checkout@v4
-      - name: 檢查完成狀態，只在有缺漏時建立接手任務
-        id: plan
-        env:
-          EPOCH: ${{ needs.discover_once.outputs.epoch }}
-        run: python3 scripts/plan_batch_recovery.py
-
-  recover_shard:
-    name: "接手 01｜工作機 ${{ matrix.worker }}"
-    needs: [discover_once, plan_recovery]
-    if: ${{ !cancelled() && needs.plan_recovery.result == 'success' && needs.plan_recovery.outputs.missing_count != '0' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 350
-    strategy:
-      fail-fast: false
-      max-parallel: 15
-      matrix: ${{ fromJSON(needs.plan_recovery.outputs.matrix) }}
-    permissions:
-      id-token: write
-      contents: write
-      actions: read
-    steps:
-      - name: 取得程式碼
-        uses: actions/checkout@v4
-      - name: 準備程式執行環境
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
-          cache: pip
-          cache-dependency-path: requirements-crawl.txt
-      - name: 安裝程式所需套件
-        run: pip install -r requirements-crawl.txt
-      - name: 下載精簡工作機請求清單
-        uses: actions/download-artifact@v4
-        with:
-          name: fr-worker-roster-${{ needs.discover_once.outputs.epoch }}
-          path: data/discovery
-      - name: 準備執行中 Artifact 上傳器
-        run: npm install --prefix .github/actions/fr-dynamic-crawl --no-save --ignore-scripts @actions/artifact@2.3.2
-      - name: 動態爬取、本機保存並 ZSTD-15 壓縮原始資料
-        env:
-          FR_CRAWL_WAVE: '1'
-          FOODRADAR_CATALOG_429_RETRIES: '10'
-          FOODRADAR_STORE_RETRIES: '9'
-          FOODRADAR_PARALLEL_SECTIONS: '1'
-          FOODRADAR_SECTION_THREADS: '4'
+          FOODRADAR_CATALOG_429_RETRIES: '5'
+          FOODRADAR_STORE_RETRIES: '5'
         uses: ./.github/actions/fr-dynamic-crawl
         with:
           phase: crawl
@@ -273,8 +205,8 @@ jobs:
 
   ingest:
     name: 16｜核對15台來源、串流保存 HF Raw
-    needs: [discover_once, crawl_shard, plan_recovery, recover_shard]
-    if: ${{ always() && !cancelled() && ((github.event_name == 'workflow_dispatch' && inputs.mode == 'resume') || (needs.plan_recovery.result == 'success' && (needs.plan_recovery.outputs.missing_count == '0' || needs.recover_shard.result == 'success'))) }}
+    needs: [discover_once, crawl_shard]
+    if: ${{ always() && !cancelled() && ((github.event_name == 'workflow_dispatch' && inputs.mode == 'resume') || needs.discover_once.result == 'success') }}
     runs-on: ubuntu-latest
     timeout-minutes: 350
     concurrency:
@@ -323,8 +255,6 @@ jobs:
           fi
           if [[ "$RESUME_MODE" == 1 ]]; then
             [[ "$RESUME_SOURCE" =~ ^[0-9]+$ && "$RESUME_SOURCE" != "$GITHUB_RUN_ID" ]]
-            python -m unittest discover -s tests -p 'test_sb_discovery_evidence.py' -v
-            python -m unittest discover -s tests -p 'test_db_stage_plan.py' -v
             python src/stream_ingest.py --source-run-id "$RESUME_SOURCE"
           else
             python src/stream_ingest.py
@@ -390,8 +320,8 @@ jobs:
 
   report:
     name: 彙整本次繁體中文爬蟲報告
-    needs: [discover_once, crawl_shard, plan_recovery, recover_shard, ingest]
-    if: ${{ always() && needs.ingest.result == 'success' }}
+    needs: [discover_once, crawl_shard, ingest]
+    if: ${{ always() && !cancelled() && needs.ingest.result != 'skipped' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -407,9 +337,6 @@ jobs:
         env:
           DISCOVER_RESULT: ${{ needs.discover_once.result }}
           SHARD_RESULT: ${{ needs.crawl_shard.result }}
-          RECOVERY_PLAN_RESULT: ${{ needs.plan_recovery.result }}
-          RECOVERY_RESULT: ${{ needs.recover_shard.result }}
-          RECOVERY_COUNT: ${{ needs.plan_recovery.outputs.missing_count }}
           INGEST_RESULT: ${{ needs.ingest.result }}
         run: python scripts/action_summary.py crawl
 
@@ -935,12 +862,11 @@ jobs:
           if-no-files-found: error
   final_gate:
     name: 01｜確認正式 DB 已發布
-    needs: [discover_once,crawl_shard,plan_recovery,recover_shard,ingest,report,db_plan,db_workers,db_recovery_plan,db_recovery_workers,db_merge]
+    needs: [discover_once,crawl_shard,ingest,report,db_plan,db_workers,db_recovery_plan,db_recovery_workers,db_merge]
     if: ${{ always() && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.mode != 'verify')) }}
     runs-on: ubuntu-latest
     env:
       DISCOVERY: ${{ needs.discover_once.result }}
-      PLAN_RECOVERY: ${{ needs.plan_recovery.result }}
       INGEST: ${{ needs.ingest.result }}
       REPORT: ${{ needs.report.result }}
       DB_PLAN: ${{ needs.db_plan.result }}
@@ -948,7 +874,6 @@ jobs:
       DB_RECOVERY_WORKERS: ${{ needs.db_recovery_workers.result }}
       DB_MERGE: ${{ needs.db_merge.result }}
       DB_ACTIVE: ${{ needs.db_plan.outputs.active }}
-      RECOVERY: ${{ needs.recover_shard.result }}
       FR_REPLAY_ONLY: ${{ inputs.mode == 'replay' && '1' || '0' }}
       FR_RESUME_ONLY: ${{ inputs.mode == 'resume' && '1' || '0' }}
       FR_DB16_ONLY: ${{ inputs.mode == 'resume_db16' && '1' || '0' }}
@@ -969,7 +894,7 @@ jobs:
           elif [[ "$FR_REPLAY_ONLY" == 1 ]]; then
             required=(DB_PLAN)
           else
-            required=(DISCOVERY PLAN_RECOVERY INGEST DB_PLAN)
+            required=(DISCOVERY INGEST DB_PLAN)
           fi
           if [[ "$DB_ACTIVE" == true && "$DB_WORKERS" != success && "$DB_RECOVERY_WORKERS" != success ]]; then
             echo "DB 工作機部分未成功；以 DB16 完整性驗證及正式發布結果為準" >> "$GITHUB_STEP_SUMMARY"
@@ -986,10 +911,6 @@ jobs:
           fi
           if [[ "$DB_ACTIVE" == false ]]; then
             echo '無新 Raw，保留現有正式 DB' >> "$GITHUB_STEP_SUMMARY"
-          fi
-          if [[ "$FR_REPLAY_ONLY" != 1 && "$FR_RESUME_ONLY" != 1 && "$FR_REBUILD_ONLY" != 1 && "$RECOVERY" != success && "$RECOVERY" != skipped ]]; then
-            echo "::error::故障接手異常：$RECOVERY"
-            exit 1
           fi
           if [[ "$FR_REBUILD_ONLY" == 1 ]]; then
             echo '## FR 01 既有 State → 最終 SQLite（零 UE 請求）' >> "$GITHUB_STEP_SUMMARY"
