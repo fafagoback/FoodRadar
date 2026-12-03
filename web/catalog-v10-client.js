@@ -55,6 +55,7 @@ export async function metadata(loc){return (await getClient()).metadata(loc);}
 export async function fastSummary(loc){return (await getClient()).fastSummary(loc);}
 export async function searchProductsPage(opts={}){
   const client=await getClient();
+  if(client.scopedOverview&&!client.overview)return client.searchProductsPage(opts);
   const {onCount,shouldCount,...safe}=opts;
   const result=await client.searchProductsPage(safe);
   if(typeof onCount==="function"&&(!shouldCount||shouldCount()))onCount(result.total);
@@ -67,4 +68,9 @@ export async function packedHistory(a,b){return (await getClient()).packedHistor
 export async function frScopedOverview(loc){
   const client=await getClient();
   return client.overview?client.overview(loc):client.frScopedOverview(loc);
+}
+
+export async function scopedOverview(loc){
+  const client=await getClient();
+  return client.overview?client.overview(loc):client.scopedOverview(loc);
 }
