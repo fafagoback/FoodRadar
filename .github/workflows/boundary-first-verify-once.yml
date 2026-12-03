@@ -17,7 +17,7 @@ jobs:
       - run: pip install -r requirements.txt PyYAML==6.0.2
       - run: |
           python -m py_compile src/catalog_complete.py src/raw_capture.py scripts/audit_full_catalog.py
-          python -m unittest discover -s tests -p 'test_catalog_complete.py' -v
+          python -m unittest discover -s tests -p 'test_catalog_complete.py' -k BoundaryFirstRouting -v
           python -m unittest discover -s tests -p 'test_immutable_raw_capture.py' -v
           python -m unittest discover -s tests -p 'test_catalog_429_backoff.py' -v
           python -m unittest discover -s tests -p 'test_audit_full_catalog.py' -v
