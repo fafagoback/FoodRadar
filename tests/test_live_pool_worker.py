@@ -4,6 +4,30 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"src"))
 from live_pool_worker import execute
 from release_policy import finalized_crawl_failures, finished_matrix_failures
 class LiveBarrierTests(unittest.TestCase):
+    def test_idle_helpers_share_executor_without_extra_worker_slots(self):
+        state={"pending":1,"running":0,"completed":0,"failed":0}
+        def claim(n):
+            if not state["pending"]:return []
+            state.update(pending=0,running=1)
+            return [{"sid":"large"}]
+        def process(lease,submit):
+            deadline=time.monotonic()+2
+            future=None
+            while future is None and time.monotonic()<deadline:
+                future=submit(lambda:threading.get_ident())
+                if future is None:time.sleep(.005)
+            self.assertIsNotNone(future)
+            self.assertNotEqual(future.result(timeout=1),threading.get_ident())
+            return "ok"
+        def publish(seq,rows):
+            state.update(running=0,completed=1)
+            return len(rows)
+        result=execute(expected=1,threads=2,claim=claim,pulse=lambda:dict(state),process=process,
+            publish=publish,retry=lambda l,e:None,batch_size=1,assist_idle=True)
+        self.assertEqual(result["helper_tasks"],1)
+        self.assertEqual(result["peak_helpers"],1)
+        self.assertEqual(result["committed"],1)
+
     def test_idle_machine_waits_for_failed_task_and_takes_it(self):
         state={"pending":0,"running":1,"completed":0,"failed":0}
         calls=[];lock=threading.Lock()
