@@ -22,7 +22,6 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT / "scripts"))
 from raw_capture import documents_from_hf_raw
-from publish_turso_delta import Remote
 
 TW = timezone(timedelta(hours=8))
 OUT = ROOT / "audit-results" / "full-catalog-latest.json"
@@ -119,7 +118,7 @@ def audit_native_raw(manifest, archive, docs):
             continue
         original=json.load(archive.extractfile(members[store["response_path"]]))
         native=original["data"]
-        from catalog_complete import merge_catalog_pages
+        from catalog_complete import merge_catalog_pages, _catalog_entries, _item_count
         pages=[]
         previous_by_section={}
         terminal_by_section={}
@@ -144,7 +143,10 @@ def audit_native_raw(manifest, archive, docs):
             if section_uuid not in section_order:
                 section_order.append(section_uuid)
             previous_by_section[pagination_key]=current
-            terminal_by_section[pagination_key]=info["hasMore"] is False
+            if record.get("boundary_empty"):
+                if current != 1000 or _item_count(_catalog_entries(page)[1]) != 0:
+                    raise AssertionError(f"Invalid bounded empty boundary: {sid}")
+            terminal_by_section[pagination_key]=info["hasMore"] is False or record.get("boundary_empty") is True
             pages.append(page)
         if pages and not all(terminal_by_section.values()):
             raise AssertionError(f"Catalog sections lack terminal pages: {sid}")
@@ -178,6 +180,13 @@ def audit_turso(latest_batch):
     token=os.environ.get("TURSO_READONLY_TOKEN")
     if not url or not token:
         return {"status":"NOT_CONFIGURED"}
+    # Turso is a retired optional backend; raw auditing must not import it.
+    try:
+        from publish_turso_delta import Remote
+    except ModuleNotFoundError as exc:
+        if exc.name != "publish_turso_delta":
+            raise
+        return {"status":"LEGACY_BACKEND_UNAVAILABLE"}
     db=Remote(url,token)
     try:
         rows=db.query("SELECT key,value FROM metadata WHERE key IN ('latest_batch','active_products','active_stores')")

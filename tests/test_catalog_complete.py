@@ -781,6 +781,96 @@ class CatalogCompleteness(unittest.TestCase):
         self.assertEqual(session.offsets, [0, 1000])
 
 
+
+class BoundaryFirstRouting(unittest.TestCase):
+    @staticmethod
+    def page(items, more=False, nxt=None):
+        return Response({"status": "success", "data": {
+            "catalog": [{"payload": {"standardItemsPayload": {
+                "catalogItems": [{"uuid": x} for x in items]}}}] if items else None,
+            "pagingInfo": {"hasMore": more, "offset": nxt}}})
+
+    def capture(self, base, replies):
+        from unittest.mock import patch
+        calls = []
+        class ProbeSession:
+            def post(self, url, json, headers, timeout):
+                filters = json["storeFilters"]
+                section = (filters["sectionUuids"] or [None])[0]
+                child = (filters["subsectionUuids"] or [None])[0]
+                key = (section, child, json["pagingInfo"]["offset"])
+                calls.append(key)
+                if key not in replies:
+                    raise AssertionError(f"Unexpected request {key}")
+                return replies[key]
+        with tempfile.TemporaryDirectory() as tmp, \
+                patch("catalog_complete.global_limiter.wait"), \
+                patch("catalog_complete.global_limiter.record_success"):
+            root = Path(tmp)
+            def save(directory, name, response):
+                p = directory / name
+                p.parent.mkdir(parents=True, exist_ok=True)
+                if p.exists():
+                    raise AssertionError(f"Duplicate raw path {name}")
+                p.write_bytes(response.content)
+            result = capture_catalog(ProbeSession(), "store", base, root, {}, save,
+                                     probe_first=True)
+        return result, calls
+
+    def test_whole_store_even_without_aisles(self):
+        result, calls = self.capture({"aisles": {}}, {
+            (None, None, 1000): self.page([]),
+            (None, None, 0): self.page(["a", "b"]),
+        })
+        self.assertEqual(calls, [(None,None,1000), (None,None,0)])
+        self.assertEqual(result["catalog_unique_skus"], 2)
+        self.assertTrue(result["catalog_complete"])
+
+    def test_whole_store_empty_boundary_with_false_positive_has_more(self):
+        result, calls = self.capture({"aisles": {}}, {
+            (None, None, 1000): self.page([], True, 1060),
+            (None, None, 0): self.page(["a"], True, 960),
+            (None, None, 960): self.page([], True, 1020),
+        })
+        self.assertEqual(calls, [(None,None,1000),(None,None,0),(None,None,960)])
+        self.assertTrue(result["catalog_responses"][-1]["boundary_empty"])
+        self.assertTrue(result["catalog_section_reports"][0]["terminal_has_more"])
+        self.assertFalse(result["catalog_independent_inventory_verified"])
+
+    def test_large_store_and_parent_skip_parent_previews(self):
+        base = {"aisles": {"store": [{"catalogSectionUUID": "big"},
+                                    {"catalogSectionUUID": "small"}]},
+                "sections": [{"uuid":"big","subsectionUuids":["a","b"]}]}
+        result, calls = self.capture(base, {
+            (None,None,1000): self.page(["sku-b"],True,1060),
+            ("big",None,1000): self.page(["sku-b"],True,1060),
+            (None,"a",0): self.page(["sku-a"]),
+            (None,"b",0): self.page(["sku-b"]),
+            ("small",None,1000): self.page([]),
+            ("small",None,0): self.page(["sku-c"]),
+        })
+        self.assertEqual(calls, [(None,None,1000),("big",None,1000),
+                                (None,"a",0),(None,"b",0),
+                                ("small",None,1000),("small",None,0)])
+        self.assertEqual(result["catalog_unique_skus"], 3)
+        self.assertTrue(result["catalog_complete"])
+
+    def test_access_denial_is_not_an_empty_page(self):
+        failure = Response({"status":"failure","data":{"code":403}})
+        with self.assertRaisesRegex(RuntimeError, "access rejected"):
+            self.capture({"aisles":{}}, {(None,None,1000): failure})
+
+    def test_nonempty_boundary_not_in_child_results_fails(self):
+        base = {"aisles":{"store":[{"catalogSectionUUID":"p"}]},
+                "sections":[{"uuid":"p","subsectionUuids":["a"]}]}
+        with self.assertRaisesRegex(RuntimeError, "omitted boundary probe SKUs"):
+            self.capture(base, {
+                (None,None,1000):self.page(["missing"],True,1060),
+                ("p",None,1000):self.page(["missing"],True,1060),
+                (None,"a",0):self.page(["different"]),
+            })
+
+
 def _item_ids(native):
     ids=set()
     for group in native.get("catalogSectionsMap",{}).values():

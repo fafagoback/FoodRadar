@@ -84,9 +84,9 @@ class Catalog429BackoffTests(unittest.TestCase):
                  patch("catalog_complete.global_limiter.trigger_backoff") as backoff:
                 with self.assertRaisesRegex(RuntimeError, "application 429"):
                     capture_catalog(session, "store", self.BASE, root, {}, save)
-            self.assertEqual(session.calls, 6)
-            self.assertEqual(backoff.call_count, 6)
-            self.assertEqual(len(list(root.rglob("*.body"))), 6)
+            self.assertEqual(session.calls, 5)
+            self.assertEqual(backoff.call_count, 5)
+            self.assertEqual(len(list(root.rglob("*.body"))), 5)
 
     def test_http429_is_cooldown_then_success(self):
         class Session:

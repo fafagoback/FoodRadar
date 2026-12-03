@@ -170,7 +170,7 @@ def fetch_store_raw(store: dict, root: Path, max_retries: int = 5, session_facto
                             global_limiter.record_success()
                             return current
 
-                        options = {"refresh_native_metadata": refresh_native_metadata}
+                        options = {"refresh_native_metadata": refresh_native_metadata, "probe_first": True}
                         all_catalog = None
                         if catalog_runner is not None:
                             all_catalog = catalog_runner(store, root, relative, data, headers, attempt)

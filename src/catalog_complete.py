@@ -192,7 +192,7 @@ def _catalog_skus(raw_bodies):
 def capture_catalog(session, store_uuid, base_data, root, headers, capture_response, store_attempt=1,
                     session_factory=None, section_workers=1, refresh_native_metadata=None,
                     section_indices=None, subsection_path=None, defer_children=None,
-                    promote_store=None, deferred_roster=None, grouped_catalog=False):
+                    promote_store=None, deferred_roster=None, grouped_catalog=False, probe_first=False):
     """Fetch every native category; split deep failing categories by real subsections.
 
     Uber's getCatalogPresentationV2 can return HTTP 200 + status=failure /
@@ -210,9 +210,11 @@ def capture_catalog(session, store_uuid, base_data, root, headers, capture_respo
         raise ValueError("Invalid native subsection path")
     deferred = None
     paging = base_data.get("catalogSectionPagingInfo") or {}
-    if paging.get("hasMore") is True:
+    use_probe_first = (probe_first and section_indices is None and not target_path
+                       and defer_children is None and promote_store is None)
+    if not use_probe_first and paging.get("hasMore") is True:
         raise ValueError("Store reports additional category pages; category enumeration unverified")
-    if not section_uuids:
+    if not use_probe_first and not section_uuids:
         return {"catalog_responses": [], "catalog_complete": True,
                 "catalog_section_count": 0, "catalog_sections_finished": 0,
                 "catalog_section_reports": [], "catalog_item_occurrences": 0}
@@ -253,7 +255,7 @@ def capture_catalog(session, store_uuid, base_data, root, headers, capture_respo
         # items, whereas subsectionUuids=[child] alone returns real SKUs.
         # Never constrain a genuine child with its parent simultaneously.
         filters = {"storeUuid": store_uuid,
-                   "sectionUuids": ([section_uuid] if subsection_uuid is None else None),
+                   "sectionUuids": ([section_uuid] if subsection_uuid is None and section_uuid is not None else None),
                    "subsectionUuids": ([subsection_uuid] if subsection_uuid else None)}
         if use_collection_type:
             filters["sectionTypes"] = ["COLLECTION"]
@@ -301,7 +303,8 @@ def capture_catalog(session, store_uuid, base_data, root, headers, capture_respo
                 data, entries = _catalog_entries(body)
                 global_limiter.record_success()
                 n = _item_count(entries)
-                if page == 0 and n == 0 and not data["pagingInfo"]["hasMore"] and not use_collection_type:
+                if (section_uuid is not None and offset == 0 and page == 0 and n == 0
+                        and not data["pagingInfo"]["hasMore"] and not use_collection_type):
                     filters["sectionTypes"] = ["COLLECTION"]
                     try:
                         global_limiter.wait()
@@ -604,6 +607,156 @@ def capture_catalog(session, store_uuid, base_data, root, headers, capture_respo
         except (requests.RequestException, ValueError):
             # Rate limit state is shared; fallback still honors Retry-After.
             return {}
+
+    def capture_probe_first():
+        """Bounded whole-store -> native section -> native child capture.
+
+        A successful empty boundary response is the configured routing rule,
+        not an independent inventory guarantee. Save original HTTP bodies
+        including probes, and report a bounded (not terminal) empty boundary.
+        """
+        responses, reports, seen_paths, unique = [], [], set(), set()
+        probe_cache = {}
+        partition_results = {}
+        bounded_keys = set()
+
+        def boundary(index, section, child):
+            key = ("child", child) if child is not None else ("section", section)
+            if key not in probe_cache:
+                probe_cache[key] = _fetch_catalog_page(
+                    session, index, section, child, DEEP_OFFSET_BOUNDARY, 0, False)
+            return probe_cache[key]
+
+        def scan(index, section, child, probe):
+            records, bodies = [], []
+            offset, page, collection = 0, 0, False
+            while True:
+                if offset == DEEP_OFFSET_BOUNDARY and not collection:
+                    record, body, data, _ = probe
+                else:
+                    record, body, data, collection = _fetch_catalog_page(
+                        session, index, section, child, offset, page, collection)
+                records.append(record)
+                bodies.append(body)
+                p = data["pagingInfo"]
+                if p["hasMore"] is False:
+                    return records, bodies
+                nxt = p.get("offset")
+                if not isinstance(nxt, int) or nxt <= offset:
+                    raise ValueError("Catalog paging stalled")
+                if nxt > DEEP_OFFSET_BOUNDARY:
+                    if collection:
+                        # The initial probe used a different filter: do not
+                        # infer this collection's coverage from that response.
+                        raise ValueError("Collection paging exceeds verified boundary")
+                    boundary_record, boundary_body, boundary_data, _ = probe
+                    if boundary_record["item_count"] != 0:
+                        raise ValueError("Nonempty catalog boundary cannot terminate scan")
+                    # The normal page chain reached the limit, and the original
+                    # direct offset=1000 response was empty. Never request >1000.
+                    if offset < DEEP_OFFSET_BOUNDARY:
+                        records.append(boundary_record)
+                        bodies.append(boundary_body)
+                    if boundary_data["pagingInfo"]["hasMore"]:
+                        records[-1] = dict(records[-1], boundary_empty=True)
+                        bounded_keys.add((section, child))
+                    return records, bodies
+                offset = nxt
+                page += 1
+
+        def walk(index, section, child=None, visited=frozenset()):
+            current = child or section
+            key = ("child", child) if child is not None else ("section", section)
+            if current in visited or len(visited) >= 8:
+                raise ValueError("Cyclic native catalog subsection")
+            if key in partition_results:
+                return partition_results[key]
+            # Known leaves normally fit in one or a few pages. Start at zero;
+            # only probe the inclusive boundary if the leaf reaches it.
+            if child is not None and not _subsections_for(base_data, current):
+                result = verified_partition(index, section, child, visited)
+                partition_results[key] = result
+                return result
+            probe = boundary(index, section, child)
+            if probe[0]["item_count"] == 0:
+                records, bodies = scan(index, section, child, probe)
+                result = records, bodies, "bounded_scan", 0
+            else:
+                declared = _subsections_for(base_data, current)
+                observed = _native_subsections_from_catalog([probe[1]], current)
+                if not declared:
+                    # A late page alone cannot establish the child roster.
+                    # Retain the established discovery path for this exception.
+                    result = verified_partition(index, section, child, visited)
+                else:
+                    children = list(dict.fromkeys(declared + observed))
+                    records, bodies = [], []
+                    for native_child in children:
+                        cr, cb, _, _ = walk(index, section, native_child,
+                                            visited | {current})
+                        records.extend(cr)
+                        bodies.extend(cb)
+                    if not _catalog_skus([probe[1]]) <= _catalog_skus(bodies):
+                        raise RuntimeError("Native child roster omitted boundary probe SKUs")
+                    if not records:
+                        raise RuntimeError("Native child roster yielded no pages")
+                    result = records, bodies, "boundary_first_children", len(children)
+            partition_results[key] = result
+            return result
+
+        def add(index, section, records, bodies, mode, children):
+            skus = _catalog_skus(bodies)
+            unique.update(skus)
+            for record in records:
+                if record["path"] not in seen_paths:
+                    seen_paths.add(record["path"])
+                    responses.append(record)
+            bounded = any(r.get("boundary_empty") for r in records)
+            reports.append({
+                "section_uuid": section, "pages": len(records),
+                "item_occurrences": sum(r["item_count"] for r in records),
+                "unique_skus": len(skus), "mode": mode, "subsections": children,
+                "coverage_evidence": ("empty_boundary_bounded_scan" if bounded else
+                                      "boundary_probe_subset_and_native_children" if children else
+                                      "terminal_pagination"),
+                "terminal_has_more": bounded,
+            })
+
+        whole = boundary(0, None, None)
+        if whole[0]["item_count"] == 0:
+            records, bodies = scan(0, None, None, whole)
+            add(0, None, records, bodies, "whole_store", 0)
+        else:
+            if paging.get("hasMore") is True or not section_uuids:
+                raise ValueError("Whole-store boundary nonempty; native category roster unavailable or incomplete")
+            for index, section in enumerate(section_uuids):
+                records, bodies, mode, children = walk(index, section)
+                add(index, section, records, bodies, mode, children)
+            if not _catalog_skus([whole[1]]) <= unique:
+                raise RuntimeError("Native categories omitted whole-store boundary probe SKUs")
+        # A successful empty V2 must not erase an existing V1 menu. Keep all
+        # HTTP evidence in Raw; only send product-bearing captures to ETL
+        # when at least one V2 product exists.
+        if not unique:
+            responses = []
+        print("CATALOG_BOUNDARY_FIRST=" + json.dumps({
+            "store_uuid": store_uuid, "whole_probe_items": whole[0]["item_count"],
+            "sections": len(reports), "bounded_scopes": len(bounded_keys),
+            "unique_skus": len(unique), "probes": len(probe_cache),
+        }), flush=True)
+        return {
+            "catalog_responses": responses, "catalog_complete": True,
+            "catalog_section_count": len(reports),
+            "catalog_sections_finished": len(reports),
+            "catalog_section_reports": reports,
+            "catalog_unique_skus": len(unique),
+            "catalog_reused_partitions": 0,
+            "catalog_independent_inventory_verified": False,
+            "catalog_item_occurrences": sum(r["item_count"] for r in responses),
+        }
+
+    if use_probe_first:
+        return capture_probe_first()
 
     responses, section_reports = [], []
     response_paths, unique_skus = set(), set()
