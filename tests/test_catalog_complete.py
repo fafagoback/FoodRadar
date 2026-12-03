@@ -790,10 +790,14 @@ class BoundaryFirstRouting(unittest.TestCase):
                 "catalogItems": [{"uuid": x} for x in items]}}}] if items else None,
             "pagingInfo": {"hasMore": more, "offset": nxt}}})
 
-    def capture(self, base, replies):
+    def capture(self, base, replies, parallel=False):
         from unittest.mock import patch
+        from concurrent.futures import ThreadPoolExecutor
+        from live_pool_worker import IdleHelpers
         calls = []
         class ProbeSession:
+            def __enter__(self):return self
+            def __exit__(self,*args):return False
             def post(self, url, json, headers, timeout):
                 filters = json["storeFilters"]
                 section = (filters["sectionUuids"] or [None])[0]
@@ -813,8 +817,16 @@ class BoundaryFirstRouting(unittest.TestCase):
                 if p.exists():
                     raise AssertionError(f"Duplicate raw path {name}")
                 p.write_bytes(response.content)
-            result = capture_catalog(ProbeSession(), "store", base, root, {}, save,
-                                     probe_first=True)
+            if parallel:
+                with ThreadPoolExecutor(max_workers=2) as workers:
+                    helpers=IdleHelpers(workers)
+                    helpers.configure(2)
+                    result=capture_catalog(ProbeSession(),"store",base,root,{},save,
+                        probe_first=True,session_factory=ProbeSession,helper_submit=helpers.try_submit)
+                    self.assertGreater(helpers.submitted,0)
+            else:
+                result = capture_catalog(ProbeSession(), "store", base, root, {}, save,
+                                         probe_first=True)
         return result, calls
 
     def test_whole_store_even_without_aisles(self):
@@ -837,23 +849,52 @@ class BoundaryFirstRouting(unittest.TestCase):
         self.assertTrue(result["catalog_section_reports"][0]["terminal_has_more"])
         self.assertFalse(result["catalog_independent_inventory_verified"])
 
-    def test_large_store_and_parent_skip_parent_previews(self):
+    def test_large_store_only_probes_whole_and_discovers_missing_children(self):
         base = {"aisles": {"store": [{"catalogSectionUUID": "big"},
                                     {"catalogSectionUUID": "small"}]},
-                "sections": [{"uuid":"big","subsectionUuids":["a","b"]}]}
+                "sections": [{"uuid":"big","subsectionUuids":["a"]}]}
+        prefix = self.page(["sku-a", "sku-b"],True,1020)
+        prefix.obj["data"]["catalog"][0]["payload"]["standardItemsPayload"]["catalogItems"][1]["subsectionUuid"]="b"
+        prefix.content=json.dumps(prefix.obj).encode()
         result, calls = self.capture(base, {
             (None,None,1000): self.page(["sku-b"],True,1060),
-            ("big",None,1000): self.page(["sku-b"],True,1060),
+            ("big",None,0): prefix,
             (None,"a",0): self.page(["sku-a"]),
             (None,"b",0): self.page(["sku-b"]),
-            ("small",None,1000): self.page([]),
             ("small",None,0): self.page(["sku-c"]),
         })
-        self.assertEqual(calls, [(None,None,1000),("big",None,1000),
-                                (None,"a",0),(None,"b",0),
-                                ("small",None,1000),("small",None,0)])
+        self.assertEqual(calls, [(None,None,1000),("big",None,0),
+                                (None,"a",0),(None,"b",0),("small",None,0)])
         self.assertEqual(result["catalog_unique_skus"], 3)
         self.assertTrue(result["catalog_complete"])
+        self.assertEqual(result["catalog_section_reports"][0]["subsections"],2)
+
+    def test_shared_child_native_request_is_reused(self):
+        base = {"aisles":{"store":[{"catalogSectionUUID":"p"},{"catalogSectionUUID":"q"}]},
+                "sections":[{"uuid":"p","subsectionUuids":["a"]},{"uuid":"q","subsectionUuids":["a"]}]}
+        result,calls=self.capture(base,{
+            (None,None,1000):self.page(["sku"],True,1060),
+            ("p",None,0):self.page(["sku"],True,1020),
+            ("q",None,0):self.page(["sku"],True,1020),
+            (None,"a",0):self.page(["sku"]),
+        })
+        self.assertEqual(calls.count((None,"a",0)),1)
+        self.assertEqual(result["catalog_unique_skus"],1)
+        self.assertEqual(len(result["catalog_responses"]),1)
+        self.assertTrue(result["catalog_complete"])
+
+    def test_parallel_parent_discovery_reuses_shared_child(self):
+        base={"aisles":{"store":[{"catalogSectionUUID":"p"},{"catalogSectionUUID":"q"}]},
+              "sections":[{"uuid":"p","subsectionUuids":["a"]},{"uuid":"q","subsectionUuids":["a"]}]}
+        result,calls=self.capture(base,{
+            (None,None,1000):self.page(["sku"],True,1060),
+            ("p",None,0):self.page(["sku"],True,1020),
+            ("q",None,0):self.page(["sku"],True,1020),
+            (None,"a",0):self.page(["sku"]),
+        },parallel=True)
+        self.assertCountEqual(calls,[(None,None,1000),("p",None,0),("q",None,0),(None,"a",0)])
+        self.assertEqual(len(result["catalog_responses"]),1)
+        self.assertEqual(result["catalog_unique_skus"],1)
 
     def test_access_denial_is_not_an_empty_page(self):
         failure = Response({"status":"failure","data":{"code":403}})
@@ -863,10 +904,10 @@ class BoundaryFirstRouting(unittest.TestCase):
     def test_nonempty_boundary_not_in_child_results_fails(self):
         base = {"aisles":{"store":[{"catalogSectionUUID":"p"}]},
                 "sections":[{"uuid":"p","subsectionUuids":["a"]}]}
-        with self.assertRaisesRegex(RuntimeError, "omitted boundary probe SKUs"):
+        with self.assertRaisesRegex(RuntimeError, "omitted whole-store boundary probe SKUs"):
             self.capture(base, {
                 (None,None,1000):self.page(["missing"],True,1060),
-                ("p",None,1000):self.page(["missing"],True,1060),
+                ("p",None,0):self.page(["different"],True,1020),
                 (None,"a",0):self.page(["different"]),
             })
 

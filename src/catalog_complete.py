@@ -192,7 +192,8 @@ def _catalog_skus(raw_bodies):
 def capture_catalog(session, store_uuid, base_data, root, headers, capture_response, store_attempt=1,
                     session_factory=None, section_workers=1, refresh_native_metadata=None,
                     section_indices=None, subsection_path=None, defer_children=None,
-                    promote_store=None, deferred_roster=None, grouped_catalog=False, probe_first=False):
+                    promote_store=None, deferred_roster=None, grouped_catalog=False, probe_first=False,
+                    helper_submit=None):
     """Fetch every native category; split deep failing categories by real subsections.
 
     Uber's getCatalogPresentationV2 can return HTTP 200 + status=failure /
@@ -226,6 +227,7 @@ def capture_catalog(session, store_uuid, base_data, root, headers, capture_respo
     reused_partitions = 0
     cache_lock = threading.Lock()
     local_session = threading.local()
+    access_rejected = threading.Event()
 
     def collect(section_index, section_uuid, subsection_uuid=None, stop_before_offset=None):
         nonlocal reused_partitions
@@ -248,8 +250,36 @@ def capture_catalog(session, store_uuid, base_data, root, headers, capture_respo
                 raise
         return future.result()
 
+    page_cache = {}
+
     def _fetch_catalog_page(active_session, section_index, section_uuid, subsection_uuid,
                             offset, page, use_collection_type):
+        # Child-only filters ignore the parent UUID; reuse the exact response
+        # within this capture even if a child is referenced by another aisle.
+        if access_rejected.is_set():
+            raise _AccessRejected("Catalog access rejected in another partition")
+        key = (("child", subsection_uuid) if subsection_uuid is not None
+               else ("section", section_uuid), offset, use_collection_type)
+        with cache_lock:
+            future = page_cache.get(key)
+            owner = future is None
+            if owner:
+                future = Future()
+                page_cache[key] = future
+        if owner:
+            try:
+                result = _fetch_catalog_page_uncached(active_session, section_index,
+                    section_uuid, subsection_uuid, offset, page, use_collection_type)
+                future.set_result(result)
+            except BaseException as exc:
+                if isinstance(exc, _AccessRejected):
+                    access_rejected.set()
+                future.set_exception(exc)
+                raise
+        return future.result()
+
+    def _fetch_catalog_page_uncached(active_session, section_index, section_uuid, subsection_uuid,
+                                     offset, page, use_collection_type):
         # Live Uber API probes (2026-11-11) verified that
         # sectionUuids=[parent] + subsectionUuids=[child] can yield zero
         # items, whereas subsectionUuids=[child] alone returns real SKUs.
@@ -266,7 +296,11 @@ def capture_catalog(session, store_uuid, base_data, root, headers, capture_respo
         rate_retries = max(1, min(5, int(os.getenv("FOODRADAR_CATALOG_429_RETRIES", "5"))))
         for attempt in range(1, rate_retries + 1):
             try:
+                if access_rejected.is_set():
+                    raise _AccessRejected("Catalog access rejected in another partition")
                 global_limiter.wait()
+                if access_rejected.is_set():
+                    raise _AccessRejected("Catalog access rejected in another partition")
                 resp = active_session.post(CATALOG_API, json=payload,
                                     headers=headers, timeout=30)
                 relative = (
@@ -308,6 +342,8 @@ def capture_catalog(session, store_uuid, base_data, root, headers, capture_respo
                     filters["sectionTypes"] = ["COLLECTION"]
                     try:
                         global_limiter.wait()
+                        if access_rejected.is_set():
+                            raise _AccessRejected("Catalog access rejected in another partition")
                         alt = active_session.post(CATALOG_API, json=payload,
                                            headers=headers, timeout=30)
                         alt_relative = (
@@ -453,6 +489,49 @@ def capture_catalog(session, store_uuid, base_data, root, headers, capture_respo
                 raise
         return future.result()
 
+    def assisted_map(fn, arguments):
+        """Use unclaimed slots only; owner handles remaining work and drains
+        every submitted future before Raw can be finalized or discarded."""
+        args = list(arguments)
+        if (not use_probe_first or helper_submit is None or session_factory is None
+                or getattr(local_session, "value", None) is not None or len(args) < 2):
+            return [fn(*a) for a in args]
+
+        def help_one(a):
+            with session_factory() as independent:
+                local_session.value = independent
+                try:
+                    return fn(*a)
+                finally:
+                    del local_session.value
+
+        results, pending = {}, {}
+        error = None
+        try:
+            for i, a in enumerate(args):
+                # The owning store thread always has work of its own; helpers
+                # never recursively submit more work to this executor.
+                future = helper_submit(help_one, a) if i + 1 < len(args) else None
+                if future is None:
+                    results[i] = fn(*a)
+                else:
+                    pending[i] = future
+                for j in list(pending):
+                    if pending[j].done():
+                        results[j] = pending.pop(j).result()
+        except BaseException as exc:
+            error = exc
+        finally:
+            for i, future in pending.items():
+                try:
+                    results[i] = future.result()
+                except BaseException as exc:
+                    if error is None or isinstance(exc, _AccessRejected):
+                        error = exc
+        if error is not None:
+            raise error
+        return [results[i] for i in range(len(args))]
+
     def verified_partition(section_index, parent_uuid, subsection_uuid=None, visited=None):
         """Get all native pages without ever requesting offset >= 1000 on parents.
 
@@ -490,6 +569,8 @@ def capture_catalog(session, store_uuid, base_data, root, headers, capture_respo
                 try:
                     boundary = probe_leaf_boundary(
                         section_index, parent_uuid, subsection_uuid, records, bodies)
+                except _AccessRejected:
+                    raise
                 except (_DeepOffsetRejected, RuntimeError):
                     boundary = None
             if boundary is not None:
@@ -518,9 +599,9 @@ def capture_catalog(session, store_uuid, base_data, root, headers, capture_respo
         if promote_store is not None and subsection_uuid is None and len(children)>=2:
             return records,bodies,"promote_store",len(children)
         child_records, child_bodies = [], []
-        for child in children:
-            cr, cb, _, _ = verified_partition(
-                section_index, parent_uuid, child, visited | {current_uuid})
+        child_args = [(section_index, parent_uuid, child, visited | {current_uuid})
+                      for child in children]
+        for cr, cb, _, _ in assisted_map(verified_partition, child_args):
             child_records.extend(cr)
             child_bodies.extend(cb)
         child_skus = _catalog_skus(child_bodies)
@@ -617,7 +698,6 @@ def capture_catalog(session, store_uuid, base_data, root, headers, capture_respo
         """
         responses, reports, seen_paths, unique = [], [], set(), set()
         probe_cache = {}
-        partition_results = {}
         bounded_keys = set()
 
         def boundary(index, section, child):
@@ -664,45 +744,13 @@ def capture_catalog(session, store_uuid, base_data, root, headers, capture_respo
                 offset = nxt
                 page += 1
 
-        def walk(index, section, child=None, visited=frozenset()):
-            current = child or section
-            key = ("child", child) if child is not None else ("section", section)
-            if current in visited or len(visited) >= 8:
-                raise ValueError("Cyclic native catalog subsection")
-            if key in partition_results:
-                return partition_results[key]
-            # Known leaves normally fit in one or a few pages. Start at zero;
-            # only probe the inclusive boundary if the leaf reaches it.
-            if child is not None and not _subsections_for(base_data, current):
-                result = verified_partition(index, section, child, visited)
-                partition_results[key] = result
-                return result
-            probe = boundary(index, section, child)
-            if probe[0]["item_count"] == 0:
-                records, bodies = scan(index, section, child, probe)
-                result = records, bodies, "bounded_scan", 0
-            else:
-                declared = _subsections_for(base_data, current)
-                observed = _native_subsections_from_catalog([probe[1]], current)
-                if not declared:
-                    # A late page alone cannot establish the child roster.
-                    # Retain the established discovery path for this exception.
-                    result = verified_partition(index, section, child, visited)
-                else:
-                    children = list(dict.fromkeys(declared + observed))
-                    records, bodies = [], []
-                    for native_child in children:
-                        cr, cb, _, _ = walk(index, section, native_child,
-                                            visited | {current})
-                        records.extend(cr)
-                        bodies.extend(cb)
-                    if not _catalog_skus([probe[1]]) <= _catalog_skus(bodies):
-                        raise RuntimeError("Native child roster omitted boundary probe SKUs")
-                    if not records:
-                        raise RuntimeError("Native child roster yielded no pages")
-                    result = records, bodies, "boundary_first_children", len(children)
-            partition_results[key] = result
-            return result
+        def walk(index, section):
+            # A store-level boundary says nothing about the completeness of
+            # individual child rosters. In the live Watsons comparison, V1
+            # plus a parent boundary omitted 65 distinct products. Until a
+            # complete native roster is established, use the verified legacy
+            # discovery path for the large store, without any parent probes.
+            return verified_partition(index, section)
 
         def add(index, section, records, bodies, mode, children):
             skus = _catalog_skus(bodies)
@@ -717,7 +765,7 @@ def capture_catalog(session, store_uuid, base_data, root, headers, capture_respo
                 "item_occurrences": sum(r["item_count"] for r in records),
                 "unique_skus": len(skus), "mode": mode, "subsections": children,
                 "coverage_evidence": ("empty_boundary_bounded_scan" if bounded else
-                                      "boundary_probe_subset_and_native_children" if children else
+                                      "observed_parent_subset_and_terminal_children" if children else
                                       "terminal_pagination"),
                 "terminal_has_more": bounded,
             })
@@ -729,8 +777,9 @@ def capture_catalog(session, store_uuid, base_data, root, headers, capture_respo
         else:
             if paging.get("hasMore") is True or not section_uuids:
                 raise ValueError("Whole-store boundary nonempty; native category roster unavailable or incomplete")
-            for index, section in enumerate(section_uuids):
-                records, bodies, mode, children = walk(index, section)
+            pairs = list(enumerate(section_uuids))
+            for (index, section), (records, bodies, mode, children) in zip(
+                    pairs, assisted_map(walk, pairs)):
                 add(index, section, records, bodies, mode, children)
             if not _catalog_skus([whole[1]]) <= unique:
                 raise RuntimeError("Native categories omitted whole-store boundary probe SKUs")
@@ -750,7 +799,7 @@ def capture_catalog(session, store_uuid, base_data, root, headers, capture_respo
             "catalog_sections_finished": len(reports),
             "catalog_section_reports": reports,
             "catalog_unique_skus": len(unique),
-            "catalog_reused_partitions": 0,
+            "catalog_reused_partitions": reused_partitions,
             "catalog_independent_inventory_verified": False,
             "catalog_item_occurrences": sum(r["item_count"] for r in responses),
         }

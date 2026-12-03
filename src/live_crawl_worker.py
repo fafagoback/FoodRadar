@@ -32,12 +32,13 @@ def run(config,index,discovery_file):
         finally:
             totals["claim_seconds"]+=time.monotonic()-began
         return [{**lease,"sid":sid} for kind,sid,key,lease in jobs if kind=="store" and key is None]
-    def process(lease):
+    def process(lease, helper_submit=None):
         sid=lease["sid"];folder=root/("store-"+lease["token"]);raw=folder/"raw";raw.mkdir(parents=True)
         start=time.monotonic()
         try:
             result=fetch_store_raw(discovered[sid],raw,session_factory=transport.session,
-                                   catalog_options={"grouped_catalog": config.get("catalog_grouping",False) is True})
+                                   catalog_options={"grouped_catalog": config.get("catalog_grouping",False) is True,
+                                                    "helper_submit": helper_submit})
             # HTTP retry budget is exhausted inside fetch_store_raw. Preserve
             # the actual failure and HTTP bodies rather than re-crawling it.
             if result.get("success") is not True:
@@ -104,7 +105,7 @@ def run(config,index,discovery_file):
     try:
         report=execute(expected=len(ids),threads=MAX_WORKER_THREADS,claim=claim,pulse=lambda:queue.pulse(index,owner),process=process,publish=publish,
             retry=lambda lease,error:queue.retry_store(index,owner,lease["sid"],lease["token"],error),
-            stop_claim=lambda:global_limiter.snapshot()["cooldown_remaining_seconds"]>0,allow_store_failures=True)
+            stop_claim=lambda:global_limiter.snapshot()["cooldown_remaining_seconds"]>0,allow_store_failures=True,assist_idle=True)
         return report
     finally:
         transport.close()

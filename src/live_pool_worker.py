@@ -1,15 +1,46 @@
 """Concurrent processing and immutable checkpoints, with a global durable barrier."""
 from concurrent.futures import ThreadPoolExecutor,wait,FIRST_COMPLETED
-import json,time,random
+import json,time,random,threading
 from collections import deque
 from release_policy import failure_budget_allows
 
-def execute(*,expected,threads,claim,pulse,process,publish,retry,stop_claim=lambda:False,batch_size=200,flush_seconds=45,allow_store_failures=False):
+class IdleHelpers:
+    """Borrow only unclaimed slots in the SAME worker executor."""
+    def __init__(self, executor):
+        self.executor = executor
+        self.lock = threading.RLock()
+        self.limit = self.running = self.peak = self.submitted = 0
+
+    def configure(self, limit):
+        with self.lock:
+            self.limit = max(0, limit)
+            return self.running
+
+    def try_submit(self, fn, *args):
+        with self.lock:
+            if self.running >= self.limit:
+                return None
+            self.running += 1
+            self.peak = max(self.peak, self.running)
+            try:
+                future = self.executor.submit(fn, *args)
+            except BaseException:
+                self.running -= 1
+                raise
+            self.submitted += 1
+            def finished(_):
+                with self.lock:
+                    self.running -= 1
+            future.add_done_callback(finished)
+            return future
+
+def execute(*,expected,threads,claim,pulse,process,publish,retry,stop_claim=lambda:False,batch_size=200,flush_seconds=45,allow_store_failures=False,assist_idle=False):
     active={};ready=[];published=failed=0;last_pulse=0.;last_flush=time.monotonic()
     status=None;upload=None;upload_rows=[];sequence=0;next_claim=0.0;empty_delay=0.25
     started=time.monotonic();idle=0.;claim_seconds=0.;peak_active=0
     # Publish in a separate thread so it does not block the eight compute slots.
     with ThreadPoolExecutor(max_workers=threads) as workers,ThreadPoolExecutor(max_workers=1) as uploader:
+        helpers=IdleHelpers(workers)
         while True:
             now=time.monotonic()
             if upload is not None and upload.done():
@@ -35,14 +66,23 @@ def execute(*,expected,threads,claim,pulse,process,publish,retry,stop_claim=lamb
                 else:ready.append((lease,result))
             # Retain bounded local results; immediately refill free compute slots.
             if len(active)<threads and len(ready)<batch_size*2 and not stop_claim() and now>=next_claim:
+                # Freeze helper admission while reserving slots for real stores.
+                # Already-running helpers keep their slots until completion.
+                borrowed=helpers.configure(0)
                 claim_started=time.monotonic()
-                leases=claim(threads-len(active))
+                free=max(0,threads-len(active)-borrowed)
+                leases=claim(free) if free else []
                 claim_seconds+=time.monotonic()-claim_started
                 if leases:empty_delay=0.25;next_claim=0.0
                 else:next_claim=now+empty_delay;empty_delay=min(5.,empty_delay*1.5)
+                if len(leases)>free:
+                    raise RuntimeError("Claim returned more stores than free slots")
                 for lease in leases:
-                    active[workers.submit(process,lease)]=lease
+                    future=workers.submit(process,lease,helpers.try_submit) if assist_idle else workers.submit(process,lease)
+                    active[future]=lease
                 peak_active=max(peak_active,len(active))
+                # Only unfilled slots are available for in-store help.
+                helpers.configure(threads-len(active) if assist_idle else 0)
             # Poll global state independently of whether a claim was returned.
             if status is None or now-last_pulse>=5:
                 status=pulse();last_pulse=now
@@ -61,6 +101,7 @@ def execute(*,expected,threads,claim,pulse,process,publish,retry,stop_claim=lamb
                 if terminal_failed:
                     print("POOL_ACCEPTED_PARTIAL="+json.dumps({"completed":expected-terminal_failed,"failed":terminal_failed,"expected":expected}),flush=True)
                 report={"expected":expected,"committed":published,"retries":failed,"threads":threads,"peak_active":peak_active,"worker_seconds":round(time.monotonic()-started,3),"idle_seconds":round(idle,3),"claim_seconds":round(claim_seconds,3)}
+                if assist_idle: report.update(helper_tasks=helpers.submitted,peak_helpers=helpers.peak)
                 print("POOL_GLOBAL_COMPLETE="+json.dumps(report),flush=True)
                 return report
             waiting=set(active)
