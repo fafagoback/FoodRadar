@@ -5,6 +5,7 @@ on:
     paths:
       - 'src/**'
       - 'tests/**'
+      - 'web/**'
       - '.github/workflows/frt-v10-candidate-test.yml'
 permissions:
   contents: read
@@ -18,8 +19,21 @@ jobs:
         with:
           python-version: '3.11'
       - run: pip install -r requirements.txt
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
       - run: |
+          npm install --no-save --ignore-scripts --no-audit --no-fund esbuild@0.27.0 fzstd@0.1.1 @msgpack/msgpack@3.1.3
+          mkdir -p web/vendor
+          printf 'export {decompress} from "fzstd"; export {decode} from "@msgpack/msgpack";\n' > web/.catalog-codecs-entry.mjs
+          npx --no-install esbuild web/.catalog-codecs-entry.mjs --bundle --format=esm --platform=browser --outfile=web/vendor/catalog-codecs.mjs --minify
+      - run: |
+          export FRT_V10_TEST_DIR="$RUNNER_TEMP/v10-fixture"
           python -m py_compile src/fr_db/delivery_projection.py src/stream_ingest.py src/compact_web_v10.py src/fr_db/build_serving_db.py
           python -m unittest discover -s tests -p 'test_delivery_projection.py' -v
           python -m unittest discover -s tests -p 'test_compact_web_v10.py' -v
           python -m unittest discover -s tests -p 'test_compact_web_v2.py' -v
+          node --experimental-default-type=module --check web/catalog-v10-engine.js
+          node --experimental-default-type=module --check web/catalog-v10-worker.js
+          node --experimental-default-type=module --check web/catalog-v10-client.js
+          node --experimental-default-type=module tests/web_v10_contract.mjs "$FRT_V10_TEST_DIR"

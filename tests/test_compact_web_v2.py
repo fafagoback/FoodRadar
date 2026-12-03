@@ -269,6 +269,14 @@ class TestCompactWebV2(unittest.TestCase):
                 self.assertEqual(str(row[12][0]),p1)
             with self.assertRaises(ValueError):
                 validate(v10)  # production V9 gate must reject a candidate
+            import os, shutil
+            export = os.getenv("FRT_V10_TEST_DIR")
+            if export:
+                dest = Path(export)
+                dest.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(v10,dest/"v10.db")
+                shutil.copyfile(direct_db,dest/"v9.db")
+                (dest/"fixture.json").write_text(json.dumps({"store":s1,"product":p1,"batch":batch}),encoding="utf-8")
 
             cli_db = root / "cli_direct.db"
             report_path = root / "cli_direct_report.json"
