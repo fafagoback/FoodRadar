@@ -3,7 +3,9 @@ import argparse
 import json
 import math
 import sqlite3
+import sys
 from pathlib import Path
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 import zstandard as zstd
 from compact_web_v2_codecs import _unpack,leb128_decode
 from fr_db.delivery_projection import distance_km

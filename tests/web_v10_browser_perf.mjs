@@ -85,7 +85,7 @@ try{
     try{
       for(const m of ["v9","v10-radius","v10-union"]){
         mode=m;
-        await fsp.writeFile(engineFile,m==="v10-radius"?engine.replace(marker,"return initial;"):engine);
+        await fsp.writeFile(engineFile,m==="v10-radius"?engine.replace("const wanted=new Set(initial.wanted.map(p=>p[0]));","return initial;\n      const wanted=new Set(initial.wanted.map(p=>p[0]));"):engine);
         for(const [place,lat,lon] of places){
           for(let repeat=0;repeat<5;repeat++){
             traces=[];
@@ -94,6 +94,7 @@ try{
             const result={browser:browserName,mode,place,repeat};
             try{
               await page.goto(url+"/benchmark.html",{waitUntil:"domcontentloaded",timeout:30000});
+              let timer;
               const value=await Promise.race([page.evaluate(async({lat,lon})=>{
                 const start=performance.now(),client=await import("./catalog-v10-client.js");
                 const loc={enabled:true,latitude:lat,longitude:lon,radiusKm:5};
@@ -102,7 +103,7 @@ try{
                 return {statMs,firstPageMs:performance.now()-start,storeCount:overview.meta.source_counts.stores,products:overview.meta.active_products,
                   total:found.total,rows:found.rows.map(x=>[x.store_uuid,x.product_uuid,x.original_price,x.current_price,x.discount_pct,x.savings_amount,x.discount_started_at??null]),
                   maxLongTaskMs:Math.max(0,...window.__longTasks),heapBytes:performance.memory?.usedJSHeapSize??null};
-              },{lat,lon}),new Promise((_,reject)=>setTimeout(()=>reject(Error("Benchmark timeout")),180000))]);
+              },{lat,lon}),new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error("Benchmark timeout")),180000);})]).finally(()=>clearTimeout(timer));
               Object.assign(result,value);
             }catch(e){result.error=String(e.message||e);}
             finally{
