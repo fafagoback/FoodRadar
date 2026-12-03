@@ -8,7 +8,7 @@ permissions:
 jobs:
   compare:
     runs-on: ubuntu-latest
-    timeout-minutes: 12
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -28,21 +28,45 @@ jobs:
           store={"store_uuid":sid,"store_url":"https://www.ubereats.com/tw/store/watsons/"+sid,"discovered_points":[{"lat":22.871145,"lon":120.460147,"county":"高雄市"}]}
           lock=threading.Lock(); stopped=threading.Event(); barrier=threading.Barrier(2)
           counts=collections.Counter(); started={}; finished={}
-          # Both versions share one conservative request pace; stop both on refusal or rate limit.
-          last=0.0
+          # Use the unmodified production limiter shared by both captures.
+          # Keep bounded read-only testing; stop on upstream refusal/throttling.
+          metrics=collections.defaultdict(lambda:collections.defaultdict(lambda:collections.Counter()))
+          thread_context=threading.local()
+          original_wait=global_limiter.wait
+          def timed_wait():
+              if stopped.is_set():raise RuntimeError("Comparison stopped")
+              start=time.perf_counter()
+              original_wait()
+              thread_context.wait_seconds=time.perf_counter()-start
+          global_limiter.wait=timed_wait
           class Session(requests.Session):
               def __init__(self,version):
                   super().__init__();self.version=version
               def post(self,url,**kwargs):
-                  global last
                   with lock:
                       if stopped.is_set():raise RuntimeError("Comparison stopped")
                       if sum(counts.values())>=1200:
                           stopped.set();raise RuntimeError("Comparison request budget reached")
-                      time.sleep(max(0,1.0-(time.monotonic()-last)))
-                      last=time.monotonic();counts[self.version]+=1
+                      counts[self.version]+=1
+                      request_number=counts[self.version]
+                  p=kwargs.get("json") or {}
+                  filters=p.get("storeFilters") or {}
+                  offset=(p.get("pagingInfo") or {}).get("offset")
+                  kind=("V1" if url.endswith("getStoreV1") else
+                        "V2_child" if filters.get("subsectionUuids") else
+                        "V2_parent" if filters.get("sectionUuids") else "V2_whole")
+                  if offset==1000:kind+="_probe"
+                  wait_seconds=getattr(thread_context,"wait_seconds",0)
+                  thread_context.wait_seconds=0
+                  began=time.perf_counter()
                   try:
                       r=super().post(url,**kwargs)
+                      elapsed=time.perf_counter()-began
+                      with lock:
+                          m=metrics[self.version][kind]
+                          m["requests"]+=1;m["http_seconds"]+=elapsed;m["limiter_seconds"]+=wait_seconds
+                          if request_number%25==0:
+                              print("PROGRESS="+json.dumps({"version":self.version,"requests":request_number,"elapsed_seconds":round(time.time()-started[self.version],3),"metrics":{k:dict(v) for k,v in metrics[self.version].items()}}),flush=True)
                       b=r.json()
                       code=str((b.get("data") or {}).get("code","")) if b.get("status")=="failure" else ""
                       if r.status_code in (401,403,429) or code in ("401","403","429"):
@@ -59,8 +83,9 @@ jobs:
                   row["scopes"].add(scope)
                   fields={k:v for k,v in it.items() if any(t in k.lower() for t in ("price","promo","discount","thumbnail","offer"))}
                   row["price_promos"].add(json.dumps(fields,ensure_ascii=False,sort_keys=True))
-              if result.get("response_path"):
-                  native=json.loads((root/result["response_path"]).read_bytes())["data"]
+              base_path=(root/result["response_path"] if result.get("response_path") else next(iter(sorted((root/"stores").glob("*.body"))),None))
+              if base_path and base_path.exists():
+                  native=json.loads(base_path.read_bytes()).get("data") or {}
                   for groups in (native.get("catalogSectionsMap") or {}).values():
                       if not isinstance(groups,list):continue
                       for g in groups:
@@ -79,6 +104,18 @@ jobs:
               try:
                   result=fetch_store_raw(store,root,max_retries=1,session_factory=lambda:Session(version),catalog_options={"probe_first":version=="new"})
                   inv,v2=inventory(root,result)
+                  # On structural failure, keep the observed Raw inventory for
+                  # diagnostics, but never present it as a completed catalog.
+                  if not result.get("success"):
+                      partial_rows=[]
+                      for p in sorted((root/"catalog").rglob("*.body")):
+                          b=json.loads(p.read_bytes())
+                          if b.get("status")!="success":continue
+                          try:_catalog_entries(b)
+                          except ValueError:continue
+                          partial_rows.append({"path":str(p.relative_to(root)),"section_uuid":"observed_raw","subsection_uuid":p.name})
+                      raw_inv,raw_v2=inventory(root,dict(result,catalog_responses=partial_rows))
+                      print("PARTIAL_RAW="+json.dumps({"version":version,"observed_v2":len(raw_v2),"observed_v1_v2":len(raw_inv),"complete":False}),flush=True)
                   print("VERSION="+json.dumps({"version":version,"success":result.get("success"),"error":result.get("error"),"calls":counts[version],"v2":len(v2),"v1_v2":len(inv),"reports":result.get("catalog_section_reports",[])},ensure_ascii=False),flush=True)
                   return result,inv,v2
               finally:finished[version]=time.time()
@@ -89,7 +126,7 @@ jobs:
                   for v,f in futures.items():
                       try:out[v]=f.result()
                       except Exception as e:print("CAPTURE_ERROR="+json.dumps({"version":v,"error":str(e)}),flush=True)
-              print("TIMING="+json.dumps({"starts":started,"finishes":finished,"calls":dict(counts)}),flush=True)
+              print("TIMING="+json.dumps({"starts":started,"finishes":finished,"calls":dict(counts),"metrics":{v:{k:dict(m) for k,m in kinds.items()} for v,kinds in metrics.items()}}),flush=True)
               if len(out)!=2 or not all(x[0].get("success") for x in out.values()):
                   raise SystemExit("Comparison incomplete; no equivalence claim")
               _,old,ov=out["old"];_,new,nv=out["new"]
