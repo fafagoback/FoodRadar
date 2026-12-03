@@ -32,6 +32,14 @@ class PipelineWiringTests(unittest.TestCase):
         clean_source=(ROOT/".github/workflows/fr-retention.yml").read_text(encoding="utf-8")
         self.assertIn("requirements-retention.txt",clean_source)
         self.assertNotIn("-r requirements.txt",clean_source)
+    def test_fresh_crawl_starts_without_old_run_scan(self):
+        steps=self.crawl["jobs"]["discover_once"]["steps"]
+        self.assertEqual(steps[0]["uses"],"actions/checkout@v4")
+        self.assertEqual(steps[1]["run"],"python3 scripts/fr_clear_task_pool.py")
+        self.assertEqual(steps[1]["if"],"${{ github.run_attempt == 1 }}")
+        self.assertNotIn("per_page=100",str(steps))
+        self.assertNotIn("force-cancel",str(steps))
+        self.assertEqual(self.crawl["concurrency"]["cancel-in-progress"],"false")
     def test_consistent_production_workflow_names(self):
         for workflow, name in (
             (self.crawl, "FoodRadar 01｜資料爬取與更新"),
