@@ -23,3 +23,5 @@ jobs:
           python -m unittest discover -s tests -p 'test_audit_full_catalog.py' -v
 
 # Final focused verification: existing rate-limit cap is five attempts.
+
+# Verify Raw audit after removing the retired optional import.
