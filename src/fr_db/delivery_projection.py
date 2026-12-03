@@ -24,6 +24,11 @@ def _json(obj):
 
 def _source(identity):
     out = {k: str(identity[k]) for k in SOURCE_FIELDS}
+    kind = identity.get("evidence_kind")
+    if kind is not None:
+        if kind != "verified-immutable-raw-feed":
+            raise ValueError("Unknown delivery evidence kind")
+        out["evidence_kind"] = kind
     if not re.fullmatch(r"[0-9]{14}", out["batch_id"]):
         raise ValueError("Invalid discovery batch")
     if not re.fullmatch(r"[0-9]+", out["source_run_id"]):
