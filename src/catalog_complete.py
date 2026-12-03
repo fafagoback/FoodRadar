@@ -697,15 +697,12 @@ def capture_catalog(session, store_uuid, base_data, root, headers, capture_respo
         including probes, and report a bounded (not terminal) empty boundary.
         """
         responses, reports, seen_paths, unique = [], [], set(), set()
-        probe_cache = {}
         bounded_keys = set()
 
-        def boundary(index, section, child):
-            key = ("child", child) if child is not None else ("section", section)
-            if key not in probe_cache:
-                probe_cache[key] = _fetch_catalog_page(
-                    session, index, section, child, DEEP_OFFSET_BOUNDARY, 0, False)
-            return probe_cache[key]
+        # This routing probe is exclusively for the entire store.
+        # Categories retain their original pagination and subdivision.
+        whole = _fetch_catalog_page(
+            session, 0, None, None, DEEP_OFFSET_BOUNDARY, 0, False)
 
         def scan(index, section, child, probe):
             records, bodies = [], []
@@ -770,7 +767,6 @@ def capture_catalog(session, store_uuid, base_data, root, headers, capture_respo
                 "terminal_has_more": bounded,
             })
 
-        whole = boundary(0, None, None)
         if whole[0]["item_count"] == 0:
             records, bodies = scan(0, None, None, whole)
             add(0, None, records, bodies, "whole_store", 0)
@@ -791,7 +787,7 @@ def capture_catalog(session, store_uuid, base_data, root, headers, capture_respo
         print("CATALOG_BOUNDARY_FIRST=" + json.dumps({
             "store_uuid": store_uuid, "whole_probe_items": whole[0]["item_count"],
             "sections": len(reports), "bounded_scopes": len(bounded_keys),
-            "unique_skus": len(unique), "probes": len(probe_cache),
+            "unique_skus": len(unique), "probes": 1,
         }), flush=True)
         return {
             "catalog_responses": responses, "catalog_complete": True,

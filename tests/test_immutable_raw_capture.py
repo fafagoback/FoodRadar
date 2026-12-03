@@ -172,6 +172,55 @@ class StoreRetryScopeTests(unittest.TestCase):
         self.assertEqual(len(calls),3)
         self.assertEqual(count,3)
 
+    def test_default_large_store_only_adds_one_whole_store_probe(self):
+        # The production entry point must use the original category requests
+        # exactly, with only one new whole-store probe before them.
+        base = self.response({"status":"success","data":{
+            "title":"Test store",
+            "aisles":{"store":[{"catalogSectionUUID":"short"},{"catalogSectionUUID":"deep"}]},
+            "sections":[{"uuid":"short","subsectionUuids":["unused"]},
+                        {"uuid":"deep","subsectionUuids":["child-a"]}]}})
+        def page(ids, more=False, offset=None, child=None):
+            items=[{"uuid":sku,"title":sku,"price":1000} for sku in ids]
+            if child is not None:
+                for item in items:item["subsectionUuid"]=child
+            return self.response({"status":"success","data":{
+                "catalog":[{"payload":{"standardItemsPayload":{"catalogItems":items}}}],
+                "pagingInfo":{"hasMore":more,"offset":offset}}})
+        short=[page(["short-1"],True,60),page(["short-2"])]
+        deep=[page(["deep-1"],True,60,"child-a"),
+              page(["deep-2"],True,1020,"child-b")]
+        children=[page(["deep-1"]),page(["deep-2"])]
+        legacy=[base]+short+deep+children
+        probe=page(["deep-2"],True,1060)
+        def run(replies, options):
+            calls=[]
+            session=SimpleNamespace(close=lambda:None)
+            def post(url,json,headers,timeout):
+                f=json.get("storeFilters") or {}
+                calls.append((url.rsplit("/",1)[-1],tuple(f.get("sectionUuids") or []),
+                              tuple(f.get("subsectionUuids") or []),
+                              (json.get("pagingInfo") or {}).get("offset")))
+                return replies.pop(0)
+            session.post=post
+            with tempfile.TemporaryDirectory() as temp, \
+                    patch("raw_capture.requests.Session",return_value=session), \
+                    patch("raw_capture.attach_delivery_location",return_value=True), \
+                    patch("raw_capture.global_limiter.wait"), \
+                    patch("raw_capture.global_limiter.record_success"):
+                result=fetch_store_raw(self.STORE,Path(temp),catalog_options=options)
+                self.assertFalse(replies)
+                self.assertTrue(result["success"],result.get("error"))
+                return result,calls
+        old,old_calls=run(list(legacy),{"probe_first":False})
+        new,new_calls=run([base,probe]+short+deep+children,None)
+        self.assertEqual(new_calls,old_calls[:1]+[
+            ("getCatalogPresentationV2",(),(),1000)]+old_calls[1:])
+        self.assertEqual(new["catalog_unique_skus"],old["catalog_unique_skus"])
+        self.assertEqual(new["catalog_unique_skus"],4)
+        self.assertEqual(new["catalog_responses"],old["catalog_responses"])
+        self.assertEqual([r["subsections"] for r in new["catalog_section_reports"]],[0,2])
+
     def test_missing_child_ids_refresh_metadata_without_recrawling_parent(self):
         renewed = self.response({"status": "success", "data": {
             "title": "Test store",
