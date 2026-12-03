@@ -18,7 +18,7 @@ from price_retention import retention_cutoff
 from datetime import datetime
 import shutil
 from build_serving_db import build_serving_db
-from publish_relational_overlay_v9 import validate
+from fr_db.serving_release import validate_serving, serving_format
 
 
 def prepare(working_db, plan, directory):
@@ -50,10 +50,17 @@ def prepare(working_db, plan, directory):
                 "index_bytes":(state_dir/"stores.index.json.zst").stat().st_size}
         expire_count=report.get("retired_observations",0)
         lifecycle={key:value for key,value in report.items() if key.startswith("removed_")}
-        compressed=build_serving_db(state,serving)
+        fmt=serving_format()
+        if fmt=="v10":
+            from fr_db.serving_delivery import delivery_for_plan
+            roster=delivery_for_plan(plan)
+            compressed=build_serving_db(state,serving,serving_format=fmt,
+                           delivery_roster=roster,delivery_identity=roster["source"])
+        else:
+            compressed=build_serving_db(state,serving)
     finally:
         state.close()
-    verified=validate(serving)
+    verified=validate_serving(serving)
     if int(verified["counts"]["stores"])!=int(packed["stores"]):
         raise ValueError("Gemini output changed verified store identity count")
     batch=plan["batch_id"]

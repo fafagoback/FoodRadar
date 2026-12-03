@@ -15,7 +15,8 @@ from huggingface_hub import HfApi, CommitOperationAdd, hf_hub_download
 ROOT=Path(__file__).resolve().parents[2]
 sys.path[:0]=[str(ROOT/"src/fr_db"),str(ROOT/"src"),str(ROOT/"scripts")]
 from hf_index import upload_verified, digest
-from publish_relational_overlay_v9 import validate, verify_public_range, REPO
+from publish_relational_overlay_v9 import verify_public_range, REPO
+from fr_db.serving_release import validate_serving, permitted_transition, require_v10_readers
 
 DB_CURRENT="DB/current.json"
 DB_PREVIEW="DB/preview.json"
@@ -52,10 +53,17 @@ def publish(directory,api=None):
     if api.repo_info(repo_id=REPO,repo_type="dataset").private:
         raise ValueError("Serving dataset must be public for website HTTP Range")
     local_db=directory/"relational-release.db"
-    meta=validate(local_db)
+    meta=validate_serving(local_db)
     state_dir=directory/"state"
     receipt=json.loads((state_dir/"receipt.json").read_text(encoding="utf-8"))
     require_matching_release(meta,receipt)
+    # Check migration compatibility before uploading; recheck under the final lease.
+    revision=api.repo_info(repo_id=REPO,repo_type="dataset",revision="main").sha
+    current=read_pointer(api,DB_CURRENT,revision)
+    if current and not permitted_transition(current,meta):
+        raise ValueError("Refuse incompatible DB format or older batch")
+    if meta["format"]=="foodradar-relational-overlay-v10" and (not current or current["format"]!=meta["format"]):
+        require_v10_readers(meta)
     output=[]
     for key,filename in (("pack","stores.pack.zst"),("index","stores.index.json.zst")):
         path=state_dir/filename
@@ -69,14 +77,15 @@ def publish(directory,api=None):
     revision=api.repo_info(repo_id=REPO,repo_type="dataset",revision="main").sha
     current=read_pointer(api,DB_CURRENT,revision)
     prior_state=read_pointer(api,STATE_CURRENT,revision)
-    if current and (current.get("format")!=meta["format"] or
-                    str(current.get("batch",""))>meta["batch"]):
+    if current and not permitted_transition(current,meta):
         raise ValueError("Refuse to downgrade an existing published serving SQLite")
     if prior_state and prior_state.get("batch_id","")>meta["batch"]:
         raise ValueError("Refuse to roll back the persisted incremental history")
     if current==meta and prior_state==receipt:
         print("FRT_SQLITE_AND_STATE_ALREADY_CURRENT="+meta["batch"],flush=True)
         return {"db":meta,"state":receipt["state"],"uploaded":output,"idempotent":True}
+    if meta["format"]=="foodradar-relational-overlay-v10" and (not current or current["format"]!=meta["format"]):
+        require_v10_readers(meta)
     db_bytes=json.dumps(meta,ensure_ascii=False,sort_keys=True,indent=2).encode()
     state_bytes=json.dumps(receipt,ensure_ascii=False,sort_keys=True,indent=2).encode()
     ops=[CommitOperationAdd(path_in_repo=name,path_or_fileobj=io.BytesIO(value))

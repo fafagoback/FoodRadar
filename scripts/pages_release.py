@@ -24,11 +24,17 @@ def main():
             (web/"version.json").write_text(json.dumps({"version":version,"batch":"","commit":sha,"data_revision":"pending"}))
             subprocess.run([sys.executable,"scripts/build_sqlite_site_version.py","--assets-only"],check=True)
             return
-    if meta.get("format")!="foodradar-relational-overlay-v9" or not re.fullmatch(r"\d{14}",meta.get("batch","")) or not re.fullmatch(r"[a-f0-9]{64}",meta.get("sha256","")) or not meta.get("path"):
+    cfg=json.loads((ROOT/"config.json").read_text())
+    formats=["foodradar-relational-overlay-v9"]
+    if cfg["hf_repo_id"].lower().endswith("-tw") and cfg.get("v10_reader") is True:
+        formats.append("foodradar-relational-overlay-v10")
+    if meta.get("format") not in formats or not re.fullmatch(r"\d{14}",meta.get("batch","")) or not re.fullmatch(r"[a-f0-9]{64}",meta.get("sha256","")) or not meta.get("path"):
         raise ValueError("Invalid published release")
     subprocess.run([sys.executable,"scripts/configure_sqlite_site.py","--pointer","DB/current.json"],check=True)
     subprocess.run([sys.executable,"scripts/build_sqlite_site_version.py","--batch",meta["batch"]],check=True)
     file=ROOT/"web/version.json";version=json.loads(file.read_text())
-    version.update(db_sha256=meta["sha256"],db_path=meta["path"])
+    version.update(db_sha256=meta["sha256"],db_path=meta["path"],
+                   data_revision="sqlite-v10" if meta["format"].endswith("-v10") else "sqlite-v9",
+                   reader_formats=formats)
     file.write_text(json.dumps(version,ensure_ascii=False))
 if __name__=="__main__":main()

@@ -198,6 +198,13 @@ def plan(mode, through_batch, target, rebuild=False):
               "batch_id":selected[-1] if selected else (previous or {}).get("batch_id"),
               "repo":repo}
     if active:
+        # Same-run verified exploration projection stays in the existing Git artifact.
+        # Workers need no new delivery data; DB16 alone reads this reference.
+        if config.get("project")=="frt" and config.get("serving_format")=="v10":
+            from fr_db.serving_delivery import plan_delivery_artifact
+            reference=plan_delivery_artifact(current,output["batch_id"],config)
+            if reference is not None:
+                output["delivery_artifact"]=reference
         if previous:
             from state_pack import read_index as read_state_index
             for key,filename in (("pack","stores.pack.zst"),("index","stores.index.json.zst")):
