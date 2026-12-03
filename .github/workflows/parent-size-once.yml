@@ -1,0 +1,51 @@
+name: One-time native catalog metadata check
+on:
+  push:
+    branches: ['test/parent-size-evidence-20261203']
+    paths: ['.github/workflows/parent-size-once.yml']
+permissions:
+  contents: read
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install -r requirements.txt
+      - run: |
+          python -u - <<'PY'
+          import json,urllib.request,urllib.parse,urllib.error,time
+          sid="43ffb6f5-c33c-5c7d-8311-f651f5863fe5"
+          parent="06b7d202-0890-54a5-b981-289e485af39e"
+          ref="高雄市座標點#foodradar"
+          loc={"address":{"address1":ref,"address2":"","aptOrSuite":"","city":"高雄市","country":"TW","postalCode":"100","region":""},"latitude":22.871145,"longitude":120.460147,"reference":ref,"referenceType":"google_places","type":"google_places"}
+          headers={"User-Agent":"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Safari/537.36","Accept":"*/*","Accept-Language":"zh-TW,zh;q=0.9,en-US;q=0.8","x-csrf-token":"x","Content-Type":"application/json","Cookie":"uev2.loc="+urllib.parse.quote(json.dumps(loc,ensure_ascii=False))}
+          def call(api,p):
+              time.sleep(1.5)
+              try:
+                  with urllib.request.urlopen(urllib.request.Request("https://www.ubereats.com/api/"+api,data=json.dumps(p).encode(),headers=headers,method="POST"),timeout=25) as r: b=json.load(r)
+              except urllib.error.HTTPError as e: raise SystemExit("STOP_HTTP_"+str(e.code))
+              if b.get("status")!="success":raise SystemExit("STOP_APP_"+str((b.get("data") or {}).get("code")))
+              return b["data"]
+          def shape(x,depth=0):
+              if depth>4:return type(x).__name__
+              if isinstance(x,dict):return {"size":len(x),"fields":{k:shape(v,depth+1) for k,v in list(x.items())[:3]}}
+              if isinstance(x,list):return {"length":len(x),"sample":shape(x[0],depth+1) if x else None}
+              return type(x).__name__
+          v1=call("getStoreV1",{"storeUuid":sid,"sfNuggetCount":24})
+          for k in ("sections","subsectionsMap","sectionEntitiesMap","navigationConfig","catalogSectionPagingInfo"):
+              print("META="+json.dumps({"field":k,"shape":shape(v1.get(k))},ensure_ascii=False),flush=True)
+          import sys
+          sys.path.insert(0,"src")
+          from catalog_complete import _section_ids,_subsections_for,_native_subsections_from_catalog,_catalog_skus
+          for parent in _section_ids(v1):
+              data=call("getCatalogPresentationV2",{"storeFilters":{"storeUuid":sid,"sectionUuids":[parent],"subsectionUuids":None},"pagingInfo":{"enabled":True,"offset":0},"sortAndFilters":None,"source":"NV_L2_CATALOG"})
+              groups=data.get("catalog") or []
+              def compact(o):
+                  if not isinstance(o,dict):return o
+                  return {k:v for k,v in o.items() if any(t in k.lower() for t in ("count","total","size","paging","pagination","offset","rank","score","hasmore","metadata","analytics")) and k not in ("itemStyleMetadata","catalogItems")}
+              print("SIZE="+json.dumps({"parent":parent,"paging":data.get("pagingInfo"),"v1_metadata":[{k:v for k,v in sec.items() if k!="subsectionUuids"} for sec in v1.get("sections",[]) if sec.get("uuid")==parent],"group_count":len(groups),"groups":[{"id":g.get("catalogSectionUUID"),"count":len(((g.get("payload") or {}).get("standardItemsPayload") or {}).get("catalogItems",[])),"metadata":compact((g.get("payload") or {}).get("standardItemsPayload") or {})} for g in groups[:3]],"presentation":data.get("catalogPresentationData"),"top_keys":list(data)},ensure_ascii=False,default=str)[:12000],flush=True)
+          PY
