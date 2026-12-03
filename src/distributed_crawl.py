@@ -533,7 +533,7 @@ def merge_shards(config: dict, input_dir: Path, count: int = 15,
                  prepared_archive: Path | None = None,
                  prepared_index: Path | None = None,
                  verified_checks=None,
-                 batch_override: str | None = None, expected_store_ids=None):
+                 batch_override: str | None = None, expected_store_ids=None, phase_metrics=None):
     if (prepared_archive is None) != (verified_checks is None):
         raise ValueError("Prepared archive requires verified worker checks")
     if not 1 <= count <= MAX_BATCHES:
@@ -718,13 +718,15 @@ def merge_shards(config: dict, input_dir: Path, count: int = 15,
         "sum_api_requests": sum(m.get("api", {}).get("requests", 0) for m in metadata),
         "sum_429_events": sum(m.get("api", {}).get("rate_limit_events", 0) for m in metadata),
         "worker_artifact_uploads": sum(m.get("artifact_uploads",0) for m in metadata),
+        "final_worker_metrics_count":sum(m.get("final_metrics_available") is True for m in metadata),
+        **(phase_metrics or {}),
         "worker_timing": [{"worker":m["shard_index"]+1,"stores":len(m["stores"]),
                            "requests":m.get("api",{}).get("requests",0),
                            "successes":sum(s.get("success") is True for s in m["stores"]),
                            "failed":sum(s.get("success") is not True for s in m["stores"]),
                            "api_429":m.get("api",{}).get("rate_limit_events",0),
                            "sb_queue":m.get("sb_queue",{}),
-                           "uploads":m.get("artifact_uploads",0),**m.get("timing",{})} for m in metadata],
+                           "uploads":m.get("artifact_uploads",0),"final_metrics_available":m.get("final_metrics_available",False),**m.get("timing",{})} for m in metadata],
         "promo_api_rechecks": {"MATCHED": 0, "CONFLICT": 0, "UNAVAILABLE": 0},
     }
     (output / "shard-reconciliation.json").write_text(

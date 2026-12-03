@@ -1,5 +1,5 @@
 """Whole-store crawler, uploading sealed batches while all workers remain live."""
-import json,os,time,uuid,shutil
+import json,os,time,uuid,shutil,threading
 from pathlib import Path
 from raw_archive import FramedRawWriter
 from dynamic_crawl import artifact,body_checksums,shared_identity,runtime_queue,verify_queue,validate_task_document
@@ -22,8 +22,15 @@ def run(config,index,discovery_file):
     wave=int(os.environ.get("FR_CRAWL_WAVE","0"))
     transport=TransportPool();ip=public_ip();last=time.monotonic()
     previous_api={};previous_queue={}
+    timing_lock=threading.Lock()
+    totals={"compression_cpu_wall_sum_seconds":0.0,"artifact_upload_seconds":0.0,"claim_seconds":0.0,"artifact_uploads":0}
+    report={}
     def claim(n):
-        jobs,_=queue.exchange(owner,index,n,{}, {})
+        began=time.monotonic()
+        try:
+            jobs,_=queue.exchange(owner,index,n,{}, {})
+        finally:
+            totals["claim_seconds"]+=time.monotonic()-began
         return [{**lease,"sid":sid} for kind,sid,key,lease in jobs if kind=="store" and key is None]
     def process(lease):
         sid=lease["sid"];folder=root/("store-"+lease["token"]);raw=folder/"raw";raw.mkdir(parents=True)
@@ -45,6 +52,8 @@ def run(config,index,discovery_file):
                 writer.add_store_group(sid,((name,(raw/name).read_bytes(),checks[name]) for name in sorted(checks,key=lambda x:(x!=result.get("response_path"),x))))
                 meta=writer.finalize()["index"]
             result["raw_compression_seconds"]=round(time.monotonic()-compression_start, 3)
+            with timing_lock:
+                totals["compression_cpu_wall_sum_seconds"]+=result["raw_compression_seconds"]
             (folder/"index.json").write_text(json.dumps(meta));(folder/"task.json").write_text(json.dumps(doc,ensure_ascii=False))
             shutil.rmtree(raw);return folder
         except Exception as exc:
@@ -79,8 +88,12 @@ def run(config,index,discovery_file):
         previous_api=snapshot;previous_queue=metrics
         last=now
         upload_start=time.monotonic()
-        result=artifact("upload",name,target)
-        upload_seconds=round(time.monotonic()-upload_start,3)
+        try:
+            result=artifact("upload",name,target)
+        finally:
+            upload_seconds=round(time.monotonic()-upload_start,3)
+            totals["artifact_upload_seconds"]+=upload_seconds
+        totals["artifact_uploads"]+=1
         if not result or not result.get("id"):raise RuntimeError("Artifact upload not durable")
         queue.finalize_batch(owner,records,{},result["id"],name)
         for _,folder in rows:shutil.rmtree(folder)
@@ -89,9 +102,10 @@ def run(config,index,discovery_file):
         return len(records)
     began=time.monotonic()
     try:
-        return execute(expected=len(ids),threads=MAX_WORKER_THREADS,claim=claim,pulse=lambda:queue.pulse(index,owner),process=process,publish=publish,
+        report=execute(expected=len(ids),threads=MAX_WORKER_THREADS,claim=claim,pulse=lambda:queue.pulse(index,owner),process=process,publish=publish,
             retry=lambda lease,error:queue.retry_store(index,owner,lease["sid"],lease["token"],error),
             stop_claim=lambda:global_limiter.snapshot()["cooldown_remaining_seconds"]>0,allow_store_failures=True)
+        return report
     finally:
         transport.close()
         evidence=root/"failed-evidence"
@@ -104,4 +118,22 @@ def run(config,index,discovery_file):
             recovery=root/"uncommitted-evidence";recovery.mkdir(exist_ok=True)
             for folder in local:folder.rename(recovery/folder.name)
             artifact("upload",f"fr-uncommitted-{state['epoch']}-{index}-a{attempt}-w{wave}",recovery)
-        print("LIVE_CRAWL_WORKER_END="+json.dumps({"worker":index+1,"seconds":round(time.monotonic()-began,2),"api":global_limiter.snapshot(),"sb_queue":queue.metrics()}),flush=True)
+        # Metrics are diagnostic, never a new release gate. Preserve full
+        # worker totals, including the final upload and zero-result workers.
+        final={"run_id":state["run_id"],"source_sha":state["source_sha"],"epoch":state["epoch"],
+               "shard_index":index,"attempt":attempt,"wave":wave,"public_ip":ip,
+               "api":global_limiter.snapshot(),"sb_queue":queue.metrics(),
+               "artifact_uploads":totals["artifact_uploads"],
+               "timing":{"worker_seconds":round(time.monotonic()-began,3),
+                         "claim_seconds":round(totals["claim_seconds"],3),
+                         "compression_cpu_wall_sum_seconds":round(totals["compression_cpu_wall_sum_seconds"],3),
+                         "artifact_upload_seconds":round(totals["artifact_upload_seconds"],3)}}
+        if "idle_seconds" in report:
+            final["timing"]["idle_queue_seconds"]=report["idle_seconds"]
+        print("LIVE_CRAWL_WORKER_END="+json.dumps(final),flush=True)
+        try:
+            metrics_dir=root/"metrics";metrics_dir.mkdir(exist_ok=True)
+            (metrics_dir/"worker.json").write_text(json.dumps(final),encoding="utf-8")
+            artifact("upload",f"fr-crawl-metrics-{state['epoch']}-{index}-a{attempt}-w{wave}",metrics_dir)
+        except Exception as exc:
+            print("LIVE_CRAWL_METRICS_UNAVAILABLE="+str(exc),flush=True)

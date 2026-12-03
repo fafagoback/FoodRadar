@@ -257,6 +257,7 @@ def run(source_run_id=None):
         state = runtime_queue().read()
         if state["run_id"] != source_run or state["source_sha"] != sha:
             raise ValueError("SB task pool belongs to another crawl")
+    ingest_started=time.monotonic()
     stage = ROOT / "data/raw-stage"
     stage.mkdir(parents=True, exist_ok=False)
     reports_dir = ROOT / "data/worker-summaries"
@@ -264,8 +265,28 @@ def run(source_run_id=None):
     discovery = ROOT / "data/discovery"
     discovery.mkdir(parents=True, exist_ok=False)
     artifacts = gh.pages("/actions/runs/" + source_run + "/artifacts", "artifacts")
+    final_metrics = defaultdict(list)
+    metrics_prefix = "fr-crawl-metrics-" + state["epoch"] + "-"
+    for a in artifacts:
+        match = re.fullmatch(re.escape(metrics_prefix)+r"(\d+)-a(\d+)-w(\d+)",a["name"])
+        if not match or a["expired"]:
+            continue
+        index, attempt_no, wave_no = map(int,match.groups())
+        try:
+            with gh.zip(a, stage) as (z,names):
+                if names != {"worker.json"}:
+                    raise ValueError("Unexpected worker metrics members")
+                m=json.loads(z.read("worker.json"))
+            if not 0<=index<15 or any(m.get(k)!=v for k,v in {"run_id":source_run,"source_sha":sha,"epoch":state["epoch"],"shard_index":index,"attempt":attempt_no,"wave":wave_no}.items()):
+                raise ValueError("Wrong worker metrics identity")
+            final_metrics[index].append(m)
+        except Exception as exc:
+            print("CRAWL_METRICS_UNAVAILABLE="+str(exc),flush=True)
+    download_seconds=0.0
     feed = select_feed_artifact(artifacts, epoch=state["epoch"])
+    download_started=time.monotonic()
     with gh.zip(feed, stage) as (z, names):
+        download_seconds+=time.monotonic()-download_started
         for name in names:
             if name != "discovery.json" and not (name.startswith("raw/feed/") and name.endswith(".body")) and not re.fullmatch(r"raw/feed-packs/shard-\d{2}\.(?:frames|index\.json)\.zst",name):
                 raise ValueError("Unexpected feed ZIP member: " + name)
@@ -313,7 +334,9 @@ def run(source_run_id=None):
             checks_by_worker[0].update(expected)
         shutil.rmtree(discovery / "raw")
         for a in workers:
+            download_started=time.monotonic()
             with gh.zip(a, stage) as (z, names):
+                download_seconds+=time.monotonic()-download_started
                 # Empty artifacts still carry real timing and API evidence.
                 # Ignore stale recovery artifacts with unaccepted nonempty leases.
                 if a["name"] not in accepted:
@@ -351,6 +374,20 @@ def run(source_run_id=None):
     archive_bytes = archive_path.stat().st_size
     for index in range(15):
         summary = worker_reports(reports_dir, state, index)
+        totals=final_metrics[index]
+        if totals:
+            # Exact final totals take precedence over partial checkpoint snapshots.
+            unique={(m['attempt'],m['wave']):m for m in totals}
+            if len(unique)==len(totals):
+                for category in ('api','sb_queue','timing'):
+                    keys=set().union(*(m.get(category,{}) for m in totals))
+                    summary[category]={k:round(sum(m[category][k] for m in totals),3)
+                                       for k in keys if all(type(m.get(category,{}).get(k)) in (int,float) for m in totals)
+                                       and k not in ('interval_seconds','cooldown_remaining_seconds')}
+                summary['artifact_uploads']=sum(m['artifact_uploads'] for m in totals)
+                summary['final_metrics_available']=True
+                summary['public_ip']=totals[-1].get('public_ip')
+        summary.setdefault('final_metrics_available',False)
         folder = parts / f"foodradar-raw-shard-{index}"
         folder.mkdir(parents=True, exist_ok=False)
         # Only metadata is written; Raw is already inside the single archive.
@@ -364,7 +401,8 @@ def run(source_run_id=None):
             "api": summary.get("api", {}), "responses": checks_by_worker[index],
             "worker_waves": summary.get("wave_count", 0), "worker_ips": summary.get("worker_ips", []),
             "artifact_uploads": summary.get("artifact_uploads", 0), "timing": summary.get("timing", {}),
-            "sb_queue": summary.get("sb_queue", {})}
+            "sb_queue": summary.get("sb_queue", {}),
+            "final_metrics_available":summary["final_metrics_available"]}
         (folder / "shard.json").write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
     # On a resume retry, never overwrite an immutable HF batch. Prove its
     # exact store/response metadata and remote archive SHA before reusing it.
@@ -399,9 +437,18 @@ def run(source_run_id=None):
             indexed={name:entry[4] for group in [*idx["stores"].values(),idx["non_db_responses"]] for name,entry in group.items()}
             if indexed!=response_checks:
                 raise ValueError("Existing HF Raw index member inventory differs")
+    # Report actual job times separately from capture/checkpoint durations.
+    try:
+        source_jobs=gh.pages("/actions/runs/" + source_run + "/jobs?filter=all", "jobs")
+        discovery_jobs=[j for j in source_jobs if j.get("conclusion")=="success" and j.get("started_at") and j.get("completed_at") and j["name"].startswith(("統一探索設定範圍","全台掃描點位分工","店家探索工作機","全台店家去重"))]
+        stamp=lambda value:datetime.fromisoformat(value.replace("Z","+00:00"))
+        discovery_seconds=(max(stamp(j["completed_at"]) for j in discovery_jobs)-min(stamp(j["started_at"]) for j in discovery_jobs)).total_seconds() if discovery_jobs else None
+    except Exception:
+        discovery_seconds=None
+    phase_metrics={"discovery_seconds":discovery_seconds,"artifact_download_seconds":round(download_seconds,3),"raw_stream_prepare_seconds":round(time.monotonic()-ingest_started,3)}
     verified=merge_shards(config, parts, count=15, discovery_file=discovery_file, upload_raw=existing is None,
                  prepared_archive=archive_path, prepared_index=index_path, verified_checks=checks_by_worker,
-                 batch_override=batch, expected_store_ids=ids)
+                 batch_override=batch, expected_store_ids=ids, phase_metrics=phase_metrics)
     if existing is not None:
         local_record=dict(existing)
         local_record.update(format="foodradar-immutable-http-body-v2",archive_path=f"Raw/{batch}/capture.frames.zst",

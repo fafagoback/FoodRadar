@@ -138,6 +138,13 @@ def main(kind):
             if total:
                 add("平均每店 API 請求次數", round(m.get("sum_api_requests",0)/total,2))
             add("HF Raw 上傳與驗證秒數", m.get("hf_archive_upload_verify_seconds"))
+            add("店家探索耗時（秒）",m.get("discovery_seconds"))
+            add("Artifact 下載耗時（秒）",m.get("artifact_download_seconds"))
+            add("Raw 串流準備耗時（秒）",m.get("raw_stream_prepare_seconds"))
+            if "final_worker_metrics_count" in m:
+                add("具備最終累計統計的工作機",f"{m['final_worker_metrics_count']}/{m.get('runners',15)}")
+                if m["final_worker_metrics_count"] != m.get("runners",15):
+                    messages.append("部分工作機最終統計缺失；API、429、SB 及耗時累計可能為下限，不能視為完整總數。")
             if "worker_artifact_uploads" in m:
                 add("爬蟲工作機成果上傳次數", integer(m["worker_artifact_uploads"]))
             for row in m.get("worker_timing", []):
@@ -154,8 +161,8 @@ def main(kind):
             add("每台店家執行緒上限", integer(m.get("thread_limit_per_runner")))
             for row in m.get("worker_timing", []):
                 add("工作機 %02d 壓縮／SB" % row["worker"],
-                    "壓縮工作累計 %s 秒；SB HTTP %s 秒；SB 重試等待 %s 秒" %
-                    (row.get("compression_cpu_wall_sum_seconds","—"), row.get("sb_queue",{}).get("http_seconds","—"), row.get("sb_queue",{}).get("retry_seconds","—")))
+                    "壓縮工作累計 %s 秒；Artifact 上傳 %s 秒；SB HTTP %s 秒；SB 重試等待 %s 秒" %
+                    (row.get("compression_cpu_wall_sum_seconds","—"), row.get("artifact_upload_seconds","—"),row.get("sb_queue",{}).get("http_seconds","—"), row.get("sb_queue",{}).get("retry_seconds","—")))
         else:
             messages.append("本次沒有完整分工抓取統計；重新發布或前段失敗時，不以歷史數量冒充本次抓取成果。")
         m = read("action-reports/metrics/current.json")

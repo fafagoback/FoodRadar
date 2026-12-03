@@ -89,6 +89,9 @@ class LiveArtifactTest(unittest.TestCase):
                 limiter.snapshot.return_value={"cooldown_remaining_seconds":0}
                 report=crawl.run({},0,root/"roster.json")
             self.assertEqual(report["committed"],1)
+            metrics=json.loads(next(saved.glob("fr-crawl-metrics-*/worker.json")).read_text())
+            self.assertEqual(metrics["artifact_uploads"],1)
+            self.assertGreaterEqual(metrics["timing"]["artifact_upload_seconds"],0)
             lease=pool.done[SID];name=lease["batch_name"];folder=saved/name
             zp=root/"worker.zip"
             with zipfile.ZipFile(zp,"w") as out:
