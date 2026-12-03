@@ -22,7 +22,6 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT / "scripts"))
 from raw_capture import documents_from_hf_raw
-from publish_turso_delta import Remote
 
 TW = timezone(timedelta(hours=8))
 OUT = ROOT / "audit-results" / "full-catalog-latest.json"
@@ -181,6 +180,13 @@ def audit_turso(latest_batch):
     token=os.environ.get("TURSO_READONLY_TOKEN")
     if not url or not token:
         return {"status":"NOT_CONFIGURED"}
+    # Turso is a retired optional backend; raw auditing must not import it.
+    try:
+        from publish_turso_delta import Remote
+    except ModuleNotFoundError as exc:
+        if exc.name != "publish_turso_delta":
+            raise
+        return {"status":"LEGACY_BACKEND_UNAVAILABLE"}
     db=Remote(url,token)
     try:
         rows=db.query("SELECT key,value FROM metadata WHERE key IN ('latest_batch','active_products','active_stores')")
