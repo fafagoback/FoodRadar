@@ -107,7 +107,7 @@ class DistributionTests(unittest.TestCase):
                         with self.assertRaisesRegex(RuntimeError,"exceeds 5%"):
                             merge_shards({},parts,root=root,batch_override="20261203090000")
                         self.assertFalse(upload.call_args.kwargs["partial_replayable"])
-                    self.assertFalse(upload.call_args.args[4])
+                    self.assertFalse(upload.call_args.args[5])
 
     def test_shared_feed_fails_if_original_http_body_was_changed(self):
         from distributed_crawl import load_shared_discovery
