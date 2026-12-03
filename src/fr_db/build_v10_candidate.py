@@ -11,6 +11,7 @@ import os
 import resource
 import shutil
 import sqlite3
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -84,8 +85,18 @@ def main(out,seed):
     # Otherwise derive explicitly labelled historical evidence from Raw.
     roster=None
     discovery=out/"original-feed"/"discovery.json"
+    artifacts=requests.get(f"https://api.github.com/repos/{ghrepo}/actions/runs/{run}/artifacts",
+                           params={"per_page":100},headers=ghheaders,timeout=30)
+    if artifacts.ok:
+        feed=[a for a in artifacts.json().get("artifacts",[]) if not a["expired"]
+              and a["name"].startswith("foodradar-shared-feed-")]
+        if len(feed)==1:
+            subprocess.run(["gh","run","download",run,"--repo",ghrepo,"--name",feed[0]["name"],
+                            "--dir",str(discovery.parent)],check=True)
     if discovery.is_file():
         shared=read_manifest(discovery)
+        if shared["run_id"]!=run or shared["source_sha"]!=source_sha:
+            raise ValueError("Original discovery artifact run mismatch")
         if ({s["store_uuid"] for s in shared["stores"]}=={s["store_uuid"] for s in raw["stores"]}
                 and shared["raw_checksums"]=={k:v for k,v in raw["responses"].items() if k.startswith("feed/")}
                 and shared["feed_pages"]==raw["feed_pages"]
@@ -161,6 +172,10 @@ def main(out,seed):
         report["product_group_bytes"]={g:v10.execute("SELECT COALESCE(SUM(length(payload)),0) FROM relational_frontend_index WHERE key LIKE ?",("products:"+g+":%",)).fetchone()[0]
                                       for g in ("deal","promo","new","normal")}
     report["master_rows_and_inventory_equal"]=True
+    (out/"report.json").write_text(json.dumps(report,indent=2,ensure_ascii=False))
+    from fr_db.v10_parity import compare_indexes
+    parity=compare_indexes(baseline,candidate)
+    report["index_parity"]=parity
     (out/"report.json").write_text(json.dumps(report,indent=2,ensure_ascii=False))
     # Link the immutable baseline for local browser/SQL parity checks.
     (out/"baseline.db").symlink_to(baseline.resolve())
