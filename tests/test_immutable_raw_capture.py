@@ -131,7 +131,7 @@ class StoreRetryScopeTests(unittest.TestCase):
                  patch("raw_capture.global_limiter.record_success"), \
                  patch("raw_capture.global_limiter.trigger_backoff") as backoff, \
                  patch("raw_capture.time.sleep"):
-                result = fetch_store_raw(self.STORE, Path(temp))
+                result = fetch_store_raw(self.STORE, Path(temp), catalog_options={"probe_first": False})
                 files = list(Path(temp).rglob("*.body"))
                 if offsets is not None:
                     self.assertEqual([offset for api, offset in calls
