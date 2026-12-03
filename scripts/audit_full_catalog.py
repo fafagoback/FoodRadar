@@ -119,7 +119,7 @@ def audit_native_raw(manifest, archive, docs):
             continue
         original=json.load(archive.extractfile(members[store["response_path"]]))
         native=original["data"]
-        from catalog_complete import merge_catalog_pages
+        from catalog_complete import merge_catalog_pages, _catalog_entries, _item_count
         pages=[]
         previous_by_section={}
         terminal_by_section={}
@@ -144,7 +144,10 @@ def audit_native_raw(manifest, archive, docs):
             if section_uuid not in section_order:
                 section_order.append(section_uuid)
             previous_by_section[pagination_key]=current
-            terminal_by_section[pagination_key]=info["hasMore"] is False
+            if record.get("boundary_empty"):
+                if current != 1000 or _item_count(_catalog_entries(page)[1]) != 0:
+                    raise AssertionError(f"Invalid bounded empty boundary: {sid}")
+            terminal_by_section[pagination_key]=info["hasMore"] is False or record.get("boundary_empty") is True
             pages.append(page)
         if pages and not all(terminal_by_section.values()):
             raise AssertionError(f"Catalog sections lack terminal pages: {sid}")
