@@ -10,7 +10,7 @@ import hashlib
 import gzip
 import shutil
 import tempfile
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 import io
 import json
 import os
@@ -139,15 +139,25 @@ def fetch_store_raw(store: dict, root: Path, max_retries: int = 5, session_facto
                         # Save every native catalog page before accepting a complete capture.
                         catalog_started = True
                         refresh_number = 0
+                        helpers = (catalog_options or {}).get("helper_submit")
+                        if helpers is not None:
+                            # Snapshot the same delivery/store cookies before
+                            # handing independent sessions to spare worker slots.
+                            catalog_cookies = session.cookies.copy()
+                            def catalog_session():
+                                independent = (session_factory or requests.Session)()
+                                independent.cookies.update(catalog_cookies)
+                                return independent
                         def refresh_native_metadata():
                             nonlocal refresh_number
                             refresh_number += 1
                             global_limiter.wait()
-                            renewed = session.post(
-                                "https://www.ubereats.com/api/getStoreV1",
-                                json={"storeUuid": uuid, "sfNuggetCount": 24},
-                                headers=headers, timeout=12,
-                            )
+                            with (catalog_session() if helpers is not None else nullcontext(session)) as metadata_session:
+                                renewed = metadata_session.post(
+                                    "https://www.ubereats.com/api/getStoreV1",
+                                    json={"storeUuid": uuid, "sfNuggetCount": 24},
+                                    headers=headers, timeout=12,
+                                )
                             extra = f"stores/{uuid}-attempt-{attempt:02d}-metadata-refresh-{refresh_number:02d}-status-{renewed.status_code}.body"
                             capture_response(root, extra, renewed)
                             if renewed.status_code == 429:
@@ -171,6 +181,8 @@ def fetch_store_raw(store: dict, root: Path, max_retries: int = 5, session_facto
                             return current
 
                         options = {"refresh_native_metadata": refresh_native_metadata, "probe_first": True}
+                        if helpers is not None:
+                            options["session_factory"] = catalog_session
                         all_catalog = None
                         if catalog_runner is not None:
                             all_catalog = catalog_runner(store, root, relative, data, headers, attempt)
