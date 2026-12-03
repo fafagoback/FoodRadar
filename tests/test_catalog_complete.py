@@ -869,6 +869,51 @@ class BoundaryFirstRouting(unittest.TestCase):
         self.assertTrue(result["catalog_complete"])
         self.assertEqual(result["catalog_section_reports"][0]["subsections"],2)
 
+    def test_same_first_page_cannot_classify_short_or_deep_parent(self):
+        # Both native responses have hasMore=true, offset=60 and the same
+        # visible children. Only the later actual pagination distinguishes them.
+        base={"aisles":{"store":[{"catalogSectionUUID":"p"}]},
+              "sections":[{"uuid":"p","subsectionUuids":["a","b"]}]}
+        first=self.page(["sku-a"],True,60)
+        first.obj["data"]["catalog"][0]["payload"]["standardItemsPayload"]["catalogItems"][0]["subsectionUuid"]="a"
+        first.content=json.dumps(first.obj).encode()
+        short=self.page(["sku-b"])
+        result,calls=self.capture(base,{
+            (None,None,1000):self.page(["sku-b"],True,1060),
+            ("p",None,0):first,("p",None,60):short,
+        })
+        self.assertEqual(calls,[(None,None,1000),("p",None,0),("p",None,60)])
+        self.assertEqual(result["catalog_unique_skus"],2)
+        self.assertEqual(result["catalog_section_reports"][0]["subsections"],0)
+        deep=self.page(["sku-b"],True,1020)
+        deep.obj["data"]["catalog"][0]["payload"]["standardItemsPayload"]["catalogItems"][0]["subsectionUuid"]="b"
+        deep.content=json.dumps(deep.obj).encode()
+        result,calls=self.capture(base,{
+            (None,None,1000):self.page(["sku-b"],True,1060),
+            ("p",None,0):first,("p",None,60):deep,
+            (None,"a",0):self.page(["sku-a"]),(None,"b",0):self.page(["sku-b"]),
+        })
+        self.assertEqual(calls,[(None,None,1000),("p",None,0),("p",None,60),
+                                (None,"a",0),(None,"b",0)])
+        self.assertEqual(result["catalog_unique_skus"],2)
+        self.assertEqual(result["catalog_section_reports"][0]["subsections"],2)
+
+    def test_promotion_parent_with_many_children_keeps_terminal_pages(self):
+        # Actual Watsons promotion scope: five pages, 241 unique items;
+        # splitting its declared 60 children unnecessarily queries other items.
+        base={"aisles":{"store":[{"catalogSectionUUID":"promo"}]},
+              "sections":[{"uuid":"promo","subsectionUuids":[f"child-{i}" for i in range(60)]}]}
+        replies={(None,None,1000):self.page(["sku-4"],True,1060)}
+        for i in range(5):
+            p=self.page([f"sku-{i}"],i<4,(i+1)*60 if i<4 else None)
+            p.obj["data"]["catalog"][0]["payload"]["standardItemsPayload"]["catalogItems"][0]["subsectionUuid"]=f"child-{i}"
+            p.content=json.dumps(p.obj).encode()
+            replies[("promo",None,i*60)]=p
+        result,calls=self.capture(base,replies)
+        self.assertEqual(calls,[(None,None,1000)]+[("promo",None,i*60) for i in range(5)])
+        self.assertEqual(result["catalog_unique_skus"],5)
+        self.assertEqual(result["catalog_section_reports"][0]["subsections"],0)
+
     def test_shared_child_native_request_is_reused(self):
         base = {"aisles":{"store":[{"catalogSectionUUID":"p"},{"catalogSectionUUID":"q"}]},
                 "sections":[{"uuid":"p","subsectionUuids":["a"]},{"uuid":"q","subsectionUuids":["a"]}]}
