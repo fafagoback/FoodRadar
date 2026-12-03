@@ -1,0 +1,122 @@
+name: One-time live catalog equivalence (read only)
+on:
+  push:
+    branches: ['test/boundary-child-equivalence-20261203']
+    paths: ['.github/workflows/boundary-child-equivalence-once.yml']
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install -r requirements.txt
+      - run: |
+          python -u - <<'PY'
+          import sys,json,time,urllib.request,urllib.parse,urllib.error
+          from collections import defaultdict
+          sys.path.insert(0,"src")
+          from catalog_complete import _section_ids,_subsections_for,_native_subsections_from_catalog,_catalog_entries
+          calls=0
+          def request(s,api,p):
+              global calls
+              if calls>=150: raise SystemExit("TEST_BUDGET_EXHAUSTED")
+              calls+=1
+              name,sid,lat,lon,county=s
+              ref=county+"座標點#foodradar"
+              loc={"address":{"address1":ref,"address2":"","aptOrSuite":"","city":county,"country":"TW","postalCode":"100","region":""},"latitude":lat,"longitude":lon,"reference":ref,"referenceType":"google_places","type":"google_places"}
+              h={"User-Agent":"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Safari/537.36","Accept":"*/*","Accept-Language":"zh-TW,zh;q=0.9,en-US;q=0.8","x-csrf-token":"x","Content-Type":"application/json","Cookie":"uev2.loc="+urllib.parse.quote(json.dumps(loc,ensure_ascii=False))}
+              req=urllib.request.Request("https://www.ubereats.com/api/"+api,data=json.dumps(p).encode(),headers=h,method="POST")
+              time.sleep(1.5)
+              try:
+                  with urllib.request.urlopen(req,timeout=15) as r: body=json.load(r)
+              except urllib.error.HTTPError as e: raise SystemExit("STOP_HTTP_"+str(e.code))
+              if body.get("status")!="success": raise SystemExit("STOP_APP_"+str((body.get("data") or {}).get("code")))
+              return body
+          def v1(s): return request(s,"getStoreV1",{"storeUuid":s[1],"sfNuggetCount":24})["data"]
+          def v2(s,parent=None,children=None,off=0):
+              return request(s,"getCatalogPresentationV2",{"storeFilters":{"storeUuid":s[1],"sectionUuids":[parent] if parent else None,"subsectionUuids":children},"pagingInfo":{"enabled":True,"offset":off},"sortAndFilters":None,"source":"NV_L2_CATALOG"})
+          def items(pages):
+              out=defaultdict(set)
+              for b in pages:
+                  for group in _catalog_entries(b)[1]:
+                      for item in ((group.get("payload") or {}).get("standardItemsPayload") or {}).get("catalogItems") or []:
+                          uid=item.get("uuid") or item.get("itemUuid") or item.get("id")
+                          if uid:
+                              fields={k:v for k,v in item.items() if any(t in k.lower() for t in ("price","promo","discount","thumbnail","offer"))}
+                              out[uid].add(json.dumps(fields,sort_keys=True,ensure_ascii=False))
+              return out
+          def scan(s,parent=None,children=None,boundary=None):
+              pages=[]; off=0
+              while True:
+                  b=v2(s,parent,children,off) if off!=1000 or boundary is None else boundary
+                  pages.append(b)
+                  p=b["data"]["pagingInfo"]
+                  if not p["hasMore"]: return pages,True
+                  nxt=p.get("offset")
+                  if not isinstance(nxt,int) or nxt<=off: raise SystemExit("PAGING_STALLED")
+                  if nxt>1000:
+                      if off<1000 and boundary is not None: pages.append(boundary)
+                      return pages,False
+                  off=nxt
+          def compare(a,b):
+              return {"a":len(a),"b":len(b),"missing":len(a.keys()-b.keys()),"extra":len(b.keys()-a.keys()),"price_promo_different":sum(a[x]!=b[x] for x in a.keys()&b.keys())}
+          def emit(kind,**kw): print(kind+"="+json.dumps(kw,ensure_ascii=False),flush=True)
+          small=[("LAC忠二","5855016e-983c-5688-ab45-b60f1927cf44",25.02458,121.558088,"台北市"),("MT娜花藝","c43e4b4d-1e55-5fdc-b900-9bf50c22ed9f",22.748755,120.334147,"高雄市")]
+          for s in small:
+              start=calls;data=v1(s);base=[]
+              for sec in _section_ids(data):
+                  p,terminal=scan(s,sec)
+                  if not terminal: raise SystemExit("UNEXPECTED_SMALL_SECTION_TRUNCATION")
+                  base+=p
+              old=calls-start
+              start=calls;probe=v2(s,off=1000);new,terminal=scan(s,boundary=probe)
+              emit("SMALL_COMPARE",store=s[0],old_calls=old,new_calls=1+calls-start,terminal=terminal,probe_items=len(items([probe])),**compare(items(base),items(new)))
+          s=("屈臣氏旗山","43ffb6f5-c33c-5c7d-8311-f651f5863fe5",22.871145,120.460147,"高雄市")
+          parent="06b7d202-0890-54a5-b981-289e485af39e"
+          data=v1(s);probe=v2(s,parent,off=1000);first=v2(s,parent)
+          decl=_subsections_for(data,parent)
+          seen=_native_subsections_from_catalog([probe],parent)
+          first_seen=_native_subsections_from_catalog([first],parent)
+          def explicit(b):
+              out=set()
+              for g in _catalog_entries(b)[1]:
+                  for owner in (g,(g.get("payload") or {}).get("standardItemsPayload") or {}):
+                      if isinstance(owner.get("subsectionUuids"),list):out.update(x for x in owner["subsectionUuids"] if isinstance(x,str) and x!=parent)
+              return out
+          emit("ROSTER",store=s[0],v1=len(decl),v2_1000=len(seen),v2_0=len(first_seen),v2_1000_explicit=len(explicit(probe)),v2_0_explicit=len(explicit(first)),union=len(set(decl+seen)),probe_items=len(items([probe])),paging=probe["data"]["pagingInfo"])
+          children=list(dict.fromkeys(decl+seen+first_seen))
+          if len(children)>=2:
+              selected=children[:3];base=[];start=calls
+              for c in selected:
+                  p,terminal=scan(s,children=[c])
+                  if not terminal:raise SystemExit("SELECTED_CHILD_TRUNCATED")
+                  base+=p
+              single_calls=calls-start;start=calls
+              grouped,terminal=scan(s,children=selected)
+              emit("CHILD_GROUP_COMPARE",store=s[0],children=len(selected),single_calls=single_calls,grouped_calls=calls-start,terminal=terminal,**compare(items(base),items(grouped)))
+          # Compare direct roster against full observed parent prefix without fetching the entire store twice.
+          start=calls;prefix=[first];off=first["data"]["pagingInfo"].get("offset")
+          while first["data"]["pagingInfo"]["hasMore"] and isinstance(off,int) and off<1000:
+              first=v2(s,parent,off=off);prefix.append(first)
+              nxt=first["data"]["pagingInfo"].get("offset")
+              if first["data"]["pagingInfo"]["hasMore"] and (not isinstance(nxt,int) or nxt<=off):raise SystemExit("PAGING_STALLED")
+              off=nxt
+          full_roster=list(dict.fromkeys(decl+_native_subsections_from_catalog(prefix,parent)+seen))
+          direct=set(decl+seen)
+          emit("ROSTER_COMPARE",store=s[0],direct=len(direct),prefix_roster=len(full_roster),missing_children=len(set(full_roster)-direct),old_prefix_pages=len(prefix),new_probe_pages=1,old_prefix_skus=len(items(prefix)))
+          # Direct and legacy share child captures: no need to request the same child twice.
+          results={};pages_count={}
+          for c in full_roster:
+              start=calls;p,terminal=scan(s,children=[c])
+              if not terminal:raise SystemExit("CHILD_TRUNCATED")
+              results[c]=p;pages_count[c]=calls-start
+          old=[b for c in full_roster for b in results[c]]
+          new=[b for c in full_roster if c in direct for b in results[c]]
+          emit("LARGE_PARENT_COMPARE",store=s[0],old_calls=len(prefix)+sum(pages_count.values()),new_calls=1+sum(pages_count[c] for c in direct),parent_missing_old=len(items(prefix).keys()-items(old).keys()),parent_missing_new=len(items(prefix).keys()-items(new).keys()),**compare(items(old),items(new)))
+          emit("FINISHED",calls=calls)
+          PY
