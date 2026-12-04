@@ -1,0 +1,47 @@
+name: FoodRadar 04｜維持 REPO 活躍
+run-name: 'FoodRadar 04｜維持 REPO 活躍｜#${{ github.run_number }}'
+
+on:
+  schedule:
+    # 每週一 12:17（台灣時間），避開既有排程。
+    - cron: '17 4 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: fr-keepalive-main
+  cancel-in-progress: false
+
+jobs:
+  keepalive:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: 檢查 main 最近提交，滿 30 天才建立空 Commit
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          repo="$GITHUB_REPOSITORY"
+          head=$(gh api "repos/$repo/commits/main")
+          parent=$(jq -er '.sha' <<< "$head")
+          tree=$(jq -er '.commit.tree.sha' <<< "$head")
+          committed=$(jq -er '.commit.committer.date' <<< "$head")
+          age=$(( $(date -u +%s) - $(date -u -d "$committed" +%s) ))
+          if (( age < 30 * 86400 )); then
+            echo "main 最近 30 天有提交，不需要維護。"
+            exit 0
+          fi
+
+          # 沿用原本的 tree：不下載、不新增、不修改任何專案檔案。
+          commit=$(jq -n --arg parent "$parent" --arg tree "$tree" \
+            '{message:"chore: keep repository active",tree:$tree,parents:[$parent]}' |
+            gh api --method POST "repos/$repo/git/commits" --input - --jq '.sha')
+          # 只允許 fast-forward，不覆蓋其他同時進行的開發。
+          gh api --method PATCH "repos/$repo/git/refs/heads/main" \
+            -f sha="$commit" -F force=false --jq '.object.sha'
+          echo "已建立空 Commit：$commit"
