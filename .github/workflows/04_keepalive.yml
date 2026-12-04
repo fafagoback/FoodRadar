@@ -6,12 +6,13 @@ on:
     # 每週一 12:17（台灣時間），避開既有排程。
     - cron: '17 4 * * 1'
   workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: write
 
 concurrency:
-  group: fr-keepalive-main
+  group: repository-keepalive-main
   cancel-in-progress: false
 
 jobs:
