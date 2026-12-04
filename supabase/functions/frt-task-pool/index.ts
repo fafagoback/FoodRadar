@@ -47,7 +47,7 @@ Deno.serve(async (req) => {
       const value = body.args?.optimal_threads;
       if (write && (!Number.isSafeInteger(value) || value < 1))
         return json({error:"invalid_thread_count"},400);
-      const result = await fetch(url + "/rest/v1/frt_crawl_settings?id=eq.1&select=optimal_threads", {
+      const result = await fetch(url + "/rest/v1/FRT_crawl_settings?id=eq.1&select=optimal_threads", {
         method: write ? "PATCH" : "GET",
         headers: {"apikey":key,"Authorization":"Bearer "+key,"Content-Type":"application/json",
           "Prefer":"return=representation"},
