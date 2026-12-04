@@ -2,7 +2,7 @@
 import json,os,time,uuid,shutil,threading
 from pathlib import Path
 from raw_archive import FramedRawWriter
-from dynamic_crawl import artifact,body_checksums,shared_identity,runtime_queue,verify_queue,validate_task_document
+from dynamic_crawl import artifact,body_checksums,shared_identity,runtime_queue,validate_task_document
 from crawl_queue import artifact_name
 from crawl_transport import TransportPool
 from distributed_crawl import public_ip,load_shared_discovery,ROOT
@@ -13,7 +13,8 @@ from live_pool_worker import execute
 
 def run(config,index,discovery_file):
     shared,digest,ids=shared_identity(discovery_file)
-    queue=runtime_queue(shared);state=queue.read();verify_queue(state,shared,digest,ids)
+    queue=runtime_queue(shared)
+    state=queue.verify_roster(shared["source_sha"],digest[:16],ids)
     root=ROOT/"data"/f"live-crawl-{index}"
     root.mkdir(parents=True,exist_ok=False)
     discovered={s["store_uuid"]:s for s in shared["stores"]}

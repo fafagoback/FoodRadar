@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import datetime
+import hashlib
 import json
 from pathlib import Path
 import random
@@ -116,6 +117,17 @@ class SupabaseQueue:
             if actual[key]!=state[key]:
                 raise ValueError("SB task pool initialization mismatch: "+key)
         return actual
+
+    def verify_roster(self, source_sha, epoch, ids):
+        """Verify the exact store roster without downloading mutable task rows."""
+        expected = hashlib.sha256("\n".join(sorted(ids)).encode("utf-8")).hexdigest()
+        proof = self._rpc("read", mode="roster_summary_v1", epoch=epoch,
+                          source_sha=source_sha)
+        if (not isinstance(proof, dict) or proof.get("identity_ok") is not True
+                or proof.get("count") != len(ids) or not ids
+                or proof.get("digest") != expected):
+            raise ValueError("SB task pool roster or run identity mismatch")
+        return {"run_id":self.run_id,"source_sha":source_sha,"epoch":epoch}
 
     def read(self):
         rows=[]; after=0

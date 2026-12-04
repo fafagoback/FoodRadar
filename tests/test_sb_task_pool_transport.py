@@ -1,3 +1,4 @@
+import hashlib
 import sys
 import time
 import unittest
@@ -9,6 +10,22 @@ from sb_task_pool import SupabaseQueue
 
 
 class ReusablePoolTransportTests(unittest.TestCase):
+    def test_roster_proof_uses_one_small_request_and_fails_closed(self):
+        q = SupabaseQueue(None, "123")
+        ids = ["b", "a"]
+        digest = hashlib.sha256(b"a\nb").hexdigest()
+        good = {"identity_ok": True, "count": 2, "digest": digest}
+        with patch.object(q, "_rpc", return_value=good) as rpc:
+            self.assertEqual(q.verify_roster("source", "epoch", ids),
+                             {"run_id":"123","source_sha":"source","epoch":"epoch"})
+            rpc.assert_called_once_with("read", mode="roster_summary_v1",
+                                        epoch="epoch", source_sha="source")
+        for bad in ([], {}, dict(good, identity_ok=False),
+                    dict(good, count=1), dict(good, digest="wrong")):
+            with patch.object(q, "_rpc", return_value=bad):
+                with self.assertRaisesRegex(ValueError, "roster or run identity mismatch"):
+                    q.verify_roster("source", "epoch", ids)
+
     def test_requests_share_one_session_and_measure_actual_http_time(self):
         q = SupabaseQueue(None, "123")
         q.token = "test-token"

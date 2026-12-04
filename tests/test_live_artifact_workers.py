@@ -18,6 +18,9 @@ class FixturePool:
         self.ids=ids;self.run=run;self.sha=sha;self.epoch=epoch;self.pending=list(ids);self.running={};self.done={};self.lock=threading.RLock()
     def read(self):
         return {"run_id":self.run,"source_sha":self.sha,"epoch":self.epoch,"tasks":self.ids}
+    def verify_roster(self,source_sha,epoch,ids):
+        assert (source_sha,epoch,ids)==(self.sha,self.epoch,self.ids)
+        return {"run_id":self.run,"source_sha":self.sha,"epoch":self.epoch}
     def status(self,*args):
         with self.lock:return {"pending":len(self.pending),"running":len(self.running),"completed":len(self.done)}
     pulse=status
@@ -75,7 +78,7 @@ class LiveArtifactTest(unittest.TestCase):
                 shutil.copytree(target,saved/name);return {"id":1}
             def fetch(item,raw,**kw):
                 return {"store_uuid":SID,"store_url":"https://www.ubereats.com/tw/store/a/"+SID,"success":False,"error":"HTTP 403"}
-            with patch.object(crawl,"ROOT",root),patch.object(crawl,"shared_identity",return_value=({"stores":[{"store_uuid":SID}]},epoch,[SID])),patch.object(crawl,"runtime_queue",return_value=pool),patch.object(crawl,"verify_queue"),patch.object(crawl,"public_ip",return_value="fixture"),patch.object(crawl,"fetch_store_raw",side_effect=fetch) as call,patch.object(crawl,"artifact",side_effect=store_artifact),patch.object(crawl,"global_limiter") as limiter:
+            with patch.object(crawl,"ROOT",root),patch.object(crawl,"shared_identity",return_value=({"stores":[{"store_uuid":SID}],"source_sha":sha},epoch,[SID])),patch.object(crawl,"runtime_queue",return_value=pool),patch.object(crawl,"public_ip",return_value="fixture"),patch.object(crawl,"fetch_store_raw",side_effect=fetch) as call,patch.object(crawl,"artifact",side_effect=store_artifact),patch.object(crawl,"global_limiter") as limiter:
                 limiter.snapshot.return_value={"cooldown_remaining_seconds":0}
                 crawl.run({},0,root/"roster.json")
             self.assertEqual(call.call_count,1)
@@ -102,7 +105,7 @@ class LiveArtifactTest(unittest.TestCase):
             def fetch(item,raw,**kw):
                 path=raw/"stores/a.body";path.parent.mkdir(parents=True);path.write_bytes(body)
                 return {"store_uuid":SID,"store_url":"https://www.ubereats.com/tw/store/a/"+SID,"success":True,"response_path":"stores/a.body","catalog_complete":True,"catalog_section_count":0,"catalog_sections_finished":0,"catalog_responses":[]}
-            with patch.object(crawl,"ROOT",root),patch.object(crawl,"shared_identity",return_value=({"stores":[{"store_uuid":SID}]},epoch,ids)),patch.object(crawl,"runtime_queue",return_value=pool),patch.object(crawl,"verify_queue"),patch.object(crawl,"public_ip",return_value="fixture"),patch.object(crawl,"fetch_store_raw",side_effect=fetch),patch.object(crawl,"artifact",side_effect=store_artifact),patch.object(crawl,"global_limiter") as limiter:
+            with patch.object(crawl,"ROOT",root),patch.object(crawl,"shared_identity",return_value=({"stores":[{"store_uuid":SID}],"source_sha":sha},epoch,ids)),patch.object(crawl,"runtime_queue",return_value=pool),patch.object(crawl,"public_ip",return_value="fixture"),patch.object(crawl,"fetch_store_raw",side_effect=fetch),patch.object(crawl,"artifact",side_effect=store_artifact),patch.object(crawl,"global_limiter") as limiter:
                 limiter.snapshot.return_value={"cooldown_remaining_seconds":0}
                 report=crawl.run({},0,root/"roster.json")
             self.assertEqual(report["committed"],1)
