@@ -80,5 +80,28 @@ class StageMergeTests(unittest.TestCase):
                 read_verified_documents(path,rows)
 
 
+
+class CompactRegistryTests(unittest.TestCase):
+    def test_artifact_proof_without_full_registry(self):
+        import hashlib,json,tempfile
+        from pathlib import Path
+        from unittest.mock import Mock
+        from db_16 import artifact_registry
+        name="frt-db-output-test"
+        records=[{"store_uuid":"a","sha256":"a"*64},{"store_uuid":"b","sha256":"b"*64}]
+        digest=hashlib.sha256("\n".join(r["store_uuid"]+":"+r["sha256"] for r in records).encode()).hexdigest()
+        pool=Mock()
+        pool.artifact_digests.return_value={"mode":"artifact_digest_v1","groups":[{"artifact":name,"count":2,"sha256":digest}]}
+        plan={"weights":{"a":1,"b":1},"stores":2,"source_run_id":"1"}
+        with tempfile.TemporaryDirectory() as d:
+            path=Path(d)/name;path.mkdir()
+            (path/"finalize.json").write_text(json.dumps({"artifact":name,"source_run_id":"1","stores":records}))
+            self.assertEqual(len(artifact_registry(Path(d),pool,plan)),2)
+            pool.results.assert_not_called()
+            pool.artifact_digests.return_value["groups"][0]["sha256"]="0"*64
+            pool.results.return_value=iter([{"store_uuid":"a"}])
+            self.assertEqual(artifact_registry(Path(d),pool,plan),[{"store_uuid":"a"}])
+            pool.results.assert_called_once()
+
 if __name__=="__main__":
     unittest.main()

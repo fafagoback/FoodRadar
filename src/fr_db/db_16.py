@@ -189,6 +189,51 @@ def merge_artifacts(directory, registry, working_file, plan, *, flush_every=250)
         part.close()
 
 
+def artifact_registry(directory, pool, plan):
+    """Use local immutable manifests; ask SB for only authoritative group digests.
+
+    A lost lease can leave extra uncommitted artifacts. Verify exactly the
+    committed group, falling back to per-store registry only on a conflict.
+    """
+    proof=pool.artifact_digests()
+    if not isinstance(proof,dict) or proof.get("mode")!="artifact_digest_v1":
+        raise ValueError("DB pool compact proof protocol missing")
+    groups=proof.get("groups")
+    if not isinstance(groups,list):
+        raise ValueError("Invalid DB pool compact proof")
+    rows=[]; seen=set(); names=set()
+    expected=set(plan["weights"])
+    for group in groups:
+        name=group["artifact"]
+        if (not isinstance(name,str) or not __import__("re").fullmatch(r"frt-db-output-[A-Za-z0-9-]+",name)
+                or name in names or not __import__("re").fullmatch(r"[a-f0-9]{64}",group["sha256"] or "")):
+            raise ValueError("Invalid compact artifact identity")
+        names.add(name)
+        path=directory/name/"finalize.json"
+        if not path.is_file():
+            raise FileNotFoundError(path)
+        meta=json.loads(path.read_text(encoding="utf-8"))
+        if meta.get("artifact")!=name or meta.get("source_run_id")!=plan["source_run_id"]:
+            raise ValueError("Wrong local artifact identity")
+        records=meta["stores"]
+        digest=hashlib.sha256("\n".join(f'{r["store_uuid"]}:{r["sha256"]}' for r in sorted(records,key=lambda r:r["store_uuid"])).encode()).hexdigest()
+        if group["count"]!=len(records) or group["sha256"]!=digest:
+            # Ambiguous recovery only: get the authoritative per-store commit
+            # list rather than trusting an uploaded but uncommitted manifest.
+            print("DB16_REGISTRY_CONFLICT_FALLBACK",name,flush=True)
+            return list(pool.results())
+        for record in records:
+            sid=record["store_uuid"]
+            if sid in seen or sid not in expected:
+                raise ValueError("Duplicate or unplanned committed store")
+            seen.add(sid)
+            rows.append({"store_uuid":sid,"status":"completed","result":{"artifact":name,"sha256":record["sha256"]}})
+    if seen!=expected or len(rows)!=plan["stores"]:
+        raise ValueError("Compact DB registry roster incomplete")
+    print("DB16_REGISTRY_COMPACT="+json.dumps({"groups":len(groups),"stores":len(rows)}),flush=True)
+    return rows
+
+
 def main():
     p=argparse.ArgumentParser()
     p.add_argument("--plan",type=Path,default=ROOT/"data/frt-db-plan.json")
@@ -204,7 +249,7 @@ def main():
     status=pool.status()
     if any(int(status.get(k,0)) for k in ("pending","running","local_done","failed")):
         raise RuntimeError("DB 16 must not publish missing, failed or uncommitted store tasks")
-    rows=list(pool.results())
+    rows=artifact_registry(args.artifacts,pool,plan) if os.environ.get("FR_DB_COMPACT_REGISTRY")=="1" else list(pool.results())
     actual={row["store_uuid"] for row in rows}
     expected=set(plan["weights"])
     if len(rows)!=plan["stores"] or actual!=expected:

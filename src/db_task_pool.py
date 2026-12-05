@@ -157,6 +157,9 @@ class DBTaskPool:
     def retry_store(self,worker,store_uuid,token,reason):
         return self.command("control",action="retry",worker=int(worker),store_uuid=store_uuid,token=token,reason=str(reason)[:512])
 
+    def artifact_digests(self):
+        return self.command("results", mode="artifact_digest_v1")
+
     def results(self):
         after_id = 0
         while True:
