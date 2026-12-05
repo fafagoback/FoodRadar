@@ -86,7 +86,7 @@ class CompactRegistryTests(unittest.TestCase):
         import hashlib,json,tempfile
         from pathlib import Path
         from unittest.mock import Mock
-        from db_16 import artifact_registry
+        from fr_db.db_16 import artifact_registry
         name="frt-db-output-test"
         records=[{"store_uuid":"a","sha256":"a"*64},{"store_uuid":"b","sha256":"b"*64}]
         digest=hashlib.sha256("\n".join(r["store_uuid"]+":"+r["sha256"] for r in records).encode()).hexdigest()
