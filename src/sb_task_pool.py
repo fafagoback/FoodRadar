@@ -32,6 +32,7 @@ class SupabaseQueue:
         self.run_id = str(run_id)
         self.attempt = int(attempt)
         endpoint,audience=pool_identity_for_project(repo)
+        self.compact_seed_proof=audience=="foodradar-tw:task-pool"
         self._rpc_client = OIDCRpcClient(
             endpoint,
             audience,
@@ -112,13 +113,18 @@ class SupabaseQueue:
             self._rpc("seed",epoch=state["epoch"],source_sha=state["source_sha"],
                       rows=[{"sid":sid,"weight":state.get("weights",{}).get(sid,400)}
                             for sid in ids[i:i+1000]])
+        # FRT uses the SQL RPC summary to verify the whole roster and every weight
+        # without downloading its 50,000+ mutable task rows.
+        if getattr(self,"compact_seed_proof",False):
+            self.verify_roster(state["source_sha"],state["epoch"],ids,state["weights"])
+            return state
         actual=self.read()
         for key in ("run_id","source_sha","epoch","tasks","weights"):
             if actual[key]!=state[key]:
                 raise ValueError("SB task pool initialization mismatch: "+key)
         return actual
 
-    def verify_roster(self, source_sha, epoch, ids):
+    def verify_roster(self, source_sha, epoch, ids, weights=None):
         """Verify the exact store roster without downloading mutable task rows."""
         expected = hashlib.sha256("\n".join(sorted(ids)).encode("utf-8")).hexdigest()
         proof = self._rpc("read", mode="roster_summary_v1", epoch=epoch,
@@ -127,6 +133,10 @@ class SupabaseQueue:
                 or proof.get("count") != len(ids) or not ids
                 or proof.get("digest") != expected):
             raise ValueError("SB task pool roster or run identity mismatch")
+        if weights is not None:
+            expected_weights=hashlib.sha256("\n".join(f"{sid}:{weights.get(sid,400)}" for sid in sorted(ids)).encode("utf-8")).hexdigest()
+            if proof.get("weight_digest")!=expected_weights:
+                raise ValueError("SB task pool weight mismatch")
         return {"run_id":self.run_id,"source_sha":source_sha,"epoch":epoch}
 
     def read(self):

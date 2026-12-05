@@ -26,6 +26,18 @@ class ReusablePoolTransportTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "roster or run identity mismatch"):
                     q.verify_roster("source", "epoch", ids)
 
+    def test_compact_seed_verifies_weights_without_full_read(self):
+        q=SupabaseQueue(None,"123")
+        q.compact_seed_proof=True
+        state={"run_id":"123","source_sha":"source","epoch":"epoch","tasks":["a","b"],"weights":{"a":100,"b":400}}
+        proof={"identity_ok":True,"count":2,"digest":hashlib.sha256(b"a\nb").hexdigest(),"weight_digest":hashlib.sha256(b"a:100\nb:400").hexdigest()}
+        with patch.object(q,"_rpc",side_effect=[{"inserted":2},proof]), patch.object(q,"read") as full_read:
+            self.assertEqual(q.initialize(state),state)
+            full_read.assert_not_called()
+        with patch.object(q,"_rpc",return_value=dict(proof,weight_digest="bad")):
+            with self.assertRaisesRegex(ValueError,"weight mismatch"):
+                q.verify_roster("source","epoch",state["tasks"],state["weights"])
+
     def test_requests_share_one_session_and_measure_actual_http_time(self):
         q = SupabaseQueue(None, "123")
         q.token = "test-token"
