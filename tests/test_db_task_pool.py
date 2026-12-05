@@ -9,6 +9,7 @@ from unittest.mock import patch
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"src"))
 from db_task_pool import DBTaskPool, AUDIENCE
+from oidc_rpc import RPCTransientError
 
 
 class Reply:
@@ -111,6 +112,14 @@ class PoolTests(unittest.TestCase):
 
     def test_declared_oidc_audience_is_distinct_from_crawler(self):
         self.assertEqual(AUDIENCE,"foodradar:db-pool")
+
+    def test_transient_error_reports_http_and_pg_code(self):
+        pool=DBTaskPool(FakeSession([Reply({"code":"57014"},503) for _ in range(5)]))
+        pool._token_value="signed"
+        pool._token_valid_until=float("inf")
+        with patch("db_task_pool.time.sleep",return_value=None):
+            with self.assertRaisesRegex(RPCTransientError,r"HTTP 503, error=57014"):
+                pool.pulse(1)
 
 
 if __name__ == "__main__":

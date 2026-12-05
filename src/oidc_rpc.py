@@ -4,12 +4,17 @@ from __future__ import annotations
 import json
 import os
 import random
+import re
 import threading
 import time
 import urllib.parse
 import urllib.request
 
 RETRY_STATUS_CODES = frozenset({408, 429, 500, 502, 503, 504})
+
+
+class RPCTransientError(RuntimeError):
+    """Retryable transport/RPC failures exhausted this call's retry budget."""
 
 
 def fetch_oidc_token(audience: str, timeout: int = 15) -> str:
@@ -74,6 +79,7 @@ class OIDCRpcClient:
         body = None if self.send_json else json.dumps(payload, separators=(",", ":")).encode()
         with self.lock:
             last_status = None
+            last_error = None
             for attempt in range(5):
                 retry_after = 0.0
                 try:
@@ -103,6 +109,7 @@ class OIDCRpcClient:
                         self.http_seconds += time.monotonic() - started
 
                     last_status = response.status_code
+                    last_error = None
                     if response.status_code == 200:
                         return response.json()
                     if response.status_code in (401, 403):
@@ -125,14 +132,26 @@ class OIDCRpcClient:
                         self.rate_limits += 1
                     if response.status_code not in RETRY_STATUS_CODES:
                         raise RuntimeError(f"{self.label} {op}: HTTP {response.status_code}") from None
+                    # Record only a safe structured error code, never response bodies or credentials.
+                    try:
+                        code = response.json().get("code")
+                        if isinstance(code, str) and re.fullmatch(r"[A-Za-z0-9_]{1,32}", code):
+                            last_error = code
+                    except (ValueError, AttributeError):
+                        pass
                     try:
                         retry_after = max(0.0, float(response.headers.get("Retry-After", "0")))
                     except ValueError:
                         retry_after = 0.0
-                except (requests.RequestException, OSError):
-                    # Transport and GitHub OIDC endpoint outages are retryable.
-                    pass
+                except (requests.RequestException, OSError) as exc:
+                    # Do not emit exception text: an OIDC URL may contain credentials.
+                    last_status = None
+                    last_error = type(exc).__name__
 
+                print("FOODRADAR_RPC_TRANSIENT=" + json.dumps({
+                    "label": self.label, "op": op, "status": last_status,
+                    "error": last_error, "attempt": attempt + 1,
+                }), flush=True)
                 if attempt == 4:
                     break
                 delay = max(retry_after, min(20, 2 ** attempt) + rand_fn())
@@ -143,4 +162,6 @@ class OIDCRpcClient:
                 raise RuntimeError(
                     f"{self.label} {op}: HTTP {last_status} after 5 fresh OIDC attempts"
                 )
-            raise RuntimeError(f"{self.label} {op} exhausted retries")
+            raise RPCTransientError(
+                f"{self.label} {op} exhausted retries (HTTP {last_status}, error={last_error})"
+            )

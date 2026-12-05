@@ -3,6 +3,7 @@ from concurrent.futures import ThreadPoolExecutor,wait,FIRST_COMPLETED
 import json,time,random,threading
 from collections import deque
 from release_policy import failure_budget_allows
+from oidc_rpc import RPCTransientError
 
 class IdleHelpers:
     """Borrow only unclaimed slots in the SAME worker executor."""
@@ -34,10 +35,11 @@ class IdleHelpers:
             future.add_done_callback(finished)
             return future
 
-def execute(*,expected,threads,claim,pulse,process,publish,retry,stop_claim=lambda:False,batch_size=200,flush_seconds=45,allow_store_failures=False,assist_idle=False):
+def execute(*,expected,threads,claim,pulse,process,publish,retry,stop_claim=lambda:False,batch_size=200,flush_seconds=45,allow_store_failures=False,assist_idle=False,pulse_interval=5.,rpc_grace_seconds=0.,rpc_retry_interval=5.):
     active={};ready=[];published=failed=0;last_pulse=0.;last_flush=time.monotonic()
     status=None;upload=None;upload_rows=[];sequence=0;next_claim=0.0;empty_delay=0.25
     started=time.monotonic();idle=0.;claim_seconds=0.;peak_active=0
+    pulse_healthy=True;last_good_pulse=started;claim_failure_since=None
     # Publish in a separate thread so it does not block the eight compute slots.
     with ThreadPoolExecutor(max_workers=threads) as workers,ThreadPoolExecutor(max_workers=1) as uploader:
         helpers=IdleHelpers(workers)
@@ -65,15 +67,25 @@ def execute(*,expected,threads,claim,pulse,process,publish,retry,stop_claim=lamb
                     print("POOL_TASK_RETRY="+json.dumps({"store":lease.get("sid"),"error":str(exc)[:300]}),flush=True)
                 else:ready.append((lease,result))
             # Retain bounded local results; immediately refill free compute slots.
-            if len(active)<threads and len(ready)<batch_size*2 and not stop_claim() and now>=next_claim:
+            if len(active)<threads and len(ready)<batch_size*2 and not stop_claim() and pulse_healthy and now>=next_claim:
                 # Freeze helper admission while reserving slots for real stores.
                 # Already-running helpers keep their slots until completion.
                 borrowed=helpers.configure(0)
                 claim_started=time.monotonic()
                 free=max(0,threads-len(active)-borrowed)
-                leases=claim(free) if free else []
+                claim_degraded=False
+                try:
+                    leases=claim(free) if free else []
+                    claim_failure_since=None
+                except RPCTransientError as exc:
+                    stamp=time.monotonic()
+                    if claim_failure_since is None:claim_failure_since=stamp
+                    if not rpc_grace_seconds or stamp-claim_failure_since>=rpc_grace_seconds:raise
+                    print("POOL_CLAIM_DEGRADED="+json.dumps({"error":str(exc)}),flush=True)
+                    claim_degraded=True;leases=[]
                 claim_seconds+=time.monotonic()-claim_started
-                if leases:empty_delay=0.25;next_claim=0.0
+                if claim_degraded:next_claim=time.monotonic()+rpc_retry_interval
+                elif leases:empty_delay=0.25;next_claim=0.0
                 else:next_claim=now+empty_delay;empty_delay=min(5.,empty_delay*1.5)
                 if len(leases)>free:
                     raise RuntimeError("Claim returned more stores than free slots")
@@ -84,17 +96,30 @@ def execute(*,expected,threads,claim,pulse,process,publish,retry,stop_claim=lamb
                 # Only unfilled slots are available for in-store help.
                 helpers.configure(threads-len(active) if assist_idle else 0)
             # Poll global state independently of whether a claim was returned.
-            if status is None or now-last_pulse>=5:
-                status=pulse();last_pulse=now
-                total=sum(int(status.get(k,0)) for k in ("pending","retry","running","local_done","completed","failed"))
-                if total!=expected:raise RuntimeError(f"Pool roster mismatch {total}/{expected}: {status}")
+            # A transient DB heartbeat outage must not discard in-flight local results.
+            # Stop new claims until the pool is reachable again, but keep flushing.
+            interval=pulse_interval if pulse_healthy else rpc_retry_interval
+            if (status is None and pulse_healthy) or now-last_pulse>=interval:
+                try:
+                    fresh=pulse()
+                except RPCTransientError as exc:
+                    last_pulse=time.monotonic()
+                    if not rpc_grace_seconds or last_pulse-last_good_pulse>=rpc_grace_seconds:raise
+                    pulse_healthy=False
+                    print("POOL_PULSE_DEGRADED="+json.dumps({"error":str(exc),"outage_seconds":round(last_pulse-last_good_pulse,3)}),flush=True)
+                else:
+                    last_pulse=last_good_pulse=time.monotonic()
+                    total=sum(int(fresh.get(k,0)) for k in ("pending","retry","running","local_done","completed","failed"))
+                    if total!=expected:raise RuntimeError(f"Pool roster mismatch {total}/{expected}: {fresh}")
+                    if not pulse_healthy:print("POOL_PULSE_RECOVERED",flush=True)
+                    status=fresh;pulse_healthy=True
 
-            if upload is None and ready and (len(ready)>=batch_size or now-last_flush>=flush_seconds or not active):
+            if upload is None and ready and (len(ready)>=batch_size or now-last_flush>=flush_seconds or not active or not pulse_healthy):
                 chunk=ready[:batch_size];del ready[:len(chunk)]
                 sequence+=1;last_flush=now
                 upload_rows=chunk
                 upload=uploader.submit(publish,sequence,chunk)
-            if not active and not ready and upload is None and int(status.get("completed",0))+int(status.get("failed",0))==expected:
+            if pulse_healthy and status is not None and not active and not ready and upload is None and int(status.get("completed",0))+int(status.get("failed",0))==expected:
                 terminal_failed=int(status.get("failed",0))
                 if terminal_failed and (not allow_store_failures or not failure_budget_allows(terminal_failed,expected)):
                     raise RuntimeError(f"Terminal task failures; preserve published checkpoints: {status}")

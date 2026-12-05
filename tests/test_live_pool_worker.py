@@ -2,6 +2,7 @@ import unittest,sys,threading,time
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"src"))
 from live_pool_worker import execute
+from oidc_rpc import RPCTransientError
 from release_policy import finalized_crawl_failures, finished_matrix_failures
 class LiveBarrierTests(unittest.TestCase):
     def test_idle_helpers_share_executor_without_extra_worker_slots(self):
@@ -105,3 +106,48 @@ class LiveBarrierTests(unittest.TestCase):
         self.assertEqual(attempts,[1,2])
         self.assertEqual(report["committed"],1)
         self.assertEqual(report["retries"],1)
+
+    def test_db_pulse_transient_recovers_without_losing_results(self):
+        state={"pending":1,"running":0,"completed":0,"failed":0}
+        pulses=[];claimed=[];published=[]
+        def claim(n):
+            if not state["pending"]:return []
+            claimed.append("a");state.update(pending=0,running=1)
+            return [{"sid":"a"}]
+        def pulse():
+            pulses.append(1)
+            if len(pulses)==1:raise RPCTransientError("temporary HTTP 503")
+            return dict(state)
+        def publish(seq,rows):
+            published.extend(lease["sid"] for lease,_ in rows)
+            state.update(running=0,completed=1)
+            return len(rows)
+        report=execute(expected=1,threads=1,claim=claim,pulse=pulse,process=lambda l:"ok",
+            publish=publish,retry=lambda l,e:self.fail("unexpected retry"),batch_size=1,
+            pulse_interval=.01,rpc_grace_seconds=5.,rpc_retry_interval=.01)
+        self.assertEqual(claimed,["a"])
+        self.assertEqual(published,["a"])
+        self.assertEqual(report["committed"],1)
+        self.assertGreaterEqual(len(pulses),2)
+
+    def test_db_permanent_pulse_error_still_fails(self):
+        def pulse():raise RuntimeError("HTTP 403")
+        with self.assertRaisesRegex(RuntimeError,"HTTP 403"):
+            execute(expected=1,threads=1,claim=lambda n:[],pulse=pulse,
+                process=lambda l:None,publish=lambda s,r:0,retry=lambda l,e:None,
+                rpc_grace_seconds=240.)
+
+    def test_db_claim_transient_recovers(self):
+        state={"pending":1,"running":0,"completed":0,"failed":0}
+        calls=[]
+        def claim(n):
+            calls.append(1)
+            if len(calls)==1:raise RPCTransientError("temporary HTTP 503")
+            if not state["pending"]:return []
+            state.update(pending=0,running=1);return [{"sid":"a"}]
+        def publish(seq,rows):
+            state.update(running=0,completed=1);return len(rows)
+        report=execute(expected=1,threads=1,claim=claim,pulse=lambda:dict(state),
+            process=lambda l:"ok",publish=publish,retry=lambda l,e:self.fail("unexpected retry"),
+            batch_size=1,pulse_interval=.01,rpc_grace_seconds=5.,rpc_retry_interval=.01)
+        self.assertEqual(report["committed"],1)
