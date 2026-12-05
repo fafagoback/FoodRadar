@@ -136,9 +136,9 @@ class DBTaskPool:
         if not artifact:
             raise ValueError("Durable worker artifact is required")
         total = 0
-        # Keep the full 1000-row reporting batch. Database-side per-worker
-        # transaction exclusion prevents competing finalization writes.
-        batch_size = 1000
+        # Bound each SQL transaction; the 1000-store Artifact itself stays unchanged.
+        # A retry of the same chunk is idempotent under the existing fencing checks.
+        batch_size = 200
         for offset in range(0, len(rows), batch_size):
             batch = rows[offset:offset + batch_size]
             outcome = self.command("finalize_batch", worker=int(worker),

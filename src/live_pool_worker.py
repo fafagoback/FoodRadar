@@ -50,17 +50,17 @@ def execute(*,expected,threads,claim,pulse,process,publish,retry,stop_claim=lamb
                 try:
                     published+=upload.result()
                     upload_failure_since=None
-                except RPCTransientError as exc:
-                    stamp=time.monotonic()
-                    if upload_failure_since is None:upload_failure_since=stamp
-                    if not rpc_grace_seconds or stamp-upload_failure_since>=rpc_grace_seconds:raise
-                    # Keep the identical artifact batch and sequence. Its previous
-                    # commit may already have succeeded despite a lost HTTP reply.
-                    next_upload=stamp+rpc_retry_interval
-                    upload=None
-                    print("POOL_PUBLISH_DEGRADED="+json.dumps({"error":str(exc)}),flush=True)
-                    continue
                 except Exception as exc:
+                    if isinstance(exc,RPCTransientError) and rpc_grace_seconds:
+                        stamp=time.monotonic()
+                        if upload_failure_since is None:upload_failure_since=stamp
+                        if stamp-upload_failure_since>=rpc_grace_seconds:raise
+                        # Keep the identical artifact batch and sequence. Its previous
+                        # commit may already have succeeded despite a lost HTTP reply.
+                        next_upload=stamp+rpc_retry_interval
+                        upload=None
+                        print("POOL_PUBLISH_DEGRADED="+json.dumps({"error":str(exc)}),flush=True)
+                        continue
                     # Failed publication cannot keep all of its leases hostage.
                     # Fencing prevents requeueing any row already durably completed.
                     if allow_store_failures and ("HTTP 403" in str(exc) or "HTTP 401" in str(exc)):

@@ -77,19 +77,19 @@ class PoolTests(unittest.TestCase):
         self.assertEqual(len(rows),1001)
         self.assertEqual(session.calls[1][1]["json"]["args"]["after_id"],1000)
 
-    def test_finalize_uses_1000_rows_per_transaction(self):
+    def test_finalize_uses_200_rows_per_transaction(self):
         rows=[{"store_uuid":str(i),"token":str(i),"sha256":"sha"}
-              for i in range(2223)]
+              for i in range(423)]
         session=FakeSession([
-            Reply({"completed":1000}), Reply({"completed":1000}),
-            Reply({"completed":223})])
+            Reply({"completed":200}), Reply({"completed":200}),
+            Reply({"completed":23})])
         pool=DBTaskPool(session)
         pool._token_value="signed"
         pool._token_valid_until=float("inf")
-        self.assertEqual(pool.finalize_batch(1,"db-worker-artifact",rows),2223)
+        self.assertEqual(pool.finalize_batch(1,"db-worker-artifact",rows),423)
         self.assertEqual(len(session.calls),3)
         self.assertEqual([len(call[1]["json"]["args"]["rows"])
-                          for call in session.calls],[1000,1000,223])
+                          for call in session.calls],[200,200,23])
         self.assertTrue(all(call[1]["json"]["op"]=="finalize_batch"
                             for call in session.calls))
 
