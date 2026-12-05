@@ -49,7 +49,18 @@ def run(index,plan):
             return folder
         except Exception:
             shutil.rmtree(folder,ignore_errors=True);raise
+    uploaded={}
     def publish(seq,rows):
+        # Reuse the durable checkpoint after a transient finalize failure.
+        # Never re-upload or requeue it solely because the RPC reply was lost.
+        if seq in uploaded:
+            name,target,records,artifact_id=uploaded[seq]
+            pool.finalize_batch(index,name,records)
+            for _,folder in rows:shutil.rmtree(folder)
+            shutil.rmtree(target)
+            del uploaded[seq]
+            print("LIVE_DB_CHECKPOINT="+json.dumps({"worker":index,"stores":len(records),"artifact":name,"artifact_id":artifact_id}),flush=True)
+            return len(records)
         name=f"frt-db-output-{pool_run}-{index:02d}-r{actual}-a{attempt}-w{wave}-b{seq:04d}"
         target=root/("batch-"+str(seq));target.mkdir();records=[]
         with (target/"stores.jsonl.zst").open("wb") as out,(target/"state.frames.zst").open("wb") as frames:
@@ -64,11 +75,9 @@ def run(index,plan):
         (target/"finalize.json").write_text(json.dumps({"worker":index,"artifact":name,"source_run_id":pool_run,"stores":records,"failed":[]}))
         result=artifact("upload",name,target)
         if not result or not result.get("id"):raise RuntimeError("DB Artifact upload not durable")
-        # The artifact is already durable. Retry the same fenced batch, not a new upload.
-        try:
-            pool.finalize_batch(index,name,records)
-        except RPCTransientError:
-            pool.finalize_batch(index,name,records)
+        uploaded[seq]=(name,target,records,result["id"])
+        pool.finalize_batch(index,name,records)
+        del uploaded[seq]
         for _,folder in rows:shutil.rmtree(folder)
         shutil.rmtree(target)
         print("LIVE_DB_CHECKPOINT="+json.dumps({"worker":index,"stores":len(records),"artifact":name,"artifact_id":result["id"]}),flush=True)

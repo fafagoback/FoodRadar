@@ -12,9 +12,14 @@ class PipelineWiringTests(unittest.TestCase):
         self.crawl=load("crawl.yml")
         self.pages=load("pages.yml")
         self.clean=load("fr-retention.yml")
-    def test_exactly_three_workflow_files(self):
+    def test_three_formal_workflows_and_keepalive(self):
         names=sorted(p.name for p in (ROOT/".github/workflows").glob("*.yml"))
-        self.assertEqual([n for n in names if n != "fr-integration-tests.yml"],["crawl.yml","fr-retention.yml","pages.yml"])
+        self.assertEqual([n for n in names if n != "fr-integration-tests.yml"],
+                         ["04_keepalive.yml","crawl.yml","fr-retention.yml","pages.yml"])
+        keepalive=load("04_keepalive.yml")
+        self.assertEqual(set(keepalive["jobs"]),{"keepalive"})
+        self.assertNotIn("push",keepalive["on"])
+        self.assertNotIn("gh workflow run",str(keepalive["jobs"]))
     def test_scheduled_production_crawl_and_removed_lab(self):
         self.assertEqual(set(self.crawl["on"]),{"workflow_dispatch","schedule","push"})
         self.assertEqual(self.crawl["on"]["schedule"][0]["cron"],"30 10,22 * * *")

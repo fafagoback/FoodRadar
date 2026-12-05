@@ -40,6 +40,7 @@ def execute(*,expected,threads,claim,pulse,process,publish,retry,stop_claim=lamb
     status=None;upload=None;upload_rows=[];sequence=0;next_claim=0.0;empty_delay=0.25
     started=time.monotonic();idle=0.;claim_seconds=0.;peak_active=0
     pulse_healthy=True;last_good_pulse=started;claim_failure_since=None
+    upload_failure_since=None;next_upload=0.
     # Publish in a separate thread so it does not block the eight compute slots.
     with ThreadPoolExecutor(max_workers=threads) as workers,ThreadPoolExecutor(max_workers=1) as uploader:
         helpers=IdleHelpers(workers)
@@ -48,6 +49,17 @@ def execute(*,expected,threads,claim,pulse,process,publish,retry,stop_claim=lamb
             if upload is not None and upload.done():
                 try:
                     published+=upload.result()
+                    upload_failure_since=None
+                except RPCTransientError as exc:
+                    stamp=time.monotonic()
+                    if upload_failure_since is None:upload_failure_since=stamp
+                    if not rpc_grace_seconds or stamp-upload_failure_since>=rpc_grace_seconds:raise
+                    # Keep the identical artifact batch and sequence. Its previous
+                    # commit may already have succeeded despite a lost HTTP reply.
+                    next_upload=stamp+rpc_retry_interval
+                    upload=None
+                    print("POOL_PUBLISH_DEGRADED="+json.dumps({"error":str(exc)}),flush=True)
+                    continue
                 except Exception as exc:
                     # Failed publication cannot keep all of its leases hostage.
                     # Fencing prevents requeueing any row already durably completed.
@@ -114,12 +126,14 @@ def execute(*,expected,threads,claim,pulse,process,publish,retry,stop_claim=lamb
                     if not pulse_healthy:print("POOL_PULSE_RECOVERED",flush=True)
                     status=fresh;pulse_healthy=True
 
-            if upload is None and ready and (len(ready)>=batch_size or now-last_flush>=flush_seconds or not active or not pulse_healthy):
+            if upload is None and upload_rows and now>=next_upload:
+                upload=uploader.submit(publish,sequence,upload_rows)
+            if upload is None and not upload_rows and ready and (len(ready)>=batch_size or now-last_flush>=flush_seconds or not active or not pulse_healthy):
                 chunk=ready[:batch_size];del ready[:len(chunk)]
                 sequence+=1;last_flush=now
                 upload_rows=chunk
                 upload=uploader.submit(publish,sequence,chunk)
-            if pulse_healthy and status is not None and not active and not ready and upload is None and int(status.get("completed",0))+int(status.get("failed",0))==expected:
+            if pulse_healthy and status is not None and not active and not ready and not upload_rows and upload is None and int(status.get("completed",0))+int(status.get("failed",0))==expected:
                 terminal_failed=int(status.get("failed",0))
                 if terminal_failed and (not allow_store_failures or not failure_budget_allows(terminal_failed,expected)):
                     raise RuntimeError(f"Terminal task failures; preserve published checkpoints: {status}")

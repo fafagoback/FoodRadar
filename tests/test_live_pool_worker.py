@@ -151,3 +151,19 @@ class LiveBarrierTests(unittest.TestCase):
             process=lambda l:"ok",publish=publish,retry=lambda l,e:self.fail("unexpected retry"),
             batch_size=1,pulse_interval=.01,rpc_grace_seconds=5.,rpc_retry_interval=.01)
         self.assertEqual(report["committed"],1)
+
+    def test_db_transient_finalize_reuses_identical_batch(self):
+        state={"pending":1,"running":0,"completed":0,"failed":0}
+        calls=[]
+        def claim(n):
+            if not state["pending"]:return []
+            state.update(pending=0,running=1);return [{"sid":"a"}]
+        def publish(seq,rows):
+            calls.append((seq,tuple(r[0]["sid"] for r in rows)))
+            if len(calls)==1:raise RPCTransientError("lost finalize reply")
+            state.update(running=0,completed=1);return len(rows)
+        result=execute(expected=1,threads=1,claim=claim,pulse=lambda:dict(state),
+            process=lambda l:"ok",publish=publish,retry=lambda l,e:self.fail("durable batch requeued"),
+            batch_size=1,pulse_interval=.01,rpc_grace_seconds=5.,rpc_retry_interval=.01)
+        self.assertEqual(calls,[(1,("a",)),(1,("a",))])
+        self.assertEqual(result["committed"],1)
