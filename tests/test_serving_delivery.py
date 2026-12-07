@@ -4,7 +4,8 @@ import sys
 import unittest
 from pathlib import Path
 from unittest.mock import patch
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+ROOT=Path(__file__).resolve().parents[1]
+sys.path[:0]=[str(ROOT/"src"),str(ROOT/"src/fr_db"),str(ROOT/"scripts")]
 from fr_db import serving_delivery as sd
 
 class ServingDeliveryTests(unittest.TestCase):
