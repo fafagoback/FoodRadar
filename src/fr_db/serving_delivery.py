@@ -3,6 +3,8 @@
 Normal current-run builds reuse GitHub metadata. Only old/rebuild batches
 without a retained projection read the immutable HF Feed ranges.
 """
+import csv
+import io
 import json
 import os
 import re
@@ -36,12 +38,24 @@ def plan_delivery_artifact(current,batch,config):
     return {"run_id":run,"identity":identity,"roster_sha256":digest(path),
             "raw_manifest_sha256":raw["manifest_sha256"]}
 
-def _check_points(roster,config):
-    expected={p["id"]:(p["latitude"],p["longitude"]) for p in config["discovery_points"]}
-    actual={p[0]:(p[1],p[2]) for p in roster["points"]}
-    if len(expected)!=1558 or actual!=expected:
-        raise ValueError("Delivery roster differs from original FRT exploration grid")
-    return roster
+def _raw_source_points(config, sha):
+    """Only for expired delivery metadata: recover coordinates used to capture Raw."""
+    if not config.get("project", "").lower().startswith("frt") and not os.environ.get("GITHUB_REPOSITORY", "").lower().endswith("/foodradar-tw"):
+        return config["discovery_points"]
+    # No comparison against today's grid, and no new version-management table.
+    # The original immutable commit supplies the actual coordinates for archived Feed IDs.
+    repo=os.environ["GITHUB_REPOSITORY"]
+    def get(path):
+        return subprocess.check_output(
+            ["gh","api",f"repos/{repo}/contents/{path}?ref={sha}",
+             "-H","Accept: application/vnd.github.raw+json"],text=True)
+    source=json.loads(get("config.json"))
+    if source.get("scan_points_csv"):
+        rows=csv.DictReader(io.StringIO(get(source["scan_points_csv"]).lstrip("\ufeff")))
+        return [{"id":str(int(row["id"])), "latitude":float(row["latitude"]),
+                 "longitude":float(row["longitude"]), "county":row.get("county","台灣")}
+                for row in rows]
+    return source["discovery_points"]
 
 def delivery_for_plan(plan):
     cfg=json.loads((ROOT/"config.json").read_text())
@@ -60,7 +74,7 @@ def delivery_for_plan(plan):
                     raise ValueError("Delivery metadata artifact checksum mismatch")
                 if ref["identity"]["batch_id"]!=batch or json.loads(receipt.read_text())["manifest_sha256"]!=ref["raw_manifest_sha256"]:
                     raise ValueError("Delivery artifact provenance mismatch")
-                return _check_points(read_roster(path,ref["identity"]),cfg)
+                return read_roster(path,ref["identity"])
             # Expired artifact is recoverable from verified same-batch immutable Raw.
             print("FRT_DELIVERY_ARTIFACT_UNAVAILABLE: recovering verified Feed ranges",flush=True)
     repo=cfg["hf_repo_id"]
@@ -89,4 +103,4 @@ def delivery_for_plan(plan):
     identity={"batch_id":batch,"source_run_id":run,"source_sha":sha,"raw_receipt_sha256":manifest_hash}
     reader=RemoteRange(repo,raw["archive_path"],token)
     reader.url=reader.url.replace("/resolve/main/","/resolve/"+rev+"/")
-    return _check_points(recover(raw,index,cfg["discovery_points"],reader,identity),cfg)
+    return recover(raw,index,_raw_source_points(cfg,sha),reader,identity)

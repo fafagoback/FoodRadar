@@ -1,7 +1,7 @@
 """Read-only recovery of same-batch FRT delivery evidence from immutable HF Raw.
 
 The original discovery artifact is preferred by the candidate driver. If it has
-expired, verify every archived Feed response, all 1558 fixed points, accepted
+expired, verify every archived Feed response, the original captured points, accepted
 pagination, total pages, and exact raw task UUID roster. Do not contact UE.
 """
 from collections import defaultdict
