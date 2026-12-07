@@ -166,7 +166,14 @@ class BatchCrawlTests(unittest.TestCase):
 
     def test_workflow_uses_live_worker_and_no_old_cleanup_job(self):
         text = (ROOT/".github/workflows/crawl.yml").read_text()
-        first = text.split("  crawl_shard:",1)[1].split("  ingest:",1)[0]
+        import yaml
+        jobs = yaml.load(text, Loader=yaml.BaseLoader)["jobs"]
+        first = str(jobs["crawl_shard"])
+        for name in ("crawl_shard", "crawl_recovery_workers"):
+            if name in jobs:
+                self.assertIn("pool-worker.yml", jobs[name]["uses"])
+                self.assertEqual(jobs[name]["with"]["phase"], "crawl")
+                self.assertNotIn("actions/upload-artifact@v4", str(jobs[name]))
         self.assertIn("pool-worker.yml",first)
         action=(ROOT/".github/actions/fr-pool-worker/action.yml").read_text()
         self.assertIn("uses: ./.github/actions/fr-dynamic-crawl",action)
