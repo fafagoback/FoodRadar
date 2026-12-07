@@ -25,9 +25,11 @@ class ParallelDBWorkerTests(unittest.TestCase):
         workflow=(ROOT/".github/workflows/crawl.yml").read_text(encoding="utf-8")
         db_section=workflow.split("  db_workers:",1)[1].split("  db_recovery_plan:",1)[0]
         self.assertNotIn("heartbeat", db_section.lower())
-        self.assertIn("./.github/actions/fr-dynamic-crawl",db_section)
+        self.assertIn("pool-worker.yml",db_section)
+        action=(ROOT/".github/actions/fr-pool-worker/action.yml").read_text()
+        self.assertIn("./.github/actions/fr-dynamic-crawl",action)
         self.assertIn("phase: db",db_section)
-        self.assertIn("fr-db-historical-inputs",db_section)
+        self.assertIn("fr-db-historical-inputs",action)
         self.assertNotIn("python src/fr_db/db_worker.py finalize",db_section)
 
     def test_refills_while_slow_store_runs_and_preserves_live_source(self):
