@@ -25,7 +25,7 @@ async function main() {
   if (op === 'upload') {
     const root = path.resolve(dir);
     try {
-      const uploaded = await client.uploadArtifact(name, walk(root), root, { retentionDays: 7, compressionLevel: 0 });
+      const uploaded = await client.uploadArtifact(name, walk(root), root, { retentionDays: 7, compressionLevel: /^fr-runner-pool-.*-(?:checkpoint-\d+|final)$/.test(name) ? 6 : 0 });
       result = { id: uploaded.id };
     } catch (error) {
       // A lost response may have followed a successful immutable upload.

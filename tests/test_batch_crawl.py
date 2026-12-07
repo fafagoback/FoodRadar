@@ -172,7 +172,10 @@ class BatchCrawlTests(unittest.TestCase):
         self.assertNotIn("uses: actions/upload-artifact@v4",first)
         self.assertNotIn("prepare_run:",text)
         self.assertNotIn("plan_wave_02:",text)
-        self.assertIn("  schedule:",text)
+        import json
+        project=json.loads((ROOT/"config.json").read_text())["project"]
+        if project=="frt":self.assertNotIn("  schedule:",text)
+        else:self.assertIn("  schedule:",text)
         self.assertIn("  workflow_dispatch:",text)
         self.assertNotIn("python src/batch_crawl.py finalize",first)
 
