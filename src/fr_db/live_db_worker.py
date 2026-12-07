@@ -20,6 +20,8 @@ def run(index,plan):
     root=ROOT/"data"/f"live-db-{index}";root.mkdir(parents=True,exist_ok=False)
     attempt=int(os.environ.get("GITHUB_RUN_ATTEMPT","1"));wave=int(os.environ.get("FR_DB_WAVE","0"))
     actual=os.environ["GITHUB_RUN_ID"]
+    generation=int(os.environ.get("FR_RUNNER_POOL_GENERATION","1"))
+    if os.getenv("FR_RUNNER_POOL_REPLACEMENT")=="1":pool._rpc_client.connect()
     def claim(n):
         rows=[]
         for _ in range(n):
@@ -61,7 +63,7 @@ def run(index,plan):
             del uploaded[seq]
             print("LIVE_DB_CHECKPOINT="+json.dumps({"worker":index,"stores":len(records),"artifact":name,"artifact_id":artifact_id}),flush=True)
             return len(records)
-        name=f"frt-db-output-{pool_run}-{index:02d}-r{actual}-a{attempt}-w{wave}-b{seq:04d}"
+        name=f"frt-db-output-{pool_run}-{index:02d}-r{actual}-a{attempt}-w{wave}-g{generation}-b{seq:04d}"
         target=root/("batch-"+str(seq));target.mkdir();records=[]
         with (target/"stores.jsonl.zst").open("wb") as out,(target/"state.frames.zst").open("wb") as frames:
             with zstd.ZstdCompressor(level=3).stream_writer(out,closefd=False) as stream:
@@ -82,5 +84,8 @@ def run(index,plan):
         shutil.rmtree(target)
         print("LIVE_DB_CHECKPOINT="+json.dumps({"worker":index,"stores":len(records),"artifact":name,"artifact_id":result["id"]}),flush=True)
         return len(records)
-    return execute(expected=plan["stores"],threads=8,claim=claim,pulse=lambda:pool.pulse(index),process=process,publish=publish,
+    report=execute(expected=plan["stores"],threads=8,claim=claim,pulse=lambda:pool.pulse(index),process=process,publish=publish,
         retry=lambda lease,error:pool.retry_store(index,lease["sid"],lease["lease_token"],error),batch_size=1000,flush_seconds=300,pulse_interval=30.,rpc_grace_seconds=240.)
+
+    if os.getenv("FR_RUNNER_POOL_REPLACEMENT")=="1":pool._rpc_client.complete_worker()
+    return report

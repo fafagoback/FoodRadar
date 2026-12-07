@@ -1,5 +1,5 @@
 name: FR persistent shared-pool worker
-description: Keep working until the complete shared pool is durably committed.
+description: Run an admitted worker or coordinator; nonzero worker exit remains a failed Job.
 inputs:
   index:
     description: Worker index

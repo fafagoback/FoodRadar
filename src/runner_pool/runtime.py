@@ -55,7 +55,7 @@ class RunnerRpcClient:
         self.retry_seconds=self.http_seconds=0.
         self.token=None;self.token_until=0.;self.http=None
         self.local=None;self.node=None
-        self.peer=0;self.signal_uploaded=False;self.closed=False;self.pending={};self.connected=False;self.stop=threading.Event();self.signal_thread=None;self.rpc_ready=False
+        self.replacement=None;self.peer=0;self.signal_uploaded=False;self.closed=False;self.pending={};self.connected=False;self.stop=threading.Event();self.signal_thread=None;self.rpc_ready=False
         atexit.register(self.close)
         local=os.getenv("FR_RUNNER_POOL_FILE")
         if local:
@@ -69,7 +69,26 @@ class RunnerRpcClient:
             if not 1<=self.peer<=15:raise ValueError("Invalid runner worker number")
             self.prefix,self.scope=context(phase,self.run,self.attempt)
             self.directory=Path(tempfile.mkdtemp(prefix=f"fr-pool-{phase}-{self.peer}-"))
+            if os.getenv("FR_RUNNER_POOL_REPLACEMENT")=="1":
+                from .replacement import Worker
+                generation=int(os.environ["FR_RUNNER_POOL_GENERATION"])
+                self.replacement=Worker(phase,self.run,self.attempt,self.peer,generation)
     def connect(self):
+        if self.replacement is not None:
+            if self.connected:return
+            try:
+                ready=self.replacement.connect()
+            except (TimeoutError,OSError,RuntimeError,ValueError,subprocess.TimeoutExpired) as exc:
+                from .replacement import pool_empty
+                if pool_empty(self.prefix):
+                    print("RUNNER_POOL_EMPTY_NO_WORK",flush=True);raise SystemExit(0)
+                # Initial admission failure is a real failed Job, not a retry in this Runner.
+                raise RuntimeError(f"Runner initial connection failed: {exc}") from exc
+            if not ready:
+                print("RUNNER_POOL_EMPTY_NO_WORK",flush=True);raise SystemExit(0)
+            self.node=self.replacement.node;self.connected=self.rpc_ready=True
+            print("RUNNER_POOL_ADMITTED="+json.dumps({"peer":self.peer,"generation":self.replacement.generation,"rtt_ms":self.replacement.rtt}),flush=True)
+            return
         from .network import Peer
         if self.node is None:
             self.node=Peer(self.peer,self.scope,self.directory)
@@ -147,7 +166,7 @@ class RunnerRpcClient:
                     if not self.rpc_ready:
                         self.node.call("hello",{"pool_run_id":self.run,"pool_attempt":self.attempt},timeout=90)
                         print("RUNNER_POOL_ROUTE_READY="+json.dumps({"peer":self.peer,"direct":self.node.direct_live(0),"relay_received":self.node.relay_received}),flush=True)
-                    result=self.node.call(op,payload,rid=rid.bytes,timeout=30)
+                    result=self.node.call(op,payload,rid=rid.bytes,timeout=15 if self.replacement is not None else 30)
                     self.rpc_ready=True
                     self.pending.pop(signature,None)
                     return result
@@ -157,10 +176,14 @@ class RunnerRpcClient:
                 self.rpc_ready=False
                 raise RPCTransientError(f"Runner pool {op}: {type(exc).__name__}") from exc
             finally:self.http_seconds+=time.monotonic()-started
+    def complete_worker(self):
+        if self.replacement is not None and self.connected:
+            self.post("slot_done",{})
     def get_token(self):
         raise RuntimeError("Runner pool does not request OIDC RPC tokens")
     def close(self):
         if self.closed:return
         self.closed=True;self.stop.set()
-        if self.node:self.node.close()
+        if self.replacement is not None:self.replacement.close()
+        elif self.node:self.node.close()
         if self.local:self.local.db.close()

@@ -58,6 +58,9 @@ class Peer:
         self.ident,self.scope,self.dir=int(ident),scope,Path(directory)
         self.dir.mkdir(parents=True,exist_ok=True);(self.dir/"peers").mkdir(exist_ok=True)
         self.dispatch=dispatch;self.drop=drop;self.running=True
+        self.max_peer=int(os.getenv("FR_RUNNER_POOL_CANDIDATES","15"))
+        if not 1<=self.max_peer<=256:raise ValueError("invalid candidate count")
+        self.direct_only=os.getenv("FR_RUNNER_POOL_DIRECT_ONLY")=="1"
         self.sock=socket.socket(socket.AF_INET,socket.SOCK_DGRAM)
         self.sock.setsockopt(socket.SOL_SOCKET,socket.SO_RCVBUF,4*1024*1024)
         self.sock.bind(("0.0.0.0",int(os.getenv("FR_RUNNER_POOL_PORT","45873"))))
@@ -74,7 +77,7 @@ class Peer:
         for p in (self.dir/"peers").glob("*.json"):
             try:
                 d=json.loads(p.read_text());i=int(d["id"])
-                if i==self.ident or not 0<=i<=15 or d["scope"]!=self.scope or i in self.keys:continue
+                if i==self.ident or not 0<=i<=self.max_peer or d["scope"]!=self.scope or i in self.keys:continue
                 shared=self.secret.exchange(X25519PublicKey.from_public_bytes(base64.b64decode(d["key"],validate=True)))
                 info=f"FR-runner-pool-v2:{self.scope}:{min(i,self.ident)}:{max(i,self.ident)}".encode()
                 k=HKDF(algorithm=hashes.SHA256(),length=64,salt=None,info=info).derive(shared)
@@ -114,7 +117,7 @@ class Peer:
             data=zlib.compress(payload,1);n=max(1,(len(data)+CHUNK-1)//CHUNK)
             if len(data)>LIMIT or n>65535:raise ValueError("RPC message too large")
             routes=[via] if via is not None and via in self.keys else []
-            if allow_relay and kind in (1,2) and (force_relay or not self.direct_live(i)) and not routes:
+            if not self.direct_only and allow_relay and kind in (1,2) and (force_relay or not self.direct_live(i)) and not routes:
                 routes=self.relays(i)
             for part in range(n):
                 plain=struct.pack("!B16sHH",kind,rid,part,n)+data[part*CHUNK:(part+1)*CHUNK]
@@ -136,6 +139,7 @@ class Peer:
             self.last_rx[i]=now
         kind=plain[0]
         if kind in (3,4):
+            if self.direct_only:return
             if via is not None or len(plain)<3+33:return
             target=struct.unpack("!H",plain[1:3])[0];inner=plain[3:]
             if inner[:2]!=b"RP":return
@@ -172,7 +176,7 @@ class Peer:
         if kind==1 and self.dispatch is not None:
             try:reply={"ok":True,"value":self.dispatch(i,rid.hex(),msg["op"],msg["args"])}
             except Exception as ex:reply={"ok":False,"error":str(ex)[:300]}
-            self.send(i,2,rid,json.dumps(reply,separators=(",",":")).encode(),via=via,force_relay=True)
+            self.send(i,2,rid,json.dumps(reply,separators=(",",":")).encode(),via=via,force_relay=not self.direct_only)
         elif kind==2:
             with self.lock:
                 if rid in self.waiting:
@@ -196,7 +200,8 @@ class Peer:
             try:data,addr=self.sock.recvfrom(1500)
             except socket.timeout:continue
             except OSError:break
-            self.receive(data,addr)
+            try:self.receive(data,addr)
+            except (ValueError,KeyError,TypeError,struct.error,OSError):continue
     def call(self,op,args,timeout=60,rid=None):
         rid=rid or uuid.uuid4().bytes
         payload=json.dumps({"op":op,"args":args},separators=(",",":")).encode()
@@ -206,7 +211,7 @@ class Peer:
         try:
             while time.monotonic()<until:
                 self.send(0,1,rid,payload,force_relay=delay>=.35)
-                if event.wait(delay):
+                if event.wait(max(0,min(delay,until-time.monotonic()))):
                     if not box[0]["ok"]:raise RuntimeError(box[0]["error"])
                     return box[0]["value"]
                 self.retries+=1;delay=min(1.5,delay*1.4)

@@ -1,0 +1,174 @@
+"""Dynamic replacement of run-local UDP workers. Artifacts carry signaling only.
+Each logical slot has a chain of fresh hosted Runner jobs, one at a time.
+New generations have distinct wire identities/keys; old leases are fenced.
+"""
+import concurrent.futures,json,os,secrets,subprocess,tempfile,threading,time,uuid
+from pathlib import Path
+from .network import Peer
+from .runtime import artifact,context,publish_signal,recover_signal
+from oidc_rpc import RPCTransientError
+
+SLOTS=15
+
+def pool_empty(prefix):
+    with tempfile.TemporaryDirectory() as tmp:
+        try:return bool(artifact("recover",prefix+"-empty",tmp))
+        except (RuntimeError,OSError,subprocess.TimeoutExpired):return False
+
+def mark_empty(prefix):
+    with tempfile.TemporaryDirectory() as tmp:
+        Path(tmp,"empty.json").write_text("{}")
+        result=artifact("upload",prefix+"-empty",tmp)
+        if not result or not result.get("id"):raise RuntimeError("Empty pool marker not durable")
+
+def physical_id(slot,generation):
+    if not 1<=slot<=SLOTS or generation<1:raise ValueError("invalid worker identity")
+    return (generation-1)*SLOTS+slot
+def identity(physical):
+    if physical<1:raise ValueError("invalid physical peer")
+    return (physical-1)%SLOTS+1,(physical-1)//SLOTS+1
+
+class Registry:
+    def __init__(self,pool,offline_seconds=60):
+        self.pool=pool;self.offline_seconds=offline_seconds;self.lock=threading.RLock()
+        self.active={};self.highest={};self.proofs={};self.last={};self.finished=set()
+        self.history=[];self.revoked=[];self.peak=0
+    def _revoke(self,slot,reason):
+        physical=self.active.pop(slot)
+        result=self.pool.dispatch(0,uuid.uuid4().hex,"requeue_worker",{"worker":slot})
+        self.revoked.append({"slot":slot,"physical":physical,"reason":reason,**result})
+    def dispatch(self,physical,rid,op,a):
+        slot,generation=identity(physical)
+        with self.lock:
+            if op in ("slot_probe","slot_confirm") and self.terminal():return {"terminal":True}
+            if op=="slot_probe":
+                if generation<self.highest.get(slot,0):raise ValueError("stale generation")
+                nonce=a["nonce"]
+                if not isinstance(nonce,str) or len(nonce)!=32:raise ValueError("invalid nonce")
+                proofs=self.proofs.setdefault(physical,{})
+                if len(proofs)>=12 and nonce not in proofs:raise ValueError("probe limit")
+                return {"nonce":nonce,"proof":proofs.setdefault(nonce,secrets.token_hex(16))}
+            if op=="slot_confirm":
+                proofs=a["proofs"];rtt=float(a["rtt_ms"])
+                known=self.proofs.get(physical,{})
+                if len(proofs)!=3 or len(set(proofs))!=3 or not set(proofs)<=set(known.values()) or not 0<=rtt<=2000:
+                    raise ValueError("invalid round-trip proof")
+                if self.active.get(slot)==physical:
+                    self.last[physical]=time.monotonic()
+                    return {"slot":slot,"generation":generation,"admitted":True}
+                if generation<=self.highest.get(slot,0):raise ValueError("stale generation")
+                if slot in self.active:
+                    self._revoke(slot,"replacement")
+                self.finished.discard(slot)
+                self.highest[slot]=generation;self.active[slot]=physical;self.last[physical]=time.monotonic()
+                self.history.append({"slot":slot,"generation":generation,"physical":physical,"rtt_ms":rtt})
+                self.peak=max(self.peak,len(self.active))
+                print("SLOT_ADMITTED="+json.dumps(self.history[-1]),flush=True)
+                return {"slot":slot,"generation":generation,"admitted":True}
+            if self.active.get(slot)!=physical:raise ValueError("not admitted or stale generation")
+            self.last[physical]=time.monotonic()
+            if op=="slot_done":
+                status=self.pool.status()
+                if status.get("pending",0)+status.get("running",0)+status.get("local_done",0)+status.get("retry",0):
+                    raise ValueError("pool not terminal")
+                self.finished.add(slot)
+                return {"done":True}
+            if slot in self.finished:raise ValueError("slot already finished")
+            return self.pool.dispatch(slot,rid,op,a)
+    def terminal(self):
+        state=self.pool.status()
+        return not any(state.get(k,0) for k in ("pending","retry","running","local_done"))
+    def retire(self,slot,generation,reason):
+        with self.lock:
+            if self.active.get(slot)==physical_id(slot,generation) and slot not in self.finished and not self.terminal():
+                self._revoke(slot,reason)
+    def reap(self,now=None):
+        now=time.monotonic() if now is None else now
+        with self.lock:
+            for slot,physical in list(self.active.items()):
+                if slot not in self.finished and now-self.last[physical]>=self.offline_seconds:
+                    self._revoke(slot,"heartbeat timeout")
+    def snapshot(self):
+        with self.lock:return {"active":dict(self.active),"history":list(self.history),"revoked":list(self.revoked),"finished":sorted(self.finished),"peak_admitted":self.peak}
+
+class Coordinator:
+    def __init__(self,pool,phase,run,attempt):
+        self.registry=Registry(pool,offline_seconds=180);self.prefix,self.scope=context(phase,run,attempt)
+        self.node=Peer(0,self.scope,Path(tempfile.mkdtemp(prefix="fr-replace-server-")),self.registry.dispatch)
+        self.stop=threading.Event();self.thread=None
+    def start(self):
+        publish_signal(self.prefix,0,self.node.dir)
+        self.thread=threading.Thread(target=self._signals,daemon=True);self.thread.start()
+    def _signals(self):
+        loaded=set()
+        with concurrent.futures.ThreadPoolExecutor(max_workers=4) as ex:
+            while not self.stop.is_set():
+                try:
+                    rows=artifact("list",self.prefix,".") or []
+                    ids=set()
+                    start=self.prefix+"-signal-"
+                    for row in rows:
+                        name=row["name"]
+                        if name.startswith(start) and name[len(start):].isdigit():
+                            i=int(name[len(start):])
+                            if 1<=i<=self.node.max_peer:ids.add(i)
+                    pending={ex.submit(recover_signal,self.prefix,i,self.node.dir):i for i in ids-loaded}
+                    for f in concurrent.futures.as_completed(pending):
+                        try:
+                            if f.result():loaded.add(pending[f])
+                        except Exception as exc:print("SIGNAL_RETRY",pending[f],type(exc).__name__,flush=True)
+                    self.node.load_peers()
+                except Exception as exc:print("SIGNAL_LIST_RETRY",type(exc).__name__,flush=True)
+                self.stop.wait(3)
+    def close(self):
+        self.stop.set()
+        if self.thread:self.thread.join(timeout=3)
+        self.node.close()
+
+class Worker:
+    def __init__(self,phase,run,attempt,slot,generation):
+        self.slot=slot;self.generation=generation;self.physical=physical_id(slot,generation)
+        self.prefix,self.scope=context(phase,run,attempt)
+        self.run=str(run);self.attempt=int(attempt);self.node=None
+        self.pending={};self.lock=threading.RLock();self.rtt=None
+    def connect(self):
+        if pool_empty(self.prefix):return False
+        self.node=Peer(self.physical,self.scope,Path(tempfile.mkdtemp(prefix="fr-replace-worker-")))
+        publish_signal(self.prefix,self.physical,self.node.dir)
+        deadline=time.monotonic()+60
+        while time.monotonic()<deadline:
+            try:
+                if recover_signal(self.prefix,0,self.node.dir):break
+            except (OSError,RuntimeError,subprocess.TimeoutExpired):pass
+            time.sleep(2)
+        else:
+            if pool_empty(self.prefix):return False
+            raise TimeoutError("coordinator signal unavailable")
+        self.node.load_peers()
+        proofs=[];rtts=[]
+        for i in range(3):
+            nonce=uuid.uuid4().hex;before=time.monotonic()
+            reply=self.node.call("slot_probe",{"nonce":nonce},timeout=15 if i==0 else 6)
+            if reply.get("terminal"):return False
+            if reply["nonce"]!=nonce or not self.node.direct_live(0):raise ValueError("not direct")
+            proofs.append(reply["proof"]);rtts.append((time.monotonic()-before)*1000)
+        # Use the latter two probes for ranking/diagnostics; the first includes discovery.
+        self.rtt=min(rtts[1:])
+        a=self.node.call("slot_confirm",{"proofs":proofs,"rtt_ms":self.rtt},timeout=8)
+        if a.get("terminal"):return False
+        if a!={"slot":self.slot,"generation":self.generation,"admitted":True}:raise ValueError("wrong admission")
+        return True
+    def post(self,op,a):
+        payload={**a,"pool_run_id":self.run,"pool_attempt":self.attempt}
+        key=json.dumps([op,payload],sort_keys=True,separators=(",",":"))
+        request=payload.get("request_id")
+        stable=uuid.uuid5(uuid.NAMESPACE_URL,f"{self.scope}:{self.physical}:{op}:{request}").bytes if request else uuid.uuid4().bytes
+        with self.lock:
+            rid=self.pending.setdefault(key,stable)
+            try:
+                out=self.node.call(op,payload,timeout=10,rid=rid)
+                self.pending.pop(key,None);return out
+            except (TimeoutError,OSError) as exc:
+                raise RPCTransientError(f"slot {self.slot} generation {self.generation}: {type(exc).__name__}") from exc
+    def close(self):
+        if self.node:self.node.close()

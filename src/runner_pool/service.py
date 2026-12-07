@@ -40,6 +40,73 @@ def terminal_jobs(prefix,expected_workers):
     selected=[r for r in rows if len(r)==2 and r[0].startswith(prefix)]
     return len(selected)==expected_workers and all(r[1]=="completed" for r in selected)
 
+def replacement_jobs(prefix):
+    if not prefix or not os.environ.get("GH_TOKEN"):raise RuntimeError("Missing replacement job prefix/token")
+    path=f"repos/{os.environ['GITHUB_REPOSITORY']}/actions/runs/{os.environ['GITHUB_RUN_ID']}/jobs?filter=latest&per_page=100"
+    p=subprocess.run(["gh","api",path,"--paginate","--jq",".jobs[] | [.name,.status,.conclusion] | @tsv"],capture_output=True,text=True,timeout=30)
+    if p.returncode:raise RuntimeError("Worker job status query failed")
+    import re
+    rows={}
+    for line in p.stdout.splitlines():
+        fields=line.split("\t")
+        if len(fields)<2:continue
+        m=re.fullmatch(re.escape(prefix)+r"(\d+) / 第 (\d+) 台",fields[0])
+        if m:rows[(int(m[1]),int(m[2]))]=(fields[1],fields[2] if len(fields)>2 else "")
+    return rows
+
+def run_replacement(phase,pool,prefix,run_id,attempt,workers,deadline_seconds):
+    from .replacement import Coordinator,mark_empty,identity as physical_identity
+    generations=int(os.environ["FR_RUNNER_POOL_GENERATIONS"])
+    if not 1<=workers<=15 or generations<1:raise ValueError("Invalid replacement layout")
+    c=Coordinator(pool,phase,run_id,attempt);start=time.monotonic()
+    total=sum(pool.status().values());last_checkpoint=start;last_jobs=0;sequence=0;final_saved=False;last_progress=None
+    final_at=None
+    try:
+        pool.dispatch(0,uuid.uuid4().hex,"requeue",{})
+        c.start()
+        print("RUNNER_POOL_READY="+json.dumps({"phase":phase,"tasks":total,"workers":workers,"reserved_generations":generations}),flush=True)
+        while True:
+            now=time.monotonic();c.registry.reap(now)
+            status=pool.status()
+            if sum(status.values())!=total:raise RuntimeError("Task roster changed")
+            terminal=c.registry.terminal()
+            if terminal and not final_saved:
+                save(pool,prefix,"final");mark_empty(prefix);final_saved=True;final_at=time.monotonic()
+                print("RUNNER_POOL_EMPTY_STOP_REPLACEMENT="+json.dumps(status),flush=True)
+            if now-last_jobs>=10:
+                last_jobs=now
+                try:rows=replacement_jobs(os.environ["FR_RUNNER_POOL_JOB_PREFIX"])
+                except (RuntimeError,OSError,subprocess.TimeoutExpired) as exc:
+                    print("RUNNER_POOL_JOB_STATUS_RETRY="+str(exc)[:200],flush=True)
+                    rows={}
+                snapshot=c.registry.snapshot()
+                for slot,physical in snapshot["active"].items():
+                    _,gen=physical_identity(physical)
+                    if rows.get((slot,gen),("", ""))[0]=="completed":
+                        c.registry.retire(slot,gen,"worker job terminated")
+                if len(rows)==workers*generations and all(v[0]=="completed" for v in rows.values()):
+                    if not final_saved:
+                        save(pool,prefix,"final")
+                        raise RuntimeError("All same-Run Runner slots exhausted; unfinished pool saved for recovery")
+                    return
+                print("RUNNER_POOL_REPLACEMENT_STATUS="+json.dumps({"status":status,**snapshot}),flush=True)
+            if final_saved and now-final_at>=120:
+                # All admitted workers can see the terminal state and any late
+                # candidate reads the durable empty marker without using UDP.
+                if set(c.registry.snapshot()["active"])<=set(c.registry.snapshot()["finished"]):return
+                raise RuntimeError("Pool complete but worker completion acknowledgment missing")
+            if not final_saved and now-last_checkpoint>=300:
+                stamp=(status.get("completed",0),status.get("failed",0))
+                if stamp!=last_progress:
+                    sequence+=1;save(pool,prefix,f"checkpoint-{sequence:06d}");last_progress=stamp
+                last_checkpoint=now
+            if now-start>=deadline_seconds:
+                if not final_saved:save(pool,prefix,"final")
+                raise TimeoutError("Runner pool deadline reached; snapshot retained")
+            time.sleep(1)
+    finally:
+        c.close()
+
 def run(phase,path,workers,deadline_seconds):
     run_id,attempt,actual_phase=file_identity(path)
     if phase!=actual_phase:raise ValueError("Wrong pool phase")
@@ -48,6 +115,9 @@ def run(phase,path,workers,deadline_seconds):
         raise ValueError("Wrong pool run")
     prefix,scope=context(phase,run_id,attempt)
     pool=Pool(path,run_id,attempt,phase)
+    if os.getenv("FR_RUNNER_POOL_REPLACEMENT")=="1":
+        try:return run_replacement(phase,pool,prefix,run_id,attempt,workers,deadline_seconds)
+        finally:pool.db.close()
     total=sum(pool.status().values())
     if total<=0:raise RuntimeError("Empty pool")
     stop=threading.Event()

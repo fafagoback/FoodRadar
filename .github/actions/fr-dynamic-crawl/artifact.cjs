@@ -43,6 +43,9 @@ async function main() {
         result = { id: existing.id };
       } finally { fs.rmSync(temp, { recursive:true, force:true }); }
     }
+  } else if (op === 'list') {
+    const r = await client.listArtifacts();
+    result = r.artifacts.map(a=>({name:a.name,id:a.id}));
   } else if (op === 'recover') {
     const existing = await find(name);
     if (!existing) result = null;

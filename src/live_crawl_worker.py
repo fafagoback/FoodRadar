@@ -29,6 +29,8 @@ def run(config,index,discovery_file):
     owner=f"{index}-{uuid.uuid4().hex}"
     attempt=int(os.environ.get("GITHUB_RUN_ATTEMPT","1"))
     wave=int(os.environ.get("FR_CRAWL_WAVE","0"))
+    generation=int(os.environ.get("FR_RUNNER_POOL_GENERATION","1"))
+    artifact_wave=wave*1000+generation if os.getenv("FR_RUNNER_POOL_REPLACEMENT")=="1" else wave
     transport=TransportPool();ip=public_ip();last=time.monotonic()
     previous_api={};previous_queue={}
     timing_lock=threading.Lock()
@@ -83,7 +85,7 @@ def run(config,index,discovery_file):
             shutil.rmtree(target);del uploaded[seq]
             return len(records)
         # Artifact names are unique across all GitHub attempts/recovery waves.
-        serial=attempt*1000000+wave*10000+seq
+        serial=attempt*1000000000+artifact_wave*100000+seq if os.getenv('FR_RUNNER_POOL_REPLACEMENT')=='1' else attempt*1000000+wave*10000+seq
         name=f"fr-worker-{state['epoch']}-{index}-w{serial:02d}"
         target=root/("batch-"+str(serial));tasks=target/"tasks";tasks.mkdir(parents=True)
         records={};req=0;compression_seconds=0.0
@@ -124,13 +126,14 @@ def run(config,index,discovery_file):
         report=execute(expected=len(ids),threads=MAX_WORKER_THREADS,claim=claim,pulse=lambda:queue.pulse(index,owner),process=process,publish=publish,
             retry=lambda lease,error:queue.retry_store(index,owner,lease["sid"],lease["token"],error),
             stop_claim=lambda:global_limiter.snapshot()["cooldown_remaining_seconds"]>0,allow_store_failures=True,assist_idle=True,rpc_grace_seconds=240.)
+        if os.getenv('FR_RUNNER_POOL_REPLACEMENT')=='1':queue._rpc_client.complete_worker()
         return report
     finally:
         transport.close()
         evidence=root/"failed-evidence"
         if evidence.is_dir() and any(evidence.iterdir()):
             try:
-                artifact("upload",f"fr-failed-evidence-{state['epoch']}-{index}-a{attempt}-w{wave}",evidence)
+                artifact("upload",f"fr-failed-evidence-{state['epoch']}-{index}-a{attempt}-w{artifact_wave}",evidence)
             except Exception as exc:
                 print("LIVE_CRAWL_EVIDENCE_UNAVAILABLE="+str(exc),flush=True)
         # Save uncommitted local evidence separately on abnormal worker exit;
@@ -140,13 +143,13 @@ def run(config,index,discovery_file):
             try:
                 recovery=root/"uncommitted-evidence";recovery.mkdir(exist_ok=True)
                 for folder in local:folder.rename(recovery/folder.name)
-                artifact("upload",f"fr-uncommitted-{state['epoch']}-{index}-a{attempt}-w{wave}",recovery)
+                artifact("upload",f"fr-uncommitted-{state['epoch']}-{index}-a{attempt}-w{artifact_wave}",recovery)
             except Exception as exc:
                 print("LIVE_CRAWL_EVIDENCE_UNAVAILABLE="+str(exc),flush=True)
         # Metrics are diagnostic, never a new release gate. Preserve full
         # worker totals, including the final upload and zero-result workers.
         final={"run_id":state["run_id"],"source_sha":state["source_sha"],"epoch":state["epoch"],
-               "shard_index":index,"attempt":attempt,"wave":wave,"public_ip":ip,
+               "shard_index":index,"attempt":attempt,"wave":artifact_wave,"public_ip":ip,
                "api":global_limiter.snapshot(),"sb_queue":queue.metrics(),
                "artifact_uploads":totals["artifact_uploads"],
                "timing":{"worker_seconds":round(time.monotonic()-began,3),
@@ -159,6 +162,6 @@ def run(config,index,discovery_file):
         try:
             metrics_dir=root/"metrics";metrics_dir.mkdir(exist_ok=True)
             (metrics_dir/"worker.json").write_text(json.dumps(final),encoding="utf-8")
-            artifact("upload",f"fr-crawl-metrics-{state['epoch']}-{index}-a{attempt}-w{wave}",metrics_dir)
+            artifact("upload",f"fr-crawl-metrics-{state['epoch']}-{index}-a{attempt}-w{artifact_wave}",metrics_dir)
         except Exception as exc:
             print("LIVE_CRAWL_METRICS_UNAVAILABLE="+str(exc),flush=True)

@@ -74,7 +74,7 @@ class Pool:
         if "resume_target_run_id" in a and str(a["resume_target_run_id"])!=self.run:raise ValueError("foreign resume")
         now=time.time(); db=self.db
         admin=peer==0
-        if op in ("seed","reset","requeue","purge","cleanup","seed_from_crawl") and not admin:raise ValueError("admin only")
+        if op in ("seed","reset","requeue","requeue_worker","purge","cleanup","seed_from_crawl") and not admin:raise ValueError("admin only")
         if op=="hello":return {"ready":True,"phase":self.phase}
         if op=="seed":
             if len(a["rows"])>1000:raise ValueError("seed chunk too large")
@@ -166,6 +166,13 @@ class Pool:
                 return {"mode":"artifact_digest_v1","groups":[{"artifact":k,"count":len(v),"sha256":digest(v)} for k,v in sorted(groups.items())]}
             return [{"id":r["id"],"store_uuid":r["sid"],"status":r["status"],"result":json.loads(r["result"])} for r in db.execute(
                 "SELECT * FROM tasks WHERE status IN ('completed','failed') AND id>? ORDER BY id LIMIT 1000",(int(a.get("after_id",0)),))]
+        if op=="requeue_worker":
+            worker=int(a["worker"])
+            n=db.execute("""UPDATE tasks SET status='pending',tries=max(0,tries-1),
+                worker=NULL,owner=NULL,token=NULL,expires=NULL,result=?
+                WHERE worker=? AND status IN ('running','local_done')""",
+                (encode({"reason":"worker disconnected"}),worker)).rowcount
+            return {"requeued_or_failed":n}
         if op in ("requeue","reset"):
             n=db.execute("UPDATE tasks SET status='pending',worker=NULL,owner=NULL,token=NULL,expires=NULL WHERE status IN ('running','local_done') AND tries<?",(self.max_attempts,)).rowcount
             db.execute("UPDATE tasks SET status='failed',expires=NULL WHERE status IN ('running','local_done') AND tries>=?",(self.max_attempts,))
