@@ -208,7 +208,7 @@ jobs:
   ingest:
     name: 16｜核對15台來源、串流保存 HF Raw
     needs: [discover_once, crawl_shard]
-    if: ${{ always() && !cancelled() && ((github.event_name == 'workflow_dispatch' && inputs.mode == 'resume') || needs.discover_once.result == 'success') }}
+    if: ${{ !cancelled() && ((github.event_name == 'workflow_dispatch' && inputs.mode == 'resume') || needs.discover_once.result == 'success') }}
     runs-on: ubuntu-latest
     timeout-minutes: 350
     concurrency:
@@ -308,10 +308,10 @@ jobs:
           retention-days: 7
           if-no-files-found: error
       - name: 保存爬取實際執行指標
-        if: ${{ always() && steps.original_raw.outputs.found != 'true' }}
+        if: ${{ !cancelled() && steps.original_raw.outputs.found != 'true' }}
         run: python scripts/action_summary.py capture
       - name: 上傳本次統計指標
-        if: ${{ always() && steps.original_raw.outputs.found != 'true' }}
+        if: ${{ !cancelled() && steps.original_raw.outputs.found != 'true' }}
         uses: actions/upload-artifact@v4
         with:
           name: foodradar-run-metrics
@@ -323,7 +323,7 @@ jobs:
   report:
     name: 彙整本次繁體中文爬蟲報告
     needs: [discover_once, crawl_shard, ingest]
-    if: ${{ always() && !cancelled() && needs.ingest.result != 'skipped' }}
+    if: ${{ !cancelled() && needs.ingest.result != 'skipped' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -345,7 +345,7 @@ jobs:
   db_plan:
     name: 00｜驗證 HF Raw 及既有 State，建立共用店家任務池
     needs: [ingest]
-    if: ${{ always() && (needs.ingest.result == 'success' || (github.event_name == 'workflow_dispatch' && (inputs.mode == 'replay' || inputs.mode == 'rebuild_db'))) }}
+    if: ${{ !cancelled() && (needs.ingest.result == 'success' || (github.event_name == 'workflow_dispatch' && (inputs.mode == 'replay' || inputs.mode == 'rebuild_db'))) }}
     runs-on: ubuntu-latest
     outputs:
       active: ${{ steps.plan.outputs.active }}
@@ -445,7 +445,7 @@ jobs:
   raw_index:
     name: 驗證歷史 HF Raw ${{ matrix.batch }}（只串流一次）
     needs: [db_plan]
-    if: ${{ always() && needs.db_plan.result == 'success' && needs.db_plan.outputs.active == 'true' && needs.db_plan.outputs.needs_raw_index == 'true' }}
+    if: ${{ !cancelled() && needs.db_plan.result == 'success' && needs.db_plan.outputs.active == 'true' && needs.db_plan.outputs.needs_raw_index == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 350
     strategy:
@@ -487,7 +487,7 @@ jobs:
   db_seed:
     name: 唯一店家任務池｜歷史及產品不跨工作機拆分
     needs: [db_plan, raw_index, ingest]
-    if: ${{ always() && needs.db_plan.result == 'success' && needs.db_plan.outputs.active == 'true' && (needs.db_plan.outputs.needs_raw_index != 'true' || needs.raw_index.result == 'success') }}
+    if: ${{ !cancelled() && needs.db_plan.result == 'success' && needs.db_plan.outputs.active == 'true' && (needs.db_plan.outputs.needs_raw_index != 'true' || needs.raw_index.result == 'success') }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -537,7 +537,7 @@ jobs:
   db_workers:
     name: DB 工作機 ${{ matrix.index }}｜FR 價格/ABA/上下架
     needs: [db_seed, db_plan, ingest]
-    if: ${{ always() && needs.db_seed.result == 'success' }}
+    if: ${{ !cancelled() && needs.db_seed.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 350
     strategy:
@@ -636,7 +636,7 @@ jobs:
   db_recovery_plan:
     name: 只補失敗、未提交的店家
     needs: [db_seed, db_workers]
-    if: ${{ always() && needs.db_seed.result == 'success' && (needs.db_workers.result == 'success' || needs.db_workers.result == 'failure') }}
+    if: ${{ !cancelled() && needs.db_seed.result == 'success' && (needs.db_workers.result == 'success' || needs.db_workers.result == 'failure') }}
     runs-on: ubuntu-latest
     outputs:
       active: ${{ steps.check.outputs.active }}
@@ -657,7 +657,7 @@ jobs:
   db_recovery_workers:
     name: 接手 DB 工作機 ${{ matrix.index }}｜只補店家任務
     needs: [db_seed, db_recovery_plan, db_plan, ingest]
-    if: ${{ always() && needs.db_seed.result == 'success' && needs.db_recovery_plan.result == 'success' && needs.db_recovery_plan.outputs.active == 'true' }}
+    if: ${{ !cancelled() && needs.db_seed.result == 'success' && needs.db_recovery_plan.result == 'success' && needs.db_recovery_plan.outputs.active == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 350
     strategy:
@@ -756,7 +756,7 @@ jobs:
   db_merge:
     name: DB 16｜驗收、合併、壓縮及 HF 發布
     needs: [db_plan, db_seed, db_workers, db_recovery_plan, db_recovery_workers]
-    if: ${{ always() && !cancelled() && ((github.event_name == 'workflow_dispatch' && inputs.mode == 'resume_db16') || (needs.db_plan.result == 'success' && needs.db_plan.outputs.active == 'true' && needs.db_seed.result == 'success' && needs.db_recovery_plan.result == 'success' && (needs.db_recovery_plan.outputs.active == 'false' || needs.db_recovery_workers.result == 'success'))) }}
+    if: ${{ !cancelled() && ((github.event_name == 'workflow_dispatch' && inputs.mode == 'resume_db16') || (needs.db_plan.result == 'success' && needs.db_plan.outputs.active == 'true' && needs.db_seed.result == 'success' && needs.db_recovery_plan.result == 'success' && (needs.db_recovery_plan.outputs.active == 'false' || needs.db_recovery_workers.result == 'success'))) }}
     concurrency:
       group: foodradar-database-publisher
       cancel-in-progress: false
@@ -865,7 +865,7 @@ jobs:
   final_gate:
     name: 01｜確認正式 DB 已發布
     needs: [discover_once,crawl_shard,ingest,report,db_plan,db_workers,db_recovery_plan,db_recovery_workers,db_merge]
-    if: ${{ always() && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.mode != 'verify')) }}
+    if: ${{ !cancelled() && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.mode != 'verify')) }}
     runs-on: ubuntu-latest
     env:
       DISCOVERY: ${{ needs.discover_once.result }}
