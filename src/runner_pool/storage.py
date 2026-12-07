@@ -75,6 +75,7 @@ class Pool:
         now=time.time(); db=self.db
         admin=peer==0
         if op in ("seed","reset","requeue","purge","cleanup","seed_from_crawl") and not admin:raise ValueError("admin only")
+        if op=="hello":return {"ready":True,"phase":self.phase}
         if op=="seed":
             if len(a["rows"])>1000:raise ValueError("seed chunk too large")
             n=0
@@ -174,8 +175,15 @@ class Pool:
             if op=="cleanup" and db.execute("SELECT 1 FROM tasks WHERE status NOT IN ('completed','failed') LIMIT 1").fetchone():raise ValueError("incomplete pool")
             return {"deleted":db.execute("DELETE FROM tasks").rowcount}
         raise ValueError("unsupported pool operation "+op)
-    def backup(self,path):
+    def backup(self,path,compact=False):
         with self.lock:
             dst=sqlite3.connect(path)
             try:self.db.backup(dst)
             finally:dst.close()
+        if compact:
+            # A snapshot starts a new coordinator/wave. Old wire responses are
+            # not valid leases there. Keep the live idempotency log intact.
+            with sqlite3.connect(path) as dst:
+                dst.execute("DELETE FROM replies")
+                dst.commit()
+                dst.execute("VACUUM")

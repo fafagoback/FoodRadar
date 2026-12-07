@@ -144,13 +144,17 @@ class RunnerRpcClient:
                 self.connect()
                 before=self.node.retries
                 try:
-                    result=self.node.call(op,payload,rid=rid.bytes,timeout=60 if self.rpc_ready else 240)
+                    if not self.rpc_ready:
+                        self.node.call("hello",{"pool_run_id":self.run,"pool_attempt":self.attempt},timeout=90)
+                        print("RUNNER_POOL_ROUTE_READY="+json.dumps({"peer":self.peer,"direct":self.node.direct_live(0),"relay_received":self.node.relay_received}),flush=True)
+                    result=self.node.call(op,payload,rid=rid.bytes,timeout=30)
                     self.rpc_ready=True
                     self.pending.pop(signature,None)
                     return result
                 finally:self.retry_seconds+=max(0,self.node.retries-before)*.25
             except (TimeoutError,OSError) as exc:
                 self.pending[signature]=(rid,payload)
+                self.rpc_ready=False
                 raise RPCTransientError(f"Runner pool {op}: {type(exc).__name__}") from exc
             finally:self.http_seconds+=time.monotonic()-started
     def get_token(self):

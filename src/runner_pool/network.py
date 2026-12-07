@@ -67,7 +67,7 @@ class Peer:
         pub=self.secret.public_key().public_bytes(serialization.Encoding.Raw,serialization.PublicFormat.Raw)
         self.keys={};self.candidates={};self.direct={};self.parts={};self.waiting={};self.lock=threading.RLock()
         self.calls=self.retries=self.relay_sent=self.relay_forwarded=self.relay_received=0
-        self.route_counter=0
+        self.route_counter=0;self.last_rx={};self.last_rpc={}
         atomic(self.dir/"endpoint.json",{"id":self.ident,"scope":scope,"endpoints":self.endpoints,"key":base64.b64encode(pub).decode()})
         self.thread=threading.Thread(target=self.loop,daemon=True);self.thread.start()
     def load_peers(self):
@@ -93,10 +93,12 @@ class Peer:
     def direct_live(self,i):
         found=self.direct.get(i)
         return found is not None and time.monotonic()-found[1]<4
-    def wire(self,i,packet,verified_only=False):
-        if self.direct_live(i):targets=[self.direct[i][0]]
-        elif verified_only:return False
-        else:targets=self.candidates.get(i,[])
+    def wire(self,i,packet,verified_only=False,probe=False):
+        if verified_only and not self.direct_live(i):return False
+        targets=[]
+        if self.direct_live(i):targets.append(self.direct[i][0])
+        if probe or not targets:targets.extend(self.candidates.get(i,[]))
+        targets=list(dict.fromkeys(targets))
         for addr in targets:
             try:self.sock.sendto(packet,addr)
             except OSError:pass
@@ -106,18 +108,18 @@ class Peer:
         if not available:return []
         self.route_counter=(self.route_counter+1)%len(available)
         return (available[self.route_counter:]+available[:self.route_counter])[:3]
-    def send(self,i,kind,rid,payload,via=None,allow_relay=True):
+    def send(self,i,kind,rid,payload,via=None,allow_relay=True,force_relay=False):
         with self.lock:
             if i not in self.keys:return
             data=zlib.compress(payload,1);n=max(1,(len(data)+CHUNK-1)//CHUNK)
             if len(data)>LIMIT or n>65535:raise ValueError("RPC message too large")
             routes=[via] if via is not None and via in self.keys else []
-            if allow_relay and kind in (1,2) and not self.direct_live(i) and not routes:
+            if allow_relay and kind in (1,2) and (force_relay or not self.direct_live(i)) and not routes:
                 routes=self.relays(i)
             for part in range(n):
                 plain=struct.pack("!B16sHH",kind,rid,part,n)+data[part*CHUNK:(part+1)*CHUNK]
                 packet=self.packet(i,plain)
-                self.wire(i,packet)
+                self.wire(i,packet,probe=kind==0 or force_relay)
                 for r in routes:
                     if self.wire(r,self.packet(r,struct.pack("!BH",3,i)+packet),verified_only=True):
                         self.relay_sent+=1
@@ -131,6 +133,7 @@ class Peer:
         now=time.monotonic()
         if via is None:
             self.direct[i]=(addr,now)
+            self.last_rx[i]=now
         kind=plain[0]
         if kind in (3,4):
             if via is not None or len(plain)<3+33:return
@@ -169,12 +172,12 @@ class Peer:
         if kind==1 and self.dispatch is not None:
             try:reply={"ok":True,"value":self.dispatch(i,rid.hex(),msg["op"],msg["args"])}
             except Exception as ex:reply={"ok":False,"error":str(ex)[:300]}
-            self.send(i,2,rid,json.dumps(reply,separators=(",",":")).encode(),via=via)
+            self.send(i,2,rid,json.dumps(reply,separators=(",",":")).encode(),via=via,force_relay=True)
         elif kind==2:
             with self.lock:
                 if rid in self.waiting:
                     event,box=self.waiting[rid]
-                    if not box:box.append(msg);event.set()
+                    if not box:box.append(msg);self.last_rpc[i]=now;event.set()
     def loop(self):
         last=0;last_stun=0
         while self.running:
@@ -202,11 +205,12 @@ class Peer:
         until=time.monotonic()+timeout;delay=.25
         try:
             while time.monotonic()<until:
-                self.send(0,1,rid,payload)
+                self.send(0,1,rid,payload,force_relay=delay>=.35)
                 if event.wait(delay):
                     if not box[0]["ok"]:raise RuntimeError(box[0]["error"])
                     return box[0]["value"]
                 self.retries+=1;delay=min(1.5,delay*1.4)
+            print("RUNNER_POOL_RPC_TIMEOUT="+json.dumps({"op":op,"peer":self.ident,"known":sorted(self.keys),"direct":sorted(i for i in self.keys if self.direct_live(i)),"relay_sent":self.relay_sent,"relay_received":self.relay_received,"relay_forwarded":self.relay_forwarded}),flush=True)
             raise TimeoutError(f"runner pool RPC timed out: {op}")
         finally:
             with self.lock:self.waiting.pop(rid,None)

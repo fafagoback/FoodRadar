@@ -15,7 +15,7 @@ def file_identity(path):
 def save(pool,prefix,label):
     with tempfile.TemporaryDirectory() as tmp:
         p=Path(tmp)/"pool.sqlite"
-        pool.backup(p)
+        pool.backup(p,compact=True)
         # Verify the standalone snapshot, not an uncheckpointed WAL.
         with sqlite3.connect(p) as db:
             if db.execute("PRAGMA quick_check").fetchone()[0]!="ok":
@@ -96,7 +96,7 @@ def run(phase,path,workers,deadline_seconds):
                 final_saved=True
             # Late workers may still be initializing; keep the pool available
             # until the entire matrix reaches a terminal state.
-            if not final_saved and now-last_checkpoint>=60:
+            if not final_saved and now-last_checkpoint>=300:
                 stamp=(status.get("completed",0),status.get("failed",0))
                 if stamp!=last_state:
                     sequence+=1;save(pool,prefix,f"checkpoint-{sequence:06d}")

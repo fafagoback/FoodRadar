@@ -46,4 +46,14 @@ class PoolTests(unittest.TestCase):
             self.assertEqual(rpc(0,"results",{"mode":"artifact_digest_v1"})["groups"][0]["count"],1)
         finally:p.db.close()
 
+    def test_compact_snapshot_preserves_live_receipts(self):
+        row=self.claim(1,"stable")
+        snap=Path(self.temp.name)/"compact.sqlite"
+        self.p.backup(snap,compact=True)
+        p=Pool(snap,"123",1,"crawl")
+        self.assertEqual(p.status(),{"pending":1,"running":1})
+        self.assertEqual(p.db.execute("SELECT count(*) FROM replies").fetchone()[0],0)
+        self.assertEqual(self.claim(1,"stable"),row)
+        p.db.close()
+
 if __name__=="__main__":unittest.main()

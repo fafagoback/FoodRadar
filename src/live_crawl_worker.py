@@ -10,11 +10,19 @@ from worker_threads import MAX_WORKER_THREADS
 from raw_capture import fetch_store_raw
 from menu_core import global_limiter
 from live_pool_worker import execute
+from oidc_rpc import RPCTransientError
 
 def run(config,index,discovery_file):
     shared,digest,ids=shared_identity(discovery_file)
     queue=runtime_queue(shared)
-    state=queue.verify_roster(shared["source_sha"],digest[:16],ids)
+    deadline=time.monotonic()+480
+    while True:
+        try:
+            state=queue.verify_roster(shared["source_sha"],digest[:16],ids)
+            break
+        except RPCTransientError:
+            if time.monotonic()>=deadline:raise
+            time.sleep(3)
     root=ROOT/"data"/f"live-crawl-{index}"
     root.mkdir(parents=True,exist_ok=False)
     discovered={s["store_uuid"]:s for s in shared["stores"]}
@@ -65,8 +73,15 @@ def run(config,index,discovery_file):
             (folder/"error.json").write_text(json.dumps({"store_uuid":sid,"lease":lease["token"],"reason":str(exc)[:1000]},ensure_ascii=False))
             folder.rename(failed_dir/folder.name)
             raise
+    uploaded={}
     def publish(seq,rows):
         nonlocal last,previous_api,previous_queue
+        if seq in uploaded:
+            name,target,records,artifact_id=uploaded[seq]
+            queue.finalize_batch(owner,records,{},artifact_id,name)
+            for _,folder in rows:shutil.rmtree(folder)
+            shutil.rmtree(target);del uploaded[seq]
+            return len(records)
         # Artifact names are unique across all GitHub attempts/recovery waves.
         serial=attempt*1000000+wave*10000+seq
         name=f"fr-worker-{state['epoch']}-{index}-w{serial:02d}"
@@ -97,7 +112,9 @@ def run(config,index,discovery_file):
             totals["artifact_upload_seconds"]+=upload_seconds
         totals["artifact_uploads"]+=1
         if not result or not result.get("id"):raise RuntimeError("Artifact upload not durable")
+        uploaded[seq]=(name,target,records,result["id"])
         queue.finalize_batch(owner,records,{},result["id"],name)
+        del uploaded[seq]
         for _,folder in rows:shutil.rmtree(folder)
         shutil.rmtree(target)
         print("LIVE_CRAWL_CHECKPOINT="+json.dumps({"worker":index,"batch":serial,"stores":len(records),"artifact_id":result["id"],"upload_seconds":upload_seconds}),flush=True)
@@ -106,7 +123,7 @@ def run(config,index,discovery_file):
     try:
         report=execute(expected=len(ids),threads=MAX_WORKER_THREADS,claim=claim,pulse=lambda:queue.pulse(index,owner),process=process,publish=publish,
             retry=lambda lease,error:queue.retry_store(index,owner,lease["sid"],lease["token"],error),
-            stop_claim=lambda:global_limiter.snapshot()["cooldown_remaining_seconds"]>0,allow_store_failures=True,assist_idle=True)
+            stop_claim=lambda:global_limiter.snapshot()["cooldown_remaining_seconds"]>0,allow_store_failures=True,assist_idle=True,rpc_grace_seconds=240.)
         return report
     finally:
         transport.close()
