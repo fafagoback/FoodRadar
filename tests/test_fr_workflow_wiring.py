@@ -136,7 +136,7 @@ class PipelineWiringTests(unittest.TestCase):
         self.assertIn("DB/current.json",str(self.pages))
     def test_final_gate_rejects_skips(self):
         gate=self.crawl["jobs"]["final_gate"]
-        self.assertIn("always()",gate["if"])
+        self.assertIn("!cancelled()",gate["if"])
         for need in ("ingest","db_plan","db_workers","db_merge"):
             self.assertIn(need,gate["needs"])
         command="\n".join(s.get("run","") for s in gate["steps"])
