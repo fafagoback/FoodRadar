@@ -178,7 +178,7 @@ class BatchCrawlTests(unittest.TestCase):
         action=(ROOT/".github/actions/fr-pool-worker/action.yml").read_text()
         self.assertIn("uses: ./.github/actions/fr-dynamic-crawl",action)
         self.assertIn("fr-worker-roster-",action)
-        self.assertIn("phase: crawl",first)
+        self.assertEqual(jobs["crawl_shard"]["with"]["phase"],"crawl")
         self.assertNotIn("uses: actions/upload-artifact@v4",first)
         self.assertNotIn("prepare_run:",text)
         self.assertNotIn("plan_wave_02:",text)
