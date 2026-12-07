@@ -4,6 +4,7 @@ from pathlib import Path
 from .network import Peer
 from .runtime import artifact,context,publish_signal,recover_signal
 from .storage import Pool
+from human_report import diagnostic, enabled, pool_report, summary
 
 def file_identity(path):
     with sqlite3.connect(f"file:{Path(path).resolve()}?mode=ro",uri=True) as db:
@@ -28,7 +29,7 @@ def save(pool,prefix,label):
             except (OSError,RuntimeError,subprocess.TimeoutExpired):
                 if retry==3:raise
                 time.sleep(2**retry)
-        print("RUNNER_POOL_SNAPSHOT="+json.dumps({"name":f"{prefix}-{label}","artifact_id":result["id"],"status":pool.status(),"bytes":p.stat().st_size}),flush=True)
+        diagnostic("RUNNER_POOL_SNAPSHOT="+json.dumps({"name":f"{prefix}-{label}","artifact_id":result["id"],"status":pool.status(),"bytes":p.stat().st_size}))
 
 def terminal_jobs(prefix,expected_workers):
     if not prefix or not os.environ.get("GH_TOKEN"):return False
@@ -61,6 +62,8 @@ def run_replacement(phase,pool,prefix,run_id,attempt,workers,deadline_seconds):
     c=Coordinator(pool,phase,run_id,attempt);start=time.monotonic()
     total=sum(pool.status().values());last_checkpoint=start;last_jobs=0;sequence=0;final_saved=False;last_progress=None
     final_at=None
+    initial_done=0
+    last_report_at=None;last_report_done=None
     try:
         recovery=int(os.environ.get("GITHUB_RUN_ATTEMPT","1"))>1 or int(os.environ.get("FR_CRAWL_WAVE" if phase=="crawl" else "FR_DB_WAVE","0"))>0
         if recovery:
@@ -72,8 +75,9 @@ def run_replacement(phase,pool,prefix,run_id,attempt,workers,deadline_seconds):
                 pool.dispatch(0,uuid.uuid4().hex,"requeue_worker",{"worker":slot})
         else:
             pool.dispatch(0,uuid.uuid4().hex,"requeue",{})
+        baseline=pool.status();initial_done=baseline.get('completed',0)+baseline.get('failed',0)
         c.start()
-        print("RUNNER_POOL_READY="+json.dumps({"phase":phase,"tasks":total,"workers":workers,"reserved_generations":generations}),flush=True)
+        diagnostic("RUNNER_POOL_READY="+json.dumps({"phase":phase,"tasks":total,"workers":workers,"reserved_generations":generations}), f"工作池已建立：共 {total:,} 家店，預計由 {workers} 台工作機處理。")
         while True:
             now=time.monotonic();c.registry.reap(now)
             status=pool.status()
@@ -81,12 +85,14 @@ def run_replacement(phase,pool,prefix,run_id,attempt,workers,deadline_seconds):
             terminal=c.registry.terminal()
             if terminal and not final_saved:
                 save(pool,prefix,"final");mark_empty(prefix);final_saved=True;final_at=time.monotonic()
-                print("RUNNER_POOL_EMPTY_STOP_REPLACEMENT="+json.dumps(status),flush=True)
+                diagnostic("RUNNER_POOL_EMPTY_STOP_REPLACEMENT="+json.dumps(status), "全部任務已結案，最後備份已保存，不再啟動替補。")
+                if enabled():
+                    summary(pool_report(phase,status,total,len(c.registry.snapshot()["active"]),workers,time.monotonic()-start,initial_done))
             if now-last_jobs>=10:
                 last_jobs=now
                 try:rows=replacement_jobs(os.environ["FR_RUNNER_POOL_JOB_PREFIX"])
                 except (RuntimeError,OSError,subprocess.TimeoutExpired) as exc:
-                    print("RUNNER_POOL_JOB_STATUS_RETRY="+str(exc)[:200],flush=True)
+                    diagnostic("RUNNER_POOL_JOB_STATUS_RETRY="+str(exc)[:200],"暫時無法取得工作機狀態，將自動重試。")
                     rows={}
                 snapshot=c.registry.snapshot()
                 for slot,physical in snapshot["active"].items():
@@ -98,7 +104,11 @@ def run_replacement(phase,pool,prefix,run_id,attempt,workers,deadline_seconds):
                         sequence+=1;save(pool,prefix,f"checkpoint-{sequence:06d}")
                         raise RuntimeError("All same-Run Runner slots exhausted; unfinished pool saved for recovery")
                     return
-                print("RUNNER_POOL_REPLACEMENT_STATUS="+json.dumps({"status":status,**snapshot}),flush=True)
+                message=None
+                if enabled() and (last_report_at is None or now-last_report_at>=60):
+                    message=pool_report(phase,status,total,len(snapshot["active"]),workers,now-start,initial_done,last_report_done,now-last_report_at if last_report_at is not None else None)
+                    last_report_at=now;last_report_done=status.get("completed",0)+status.get("failed",0)
+                diagnostic("RUNNER_POOL_REPLACEMENT_STATUS="+json.dumps({"status":status,**snapshot}),message)
             if final_saved and now-final_at>=120:
                 # All admitted workers can see the terminal state and any late
                 # candidate reads the durable empty marker without using UDP.
@@ -106,7 +116,7 @@ def run_replacement(phase,pool,prefix,run_id,attempt,workers,deadline_seconds):
                 # The verified final snapshot and durable empty marker are the
                 # completion authority. Keep individual failed jobs red, but
                 # do not fail the coordinator solely for an absent last ACK.
-                print("RUNNER_POOL_FINAL_ACK_MISSING="+json.dumps(c.registry.snapshot()),flush=True)
+                diagnostic("RUNNER_POOL_FINAL_ACK_MISSING="+json.dumps(c.registry.snapshot()),"部分工作機尚未回報結束；最後備份已保存。")
                 return
             if not final_saved and now-last_checkpoint>=120:
                 stamp=tuple(sorted(status.items()))

@@ -34,7 +34,8 @@ jobs:
           committed=$(jq -er '.commit.committer.date' <<< "$head")
           age=$(( $(date -u +%s) - $(date -u -d "$committed" +%s) ))
           if (( age < 30 * 86400 )); then
-            echo "main 最近 30 天有提交，不需要維護。"
+            echo "【維持活躍報告】距離上次提交 $((age/86400)) 天；尚未滿 30 天，不需要維護。"
+            echo "【維持活躍報告】距離上次提交 $((age/86400)) 天；尚未滿 30 天，不需要維護。" >> "$GITHUB_STEP_SUMMARY" || true
             exit 0
           fi
 
@@ -45,4 +46,5 @@ jobs:
           # 只允許 fast-forward，不覆蓋其他同時進行的開發。
           gh api --method PATCH "repos/$repo/git/refs/heads/main" \
             -f sha="$commit" -F force=false --jq '.object.sha'
-          echo "已建立空 Commit：$commit"
+          echo "【維持活躍報告】距離上次提交 $((age/86400)) 天，已建立空提交，專案檔案未變更。"
+          echo "【維持活躍報告】已建立空提交，專案檔案未變更。" >> "$GITHUB_STEP_SUMMARY" || true

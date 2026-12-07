@@ -119,7 +119,8 @@ def run(config,index,discovery_file):
         del uploaded[seq]
         for _,folder in rows:shutil.rmtree(folder)
         shutil.rmtree(target)
-        print("LIVE_CRAWL_CHECKPOINT="+json.dumps({"worker":index,"batch":serial,"stores":len(records),"artifact_id":result["id"],"upload_seconds":upload_seconds}),flush=True)
+        from human_report import diagnostic
+        diagnostic("LIVE_CRAWL_CHECKPOINT="+json.dumps({"worker":index,"batch":serial,"stores":len(records),"artifact_id":result["id"],"upload_seconds":upload_seconds}))
         return len(records)
     began=time.monotonic()
     try:
@@ -158,7 +159,10 @@ def run(config,index,discovery_file):
                          "artifact_upload_seconds":round(totals["artifact_upload_seconds"],3)}}
         if "idle_seconds" in report:
             final["timing"]["idle_queue_seconds"]=report["idle_seconds"]
-        print("LIVE_CRAWL_WORKER_END="+json.dumps(final),flush=True)
+        from human_report import diagnostic,summary
+        report_text=f"【爬蟲工作機 {index} 結束報告】耗時 {final['timing']['worker_seconds']/60:.1f} 分鐘｜上傳 {totals['artifact_uploads']} 次｜上傳耗時 {totals['artifact_upload_seconds']:.1f} 秒｜API 請求 {final['api'].get('requests',0):,} 次｜限流 {final['api'].get('rate_limit_events',0):,} 次"
+        diagnostic("LIVE_CRAWL_WORKER_END="+json.dumps(final),report_text)
+        summary(report_text)
         try:
             metrics_dir=root/"metrics";metrics_dir.mkdir(exist_ok=True)
             (metrics_dir/"worker.json").write_text(json.dumps(final),encoding="utf-8")

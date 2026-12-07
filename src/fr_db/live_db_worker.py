@@ -9,6 +9,7 @@ from dynamic_input import load_inputs,StoreInput
 from state_pack import encode_shop
 from dynamic_crawl import artifact
 from live_pool_worker import execute
+from human_report import diagnostic
 from db_worker import compute_task,ROOT
 from pool_identity import identity
 
@@ -61,7 +62,7 @@ def run(index,plan):
             for _,folder in rows:shutil.rmtree(folder)
             shutil.rmtree(target)
             del uploaded[seq]
-            print("LIVE_DB_CHECKPOINT="+json.dumps({"worker":index,"stores":len(records),"artifact":name,"artifact_id":artifact_id}),flush=True)
+            diagnostic("LIVE_DB_CHECKPOINT="+json.dumps({"worker":index,"stores":len(records),"artifact":name,"artifact_id":artifact_id}))
             return len(records)
         suffix=f"-g{generation}" if os.getenv("FR_RUNNER_POOL_REPLACEMENT")=="1" else ""
         name=f"frt-db-output-{pool_run}-{index:02d}-r{actual}-a{attempt}-w{wave}{suffix}-b{seq:04d}"
@@ -83,7 +84,7 @@ def run(index,plan):
         del uploaded[seq]
         for _,folder in rows:shutil.rmtree(folder)
         shutil.rmtree(target)
-        print("LIVE_DB_CHECKPOINT="+json.dumps({"worker":index,"stores":len(records),"artifact":name,"artifact_id":result["id"]}),flush=True)
+        diagnostic("LIVE_DB_CHECKPOINT="+json.dumps({"worker":index,"stores":len(records),"artifact":name,"artifact_id":result["id"]}))
         return len(records)
     report=execute(expected=plan["stores"],threads=8,claim=claim,pulse=lambda:pool.pulse(index),process=process,publish=publish,
         retry=lambda lease,error:pool.retry_store(index,lease["sid"],lease["lease_token"],error),batch_size=1000,flush_seconds=300,pulse_interval=30.,rpc_grace_seconds=240.)

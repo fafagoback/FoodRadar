@@ -28,6 +28,8 @@ def identity(physical):
     if physical<1:raise ValueError("invalid physical peer")
     return (physical-1)%SLOTS+1,(physical-1)//SLOTS+1
 
+from human_report import diagnostic
+
 class Registry:
     def __init__(self,pool,offline_seconds=60):
         self.pool=pool;self.offline_seconds=offline_seconds;self.lock=threading.RLock()
@@ -63,7 +65,7 @@ class Registry:
                 self.highest[slot]=generation;self.active[slot]=physical;self.last[physical]=time.monotonic()
                 self.history.append({"slot":slot,"generation":generation,"physical":physical,"rtt_ms":rtt})
                 self.peak=max(self.peak,len(self.active))
-                print("SLOT_ADMITTED="+json.dumps(self.history[-1]),flush=True)
+                diagnostic("SLOT_ADMITTED="+json.dumps(self.history[-1]), f"第 {slot:02d} 號工作機"+("已成功替補" if generation>1 else "已連線")+"。")
                 return {"slot":slot,"generation":generation,"admitted":True}
             if self.active.get(slot)!=physical:raise ValueError("not admitted or stale generation")
             self.last[physical]=time.monotonic()
