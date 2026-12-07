@@ -31,8 +31,9 @@ def main():
     p.add_argument("--pool",type=Path,required=True)
     a=p.parse_args()
     run,attempt,phase=file_identity(a.pool)
-    if phase!=a.phase or run!=os.environ["GITHUB_RUN_ID"]:
-        raise ValueError("Recovery must use the same original workflow")
+    from pool_identity import identity
+    if phase!=a.phase or identity({"pool_run_id":run,"pool_attempt":attempt})!=(run,attempt):
+        raise ValueError("Recovery must use the same original workflow or explicitly authorized resume")
     pool=Pool(a.pool,run,attempt,phase)
     try:result=prepare(pool)
     finally:pool.db.close()

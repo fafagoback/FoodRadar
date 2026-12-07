@@ -64,6 +64,9 @@ def reconcile(pool):
     wanted={r[0] for r in pool.db.execute("SELECT sid FROM tasks WHERE status IN ('pending','retry','running','local_done')")}
     if not wanted:return 0
     repo=os.environ["GITHUB_REPOSITORY"];actual=os.environ["GITHUB_RUN_ID"]
+    # For an explicit historical crawl resume, the immutable artifacts live
+    # in the source run rather than the current ingest-only run.
+    source=pool.run if pool.phase=="crawl" else actual
     gh=GitHubSource(repo,os.environ["GH_TOKEN"]);recovered=0
     with tempfile.TemporaryDirectory(prefix="fr-pool-recovery-") as tmp:
         root=Path(tmp);plan=None;state=None
@@ -79,7 +82,7 @@ def reconcile(pool):
             if str(plan.get("source_run_id"))!=pool.run or int(plan.get("pool_attempt",0))!=pool.attempt or set(plan["weights"])!={r[0] for r in pool.db.execute("SELECT sid FROM tasks")}:
                 raise ValueError("DB recovery plan differs from snapshot")
             prefix="frt-db-output-"+pool.run+"-"
-        rows=gh.pages("/actions/runs/"+actual+"/artifacts","artifacts")
+        rows=gh.pages("/actions/runs/"+source+"/artifacts","artifacts")
         candidates=sorted((a for a in rows if not a["expired"] and a["name"].startswith(prefix)),key=lambda a:(a.get("created_at",""),a["id"]),reverse=True)
         for a in candidates:
             if not wanted:break

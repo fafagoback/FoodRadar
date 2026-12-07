@@ -77,3 +77,10 @@ class ProductionReplacementTests(unittest.TestCase):
                 self.assertEqual(retry["task_key"],second["task_key"])
                 self.assertEqual(retry["retry_count"],1)
             finally:p.db.close()
+
+    def test_explicit_resume_identity(self):
+        from pool_identity import identity
+        with patch.dict(os.environ,{"GITHUB_RUN_ID":"456","GITHUB_RUN_ATTEMPT":"1","FR_POOL_RESUME_RUN":"123"}):
+            self.assertEqual(identity({"pool_run_id":"123","pool_attempt":2}),("123",2))
+            with self.assertRaises(ValueError):
+                identity({"pool_run_id":"122","pool_attempt":1})
