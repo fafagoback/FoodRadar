@@ -777,8 +777,38 @@ def capture_catalog(session, store_uuid, base_data, root, headers, capture_respo
             for (index, section), (records, bodies, mode, children) in zip(
                     pairs, assisted_map(walk, pairs)):
                 add(index, section, records, bodies, mode, children)
-            if not _catalog_skus([whole[1]]) <= unique:
-                raise RuntimeError("Native categories omitted whole-store boundary probe SKUs")
+            missing = _catalog_skus([whole[1]]) - unique
+            if missing:
+                # V1's aisle roster sometimes misses native children. A whole-
+                # store boundary item can supply its actual explicit child UUID.
+                # Fetch those scopes to completion, never treat the probe itself
+                # as a complete menu or invent a category from a SKU.
+                _, groups = _catalog_entries(whole[1])
+                recovery = {}
+                for group in groups:
+                    if not isinstance(group, dict):
+                        continue
+                    standard = ((group.get("payload") or {}).get("standardItemsPayload") or {})
+                    for item in standard.get("catalogItems") or []:
+                        if not isinstance(item, dict):
+                            continue
+                        sku = item.get("uuid") or item.get("itemUuid") or item.get("id")
+                        if sku not in missing:
+                            continue
+                        child = item.get("subsectionUuid") or group.get("subsectionUuid") or standard.get("subsectionUuid")
+                        if isinstance(child, str) and child and child not in section_uuids:
+                            recovery.setdefault(child, set()).add(sku)
+                for i, (child, skus) in enumerate(recovery.items(), len(pairs)):
+                    if skus <= unique:
+                        continue
+                    records, bodies, mode, children = verified_partition(i, None, child)
+                    add(i, child, records, bodies, mode, children)
+                if not missing <= unique:
+                    raise RuntimeError("Native categories omitted whole-store boundary probe SKUs")
+                print("CATALOG_BOUNDARY_NATIVE_RECOVERY=" + json.dumps({
+                    "store_uuid": store_uuid, "recovered_skus": len(missing),
+                    "candidate_children": len(recovery),
+                }), flush=True)
         # A successful empty V2 must not erase an existing V1 menu. Keep all
         # HTTP evidence in Raw; only send product-bearing captures to ETL
         # when at least one V2 product exists.
