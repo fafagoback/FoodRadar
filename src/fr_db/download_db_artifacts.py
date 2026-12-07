@@ -192,7 +192,7 @@ def main():
     if not artifacts and not args.allow_empty:
         raise RuntimeError("No DB output artifacts")
     print("DB_ARTIFACT_DOWNLOAD_START=" + json.dumps({"run_id": args.run_id, "count": len(artifacts), "threads": 4, "bytes": sum(int(a["size_in_bytes"]) for a in artifacts)}), flush=True)
-    with ThreadPoolExecutor(max_workers=4) as executor:
+    with ThreadPoolExecutor(max_workers=15) as executor:
         futures = [executor.submit(download_one, repo, a, args.output, gate, token) for a in artifacts]
         for i, future in enumerate(as_completed(futures), 1):
             future.result()

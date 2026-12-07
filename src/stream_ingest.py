@@ -185,6 +185,7 @@ def read_worker(archive, names, state, artifact, expected, writer, reports_dir):
         folders[pieces[1]].add(pieces[2])
     expected_folders = set()
     stores, checks, selected_checks = [], {}, {}
+    store_checks={}
     for sid, token in records.items():
         if not re.fullmatch(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}", sid) or not re.fullmatch(r"[a-f0-9]{32}", token):
             raise ValueError("Invalid store or lease identity")
@@ -200,6 +201,7 @@ def read_worker(archive, names, state, artifact, expected, writer, reports_dir):
         prefix = "tasks/" + folder + "/"
         doc = json.loads(archive.read(prefix + "task.json"))
         claimed = doc["responses"]
+        store_checks[sid]=claimed
         actual_names = folders[folder]
         expected_set = {"task.json"} if has_framed else ({"task.json"} | {"raw/" + key for key in claimed})
         if actual_names != expected_set:
@@ -225,11 +227,9 @@ def read_worker(archive, names, state, artifact, expected, writer, reports_dir):
         if set(worker_index.get("stores") or {}) != set(records):
             raise ValueError("Worker frame index store roster mismatch")
         # Verify each store's index against its own task, not just the aggregate.
-        for sid, token in records.items():
-            folder = artifact_name(state, sid, {"token": token})
-            task = json.loads(archive.read("tasks/" + folder + "/task.json"))
+        for sid in records:
             indexed = worker_index["stores"][sid]
-            if {name: entry[4] for name, entry in indexed.items()} != task["responses"]:
+            if {name: entry[4] for name, entry in indexed.items()} != store_checks[sid]:
                 raise ValueError("Worker per-store index mismatch")
         with archive.open("worker.frames.zst") as src:
             writer.append_verified_worker_frames(src, worker_index, checks, selected_stores=selected)
@@ -461,7 +461,7 @@ def run(source_run_id=None):
                 writer.add_non_db(name,evidence.read(name),expected[name])
             checks_by_worker[0].update(expected)
         shutil.rmtree(discovery / "raw")
-        parallelism = int(os.getenv("FR_INGEST_PARALLEL_WORKERS", "1"))
+        parallelism = int(os.getenv("FR_INGEST_PARALLEL_WORKERS", "15"))
         if not 1 <= parallelism <= 15:
             raise ValueError("Invalid Raw ingestion parallelism")
         if parallelism > 1:

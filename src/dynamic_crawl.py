@@ -306,7 +306,7 @@ def worker_reports(summary_dir,state,index):
     final["timing"]={k:round(sum(r.get("timing",{}).get(k,0) for r in reports),2)
                      for k in ("worker_seconds","claim_seconds","idle_queue_seconds",
                                "local_commit_seconds","last_task_finish_seconds","barrier_wait_seconds",
-                               "compression_cpu_wall_sum_seconds","compression_queue_wait_sum_seconds","compression_drain_seconds","compression_threads")}
+                               "compression_cpu_wall_sum_seconds","compression_queue_wait_sum_seconds","compression_drain_seconds","compression_threads","artifact_upload_seconds")}
     final["worker_ips"]=list(dict.fromkeys(r["public_ip"] for r in reports if r.get("public_ip")))
     return final
 

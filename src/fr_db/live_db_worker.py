@@ -1,4 +1,4 @@
-"""Durable DB batches are published and finalized during the shared worker loop."""
+"""DB worker: compute locally, compress and publish one final Artifact."""
 import hashlib,json,os,shutil,time
 from pathlib import Path
 from datetime import datetime
@@ -6,7 +6,6 @@ import zstandard as zstd
 from db_task_pool import DBTaskPool
 from oidc_rpc import RPCTransientError
 from dynamic_input import load_inputs,StoreInput
-from state_pack import encode_shop
 from dynamic_crawl import artifact
 from live_pool_worker import execute
 from human_report import diagnostic
@@ -44,9 +43,9 @@ def run(index,plan):
             if result["store_uuid"]!=sid or (result["shop"] and result["shop"][0]["store_uuid"]!=sid):raise ValueError("Cross-store result")
             shop=result.pop("shop")
             if shop:
-                raw,frame=encode_shop(sid,shop)
-                (folder/"frame.zst").write_bytes(frame)
-                result["frame"]=[0,len(frame),hashlib.sha256(raw).hexdigest(),hashlib.sha256(frame).hexdigest()]
+                raw=json.dumps({"store_uuid":sid,"shop":shop},ensure_ascii=False,separators=(",",":")).encode()
+                (folder/"shop.json").write_bytes(raw)
+                result["frame"]=True
             else:result["frame"]=None
             (folder/"result.json").write_text(json.dumps(result,ensure_ascii=False,separators=(",",":")))
             return folder
@@ -67,13 +66,16 @@ def run(index,plan):
         suffix=f"-g{generation}" if os.getenv("FR_RUNNER_POOL_REPLACEMENT")=="1" else ""
         name=f"frt-db-output-{pool_run}-{index:02d}-r{actual}-a{attempt}-w{wave}{suffix}-b{seq:04d}"
         target=root/("batch-"+str(seq));target.mkdir();records=[]
+        compressor=zstd.ZstdCompressor(level=9)
         with (target/"stores.jsonl.zst").open("wb") as out,(target/"state.frames.zst").open("wb") as frames:
             with zstd.ZstdCompressor(level=3).stream_writer(out,closefd=False) as stream:
                 for lease,folder in rows:
                     result=json.loads((folder/"result.json").read_text())
                     if result["frame"]:
-                        result["frame"][0]=frames.tell()
-                        with (folder/"frame.zst").open("rb") as src:shutil.copyfileobj(src,frames)
+                        raw=(folder/"shop.json").read_bytes()
+                        frame=compressor.compress(raw)
+                        result["frame"]=[frames.tell(),len(frame),hashlib.sha256(raw).hexdigest(),hashlib.sha256(frame).hexdigest()]
+                        frames.write(frame)
                     data=(json.dumps(result,ensure_ascii=False,separators=(",",":"))+"\n").encode();stream.write(data)
                     records.append({"store_uuid":lease["sid"],"token":lease["lease_token"],"sha256":hashlib.sha256(data).hexdigest()})
         (target/"finalize.json").write_text(json.dumps({"worker":index,"artifact":name,"source_run_id":pool_run,"stores":records,"failed":[]}))
@@ -87,7 +89,7 @@ def run(index,plan):
         diagnostic("LIVE_DB_CHECKPOINT="+json.dumps({"worker":index,"stores":len(records),"artifact":name,"artifact_id":result["id"]}))
         return len(records)
     report=execute(expected=plan["stores"],threads=8,claim=claim,pulse=lambda:pool.pulse(index),process=process,publish=publish,
-        retry=lambda lease,error:pool.retry_store(index,lease["sid"],lease["lease_token"],error),batch_size=1000,flush_seconds=300,pulse_interval=30.,rpc_grace_seconds=240.)
+        retry=lambda lease,error:pool.retry_store(index,lease["sid"],lease["lease_token"],error),pulse_interval=30.,rpc_grace_seconds=240.,single_artifact=True)
 
     if os.getenv("FR_RUNNER_POOL_REPLACEMENT")=="1":pool._rpc_client.complete_worker()
     return report

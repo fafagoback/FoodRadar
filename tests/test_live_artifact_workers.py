@@ -109,9 +109,10 @@ class LiveArtifactTest(unittest.TestCase):
                 limiter.snapshot.return_value={"cooldown_remaining_seconds":0}
                 report=crawl.run({},0,root/"roster.json")
             self.assertEqual(report["committed"],1)
-            metrics=json.loads(next(saved.glob("fr-crawl-metrics-*/worker.json")).read_text())
+            self.assertEqual(len(objects),1)
+            metrics=json.loads(next(saved.glob("fr-worker-*/summary.json")).read_text())
             self.assertEqual(metrics["artifact_uploads"],1)
-            self.assertGreaterEqual(metrics["timing"]["artifact_upload_seconds"],0)
+            self.assertGreaterEqual(metrics["timing"]["compression_drain_seconds"],0)
             lease=pool.done[SID];name=lease["batch_name"];folder=saved/name
             zp=root/"worker.zip"
             with zipfile.ZipFile(zp,"w") as out:
@@ -137,6 +138,7 @@ class LiveArtifactTest(unittest.TestCase):
             with patch.object(db,"ROOT",root),patch.object(db,"DBTaskPool",return_value=dbpool),patch.object(db,"artifact",side_effect=store_artifact),patch("dynamic_input.INPUT_ROOT",rawroot),patch("dynamic_input.hf_hub_download",side_effect=AssertionError("HF download forbidden")),patch("db_worker.decode_store_task",side_effect=decode):
                 report=db.run(1,plan)
             self.assertEqual(report["committed"],1)
+            self.assertEqual(len(objects),2)
             result=merge_artifacts(saved,list(dbpool.done.values()),root/"merge/working.sqlite",plan,flush_every=1)
             self.assertEqual(result["stores"],1)
 if __name__=="__main__":unittest.main()

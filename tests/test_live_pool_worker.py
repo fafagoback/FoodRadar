@@ -5,6 +5,32 @@ from live_pool_worker import execute
 from oidc_rpc import RPCTransientError
 from release_policy import finalized_crawl_failures, finished_matrix_failures
 class LiveBarrierTests(unittest.TestCase):
+    def test_single_artifact_ignores_small_batch_and_finishes_independently(self):
+        state={"pending":5,"running":1,"completed":0,"failed":0}
+        pending=list(range(5));uploads=[]
+        def claim(n):
+            rows=pending[:n];del pending[:n]
+            state["pending"]-=len(rows);state["running"]+=len(rows)
+            return [{"sid":str(x)} for x in rows]
+        def publish(seq,rows):
+            uploads.append((seq,len(rows)));state["running"]-=len(rows);state["completed"]+=len(rows)
+            return len(rows)
+        report=execute(expected=6,threads=2,claim=claim,pulse=lambda:dict(state),process=lambda l:l["sid"],publish=publish,retry=lambda l,e:self.fail(str(e)),batch_size=1,flush_seconds=0,pulse_interval=.01,single_artifact=True)
+        self.assertEqual(uploads,[(1,5)])
+        self.assertEqual(report["committed"],5)
+        self.assertEqual(state["running"],1)
+
+    def test_single_artifact_failure_does_not_upload_again(self):
+        state={"pending":1,"running":0,"completed":0,"failed":0};uploads=[]
+        def claim(n):
+            if not state["pending"]:return []
+            state.update(pending=0,running=1);return [{"sid":"a"}]
+        def publish(seq,rows):
+            uploads.append(seq);raise OSError("upload failed")
+        with self.assertRaisesRegex(OSError,"upload failed"):
+            execute(expected=1,threads=1,claim=claim,pulse=lambda:dict(state),process=lambda l:True,publish=publish,retry=lambda l,e:self.fail("must replace worker"),pulse_interval=.01,single_artifact=True)
+        self.assertEqual(uploads,[1])
+
     def test_idle_helpers_share_executor_without_extra_worker_slots(self):
         state={"pending":1,"running":0,"completed":0,"failed":0}
         def claim(n):

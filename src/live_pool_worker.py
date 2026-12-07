@@ -37,13 +37,14 @@ class IdleHelpers:
 
 from human_report import diagnostic, summary
 
-def execute(*,expected,threads,claim,pulse,process,publish,retry,stop_claim=lambda:False,batch_size=200,flush_seconds=45,allow_store_failures=False,assist_idle=False,pulse_interval=5.,rpc_grace_seconds=0.,rpc_retry_interval=5.):
+def execute(*,expected,threads,claim,pulse,process,publish,retry,stop_claim=lambda:False,batch_size=200,flush_seconds=45,allow_store_failures=False,assist_idle=False,pulse_interval=5.,rpc_grace_seconds=0.,rpc_retry_interval=5.,single_artifact=False):
     active={};ready=[];published=failed=0;last_pulse=0.;last_flush=time.monotonic()
     status=None;upload=None;upload_rows=[];sequence=0;next_claim=0.0;empty_delay=0.25
     started=time.monotonic();idle=0.;claim_seconds=0.;peak_active=0
     pulse_healthy=True;last_good_pulse=started;claim_failure_since=None
     upload_failure_since=None;next_upload=0.
     retry_queue=deque();retry_failure_since=None;next_retry=0.
+    sealed=False;empty_claim=False
     # Publish in a separate thread so it does not block the eight compute slots.
     with ThreadPoolExecutor(max_workers=threads) as workers,ThreadPoolExecutor(max_workers=1) as uploader:
         helpers=IdleHelpers(workers)
@@ -63,6 +64,7 @@ def execute(*,expected,threads,claim,pulse,process,publish,retry,stop_claim=lamb
                     diagnostic("POOL_RETRY_DEGRADED="+json.dumps({"store":lease.get("sid"),"error":str(exc)[:300]}), "工作池回報暫時中斷，將自動重試。")
                 else:
                     retry_queue.popleft()
+                    empty_claim=False
                     retry_failure_since=None;next_retry=0.
             if upload is not None and upload.done():
                 try:
@@ -79,6 +81,9 @@ def execute(*,expected,threads,claim,pulse,process,publish,retry,stop_claim=lamb
                         upload=None
                         diagnostic("POOL_PUBLISH_DEGRADED="+json.dumps({"error":str(exc)}), "成果已保留，等待工作池重新確認。")
                         continue
+                    if single_artifact:
+                        # Failed final upload: let the coordinator reassign unpublished leases.
+                        raise
                     # Failed publication cannot keep all of its leases hostage.
                     # Fencing prevents requeueing any row already durably completed.
                     if allow_store_failures and ("HTTP 403" in str(exc) or "HTTP 401" in str(exc)):
@@ -97,7 +102,7 @@ def execute(*,expected,threads,claim,pulse,process,publish,retry,stop_claim=lamb
                     diagnostic("POOL_TASK_RETRY="+json.dumps({"store":lease.get("sid"),"error":str(exc)[:300]}))
                 else:ready.append((lease,result))
             # Retain bounded local results; immediately refill free compute slots.
-            if len(active)<threads and len(ready)<batch_size*2 and not retry_queue and not stop_claim() and pulse_healthy and now>=next_claim:
+            if not sealed and len(active)<threads and (single_artifact or len(ready)<batch_size*2) and not retry_queue and not stop_claim() and pulse_healthy and now>=next_claim:
                 # Freeze helper admission while reserving slots for real stores.
                 # Already-running helpers keep their slots until completion.
                 borrowed=helpers.configure(0)
@@ -114,6 +119,7 @@ def execute(*,expected,threads,claim,pulse,process,publish,retry,stop_claim=lamb
                     diagnostic("POOL_CLAIM_DEGRADED="+json.dumps({"error":str(exc)}), "暫時無法領取新任務，將自動重試。")
                     claim_degraded=True;leases=[]
                 claim_seconds+=time.monotonic()-claim_started
+                if free:empty_claim=not claim_degraded and not leases
                 if claim_degraded:next_claim=time.monotonic()+rpc_retry_interval
                 elif leases:empty_delay=0.25;next_claim=0.0
                 else:next_claim=now+empty_delay;empty_delay=min(5.,empty_delay*1.5)
@@ -129,7 +135,7 @@ def execute(*,expected,threads,claim,pulse,process,publish,retry,stop_claim=lamb
             # A transient DB heartbeat outage must not discard in-flight local results.
             # Stop new claims until the pool is reachable again, but keep flushing.
             interval=pulse_interval if pulse_healthy else rpc_retry_interval
-            if (status is None and pulse_healthy) or now-last_pulse>=interval:
+            if (status is None and pulse_healthy) or now-last_pulse>=interval or (single_artifact and not sealed and empty_claim and not active and not retry_queue and pulse_healthy):
                 try:
                     fresh=pulse()
                 except RPCTransientError as exc:
@@ -146,13 +152,21 @@ def execute(*,expected,threads,claim,pulse,process,publish,retry,stop_claim=lamb
 
             if upload is None and upload_rows and now>=next_upload:
                 upload=uploader.submit(publish,sequence,upload_rows)
-            if upload is None and not upload_rows and ready and (len(ready)>=batch_size or now-last_flush>=flush_seconds or not active or not pulse_healthy):
+            if single_artifact and not sealed and pulse_healthy and status is not None and empty_claim and not active and not retry_queue and not stop_claim() and not any(status.get(k,0) for k in ("pending","retry")):
+                # Fresh empty claim plus status: no more work is available now.
+                # This physical worker stops claiming permanently after sealing.
+                sealed=True
+                if ready:
+                    sequence+=1;upload_rows=ready;ready=[]
+                    upload=uploader.submit(publish,sequence,upload_rows)
+            if not single_artifact and upload is None and not upload_rows and ready and (len(ready)>=batch_size or now-last_flush>=flush_seconds or not active or not pulse_healthy):
                 chunk=ready[:batch_size];del ready[:len(chunk)]
                 sequence+=1;last_flush=now
                 upload_rows=chunk
                 upload=uploader.submit(publish,sequence,chunk)
-            if pulse_healthy and status is not None and not active and not ready and not retry_queue and not upload_rows and upload is None and int(status.get("completed",0))+int(status.get("failed",0))==expected:
-                terminal_failed=int(status.get("failed",0))
+            if pulse_healthy and status is not None and not active and not ready and not retry_queue and not upload_rows and upload is None and ((single_artifact and sealed) or int(status.get("completed",0))+int(status.get("failed",0))==expected):
+                globally_done=int(status.get("completed",0))+int(status.get("failed",0))==expected
+                terminal_failed=int(status.get("failed",0)) if globally_done else 0
                 if terminal_failed and (not allow_store_failures or not failure_budget_allows(terminal_failed,expected)):
                     raise RuntimeError(f"Terminal task failures; preserve published checkpoints: {status}")
                 if terminal_failed:
@@ -160,7 +174,7 @@ def execute(*,expected,threads,claim,pulse,process,publish,retry,stop_claim=lamb
                 report={"expected":expected,"committed":published,"retries":failed,"threads":threads,"peak_active":peak_active,"worker_seconds":round(time.monotonic()-started,3),"idle_seconds":round(idle,3),"claim_seconds":round(claim_seconds,3)}
                 if assist_idle: report.update(helper_tasks=helpers.submitted,peak_helpers=helpers.peak)
                 message=f"【工作機成果】已提交 {published:,} 家｜處理重試 {failed:,} 次｜最高同時處理 {peak_active}/{threads} 家｜耗時 {report['worker_seconds']/60:.1f} 分鐘｜等待任務 {idle:.1f} 秒｜領取任務 {claim_seconds:.1f} 秒"
-                diagnostic("POOL_GLOBAL_COMPLETE="+json.dumps(report),message)
+                diagnostic(("POOL_WORKER_COMPLETE=" if single_artifact else "POOL_GLOBAL_COMPLETE=")+json.dumps(report),message)
                 summary(message)
                 return report
             waiting=set(active)

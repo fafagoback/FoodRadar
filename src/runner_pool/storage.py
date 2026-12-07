@@ -36,6 +36,9 @@ class Pool:
     def status(self):
         with self.lock:
             return {r[0]:r[1] for r in self.db.execute("SELECT status,count(*) FROM tasks GROUP BY status")}
+    def worker_open(self,worker):
+        with self.lock:
+            return bool(self.db.execute("SELECT 1 FROM tasks WHERE worker=? AND status IN ('running','local_done') LIMIT 1",(worker,)).fetchone())
     def expire(self,now):
         self.db.execute("""UPDATE tasks SET status=CASE WHEN tries>=? THEN 'failed' ELSE 'pending' END,
           worker=NULL,owner=NULL,token=NULL,expires=NULL,result=? WHERE status IN ('running','local_done') AND expires<=?""",

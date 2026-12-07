@@ -70,9 +70,10 @@ class Registry:
             if self.active.get(slot)!=physical:raise ValueError("not admitted or stale generation")
             self.last[physical]=time.monotonic()
             if op=="slot_done":
-                status=self.pool.status()
-                if status.get("pending",0)+status.get("running",0)+status.get("local_done",0)+status.get("retry",0):
-                    raise ValueError("pool not terminal")
+                # A physical worker may finish once its own leases are durable.
+                # Coordinator publication still requires the global terminal state.
+                if self.pool.worker_open(slot):
+                    raise ValueError("worker has unfinished leases")
                 self.finished.add(slot)
                 return {"done":True}
             if slot in self.finished:raise ValueError("slot already finished")
