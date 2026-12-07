@@ -15,7 +15,7 @@ class PipelineWiringTests(unittest.TestCase):
     def test_three_formal_workflows_and_keepalive(self):
         names=sorted(p.name for p in (ROOT/".github/workflows").glob("*.yml"))
         self.assertEqual([n for n in names if n not in ("fr-integration-tests.yml","runner-pool-stress.yml")],
-                         ["04_keepalive.yml","crawl.yml","fr-retention.yml","pages.yml"])
+                         ["04_keepalive.yml","crawl.yml","fr-retention.yml","pages.yml","pool-worker.yml"])
         keepalive=load("04_keepalive.yml")
         self.assertEqual(set(keepalive["jobs"]),{"keepalive"})
         self.assertNotIn("push",keepalive["on"])
@@ -69,9 +69,9 @@ class PipelineWiringTests(unittest.TestCase):
         self.assertEqual(set(jobs["db_workers"]["needs"]),{"db_seed","db_plan","ingest"})
         self.assertIn("src/fr_db/hf_plan.py",str(jobs["db_plan"]))
         self.assertIn("src/fr_db/hf_index.py",str(jobs["raw_index"]))
-        self.assertIn("./.github/actions/fr-dynamic-crawl",str(jobs["db_workers"]))
+        self.assertIn("pool-worker.yml",jobs["db_workers"]["uses"])
         self.assertNotIn("frt-input-part-",str(jobs["db_workers"]))
-        self.assertIn("fr-db-historical-inputs",str(jobs["db_workers"]))
+        self.assertIn("fr-db-historical-inputs",(ROOT/".github/actions/fr-pool-worker/action.yml").read_text())
         self.assertIn("src/fr_db/db_16.py",str(jobs["db_merge"]))
         self.assertNotIn("db_publish",jobs)
         self.assertEqual(jobs["db_merge"]["concurrency"]["group"],"foodradar-database-publisher")

@@ -11,7 +11,7 @@ from urllib.request import Request, urlopen
 
 CRAWL = ".github/workflows/crawl.yml"
 PAGES = ".github/workflows/pages.yml"
-RAW = re.compile(r"(?:foodradar-shared-feed(?:-[0-9a-f]{16})?|foodradar-raw-shard-(?:[0-9a-f]{16}-)?\d+|fr-task-[0-9a-f]{16}-[0-9a-f-]{36}-[0-9a-f]{32}|fr-worker-[0-9a-f]{16}-\d+(?:-w\d{2})?|fr-(?:plan|section|page|small)-[0-9a-f]{16}-[0-9a-f-]+|frt-discovery-\d+|frt-db-output-\d+-\d+(?:-w\d{2})?|frt-hf-index-\d{14}|frt-db-(?:stage|seeded)-plan|fr-worker-roster-[0-9a-f]{16})")
+RAW = re.compile(r"(?:foodradar-shared-feed(?:-[0-9a-f]{16})?|foodradar-raw-shard-(?:[0-9a-f]{16}-)?\d+|fr-task-[0-9a-f]{16}-[0-9a-f-]{36}-[0-9a-f]{32}|fr-worker-[0-9a-f]{16}-\d+(?:-w\d{2,})?|fr-(?:plan|section|page|small)-[0-9a-f]{16}-[0-9a-f-]+|frt-discovery-\d+|frt-db-output-\d+-\d+(?:(?:-w\d{2,})|-r\d+-a\d+-w\d+(?:-g\d+)?-b\d+)?|frt-hf-index-\d{14}|frt-db-(?:stage|seeded)-plan|fr-worker-roster-[0-9a-f]{16})")
 CRAWL_REPORTS = {"foodradar-data-validation", "foodradar-run-metrics", "fr-db-build-audit"}
 PAGE_REPORTS = {"fr-single-db-audit"}
 RAW_SAVED = "交叉核對店家覆蓋率與原始 HTTP SHA-256，統一上傳 HF Raw"

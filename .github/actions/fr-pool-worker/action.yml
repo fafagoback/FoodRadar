@@ -1,0 +1,106 @@
+name: 爬蟲與 DB 共用動態工作機
+description: 每個空閒執行緒領一個店家任務，工作機失敗不吞掉退出碼。
+inputs:
+  phase:
+    required: true
+    description: crawl 或 db
+  index:
+    required: true
+    description: 爬蟲 0–14，DB 1–15
+  epoch:
+    description: 爬蟲來源名冊
+  history_run:
+    description: DB 歷史資料來源 Run
+  raw_run:
+    description: 本次 Raw 來源 Run
+  has_current_raw:
+    description: 是否有本次 Raw
+  has_legacy_index:
+    description: 是否需要歷史索引
+runs:
+  using: composite
+  steps:
+    - name: 安裝 Python
+      uses: actions/setup-python@v5
+      with:
+        python-version: '3.11'
+    - name: 安裝原有階段套件
+      shell: bash
+      env:
+        PHASE: ${{ inputs.phase }}
+      run: |
+        if [[ "$PHASE" == crawl ]]; then
+          python -m pip install -r requirements-crawl.txt
+        elif [[ "$PHASE" == db ]]; then
+          python -m pip install -r requirements.txt
+        else
+          exit 1
+        fi
+    - name: 下載精簡工作機請求清單
+      if: ${{ inputs.phase == 'crawl' }}
+      uses: actions/download-artifact@v4
+      with:
+        name: fr-worker-roster-${{ inputs.epoch }}
+        path: data/discovery
+    - name: 下載本次共用 DB 計畫
+      if: ${{ inputs.phase == 'db' }}
+      uses: actions/download-artifact@v4
+      with:
+        name: frt-db-seeded-plan
+        path: data/frt-input
+    - name: 下載歷史 DB Artifact
+      if: ${{ inputs.phase == 'db' }}
+      id: db_history_first
+      continue-on-error: true
+      uses: actions/download-artifact@v4
+      with:
+        name: fr-db-historical-inputs
+        run-id: ${{ inputs.history_run }}
+        github-token: ${{ github.token }}
+        path: data/db-inputs/history
+    - name: 歷史下載失敗時清除部分資料
+      if: ${{ !cancelled() && inputs.phase == 'db' && steps.db_history_first.outcome != 'success' }}
+      shell: bash
+      run: rm -rf -- data/db-inputs/history
+    - name: 重試歷史 DB Artifact
+      if: ${{ !cancelled() && inputs.phase == 'db' && steps.db_history_first.outcome != 'success' }}
+      uses: actions/download-artifact@v4
+      with:
+        name: fr-db-historical-inputs
+        run-id: ${{ inputs.history_run }}
+        github-token: ${{ github.token }}
+        path: data/db-inputs/history
+    - name: 下載本次 Raw 名冊
+      if: ${{ inputs.phase == 'db' && inputs.has_current_raw == 'true' }}
+      uses: actions/download-artifact@v4
+      with:
+        name: fr-current-raw-metadata
+        run-id: ${{ inputs.raw_run }}
+        github-token: ${{ github.token }}
+        path: data/db-inputs/current
+    - name: 下載本次 Raw
+      if: ${{ inputs.phase == 'db' && inputs.has_current_raw == 'true' }}
+      uses: actions/download-artifact@v4
+      with:
+        name: fr-current-raw
+        run-id: ${{ inputs.raw_run }}
+        github-token: ${{ github.token }}
+        path: data/db-inputs/current
+    - name: 下載歷史 Raw 索引
+      if: ${{ inputs.phase == 'db' && inputs.has_legacy_index == 'true' }}
+      uses: actions/download-artifact@v4
+      with:
+        pattern: frt-hf-index-*
+        path: data/db-inputs/legacy
+        merge-multiple: false
+    - name: 準備 Artifact 上傳器
+      shell: bash
+      run: npm install --prefix .github/actions/fr-dynamic-crawl --no-save --ignore-scripts @actions/artifact@2.3.2
+    - name: 單店動態領取、處理、持久化成果
+      env:
+        FOODRADAR_CATALOG_429_RETRIES: '5'
+        FOODRADAR_STORE_RETRIES: '5'
+      uses: ./.github/actions/fr-dynamic-crawl
+      with:
+        phase: ${{ inputs.phase }}
+        index: ${{ inputs.index }}

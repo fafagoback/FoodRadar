@@ -20,6 +20,31 @@ class RunnerPoolWorkflowTests(unittest.TestCase):
             self.assertIn("-w"+wave+"-seed",str(j[key]["steps"]))
             self.assertIn("data/pool.sqlite",str(j[source]))
             self.assertEqual(j[worker]["strategy"]["max-parallel"],"15")
+            self.assertEqual(j[worker]["strategy"]["fail-fast"],"false")
+            self.assertNotIn("continue-on-error",j[worker])
+            self.assertIn("pool-worker.yml",j[worker]["uses"])
+            self.assertEqual(j[key]["env"]["FR_RUNNER_POOL_REPLACEMENT"],"1")
+            self.assertEqual(j[key]["env"]["FR_RUNNER_POOL_GENERATIONS"],"16")
+            self.assertEqual(j[worker]["with"]["phase"],phase)
+            self.assertEqual(j[worker]["with"]["wave"],wave)
+        reusable=root/".github/workflows/pool-worker.yml"
+        if not reusable.exists():reusable=root/"frt/.upstream-workflows/pool-worker.yml"
+        chain=yaml.load(reusable.read_text(),Loader=yaml.BaseLoader)
+        self.assertEqual(set(chain["on"]),{"workflow_call"})
+        self.assertEqual(len(chain["jobs"]),16)
+        for i in range(1,17):
+            a=chain["jobs"][f"attempt_{i}"]
+            self.assertNotIn("continue-on-error",a)
+            self.assertEqual(a["env"]["FR_RUNNER_POOL_GENERATION"],str(i))
+            if i>1:
+                self.assertEqual(a["needs"],f"attempt_{i-1}")
+                self.assertIn("result == 'failure'",a["if"])
+                self.assertIn("!cancelled()",a["if"])
+            self.assertIn("fr-pool-worker",str(a["steps"]))
+        action=yaml.load((root/".github/actions/fr-pool-worker/action.yml").read_text(),Loader=yaml.BaseLoader)
+        self.assertIn("fr-db-historical-inputs",str(action))
+        self.assertIn("fr-worker-roster-",str(action))
+        self.assertIn("fr-dynamic-crawl",str(action))
         self.assertNotIn("fr_clear_task_pool.py",str(j["discover_once"]))
         self.assertIn("load_runner_pool.py",str(j["ingest"]))
         self.assertIn("load_runner_pool.py",str(j["db_merge"]))

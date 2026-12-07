@@ -63,7 +63,8 @@ def run(index,plan):
             del uploaded[seq]
             print("LIVE_DB_CHECKPOINT="+json.dumps({"worker":index,"stores":len(records),"artifact":name,"artifact_id":artifact_id}),flush=True)
             return len(records)
-        name=f"frt-db-output-{pool_run}-{index:02d}-r{actual}-a{attempt}-w{wave}-g{generation}-b{seq:04d}"
+        suffix=f"-g{generation}" if os.getenv("FR_RUNNER_POOL_REPLACEMENT")=="1" else ""
+        name=f"frt-db-output-{pool_run}-{index:02d}-r{actual}-a{attempt}-w{wave}{suffix}-b{seq:04d}"
         target=root/("batch-"+str(seq));target.mkdir();records=[]
         with (target/"stores.jsonl.zst").open("wb") as out,(target/"state.frames.zst").open("wb") as frames:
             with zstd.ZstdCompressor(level=3).stream_writer(out,closefd=False) as stream:

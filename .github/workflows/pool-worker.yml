@@ -1,0 +1,1039 @@
+# Same-run replacement chain. No schedule, no dispatch, no synthetic faults.
+name: 共用動態工作機
+on:
+  workflow_call:
+    inputs:
+      phase:
+        required: true
+        type: string
+      index:
+        required: true
+        type: number
+      wave:
+        required: true
+        type: number
+      resume_run:
+        type: string
+        default: ''
+      epoch:
+        type: string
+        default: ''
+      history_run:
+        type: string
+        default: ''
+      raw_run:
+        type: string
+        default: ''
+      has_current_raw:
+        type: boolean
+        default: false
+      has_legacy_index:
+        type: boolean
+        default: false
+jobs:
+  attempt_1:
+    name: 第 1 台
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    permissions:
+      actions: read
+      contents: write
+      id-token: write
+    outputs:
+      retry: ${{ steps.retry.outputs.retry }}
+    env:
+      FR_QUEUE_BACKEND: runner
+      FR_RUNNER_POOL_REPLACEMENT: '1'
+      FR_RUNNER_POOL_GENERATION: '1'
+      FR_RUNNER_POOL_CANDIDATES: '240'
+      FR_RUNNER_POOL_DIRECT_ONLY: '1'
+      FR_CRAWL_WAVE: ${{ inputs.wave }}
+      FR_DB_WAVE: ${{ inputs.wave }}
+      FR_DB_LOCAL_ONLY: '1'
+      FR_POOL_RESUME_RUN: ${{ inputs.resume_run }}
+      FR_DISCOVERY_SCOPE: ${{ github.repository == 'fafagoback/FoodRadar-TW' && 'custom' || 'single' }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: 已清空的工作池不啟動替補工作
+        id: gate
+        shell: bash
+        env:
+          PHASE: ${{ inputs.phase }}
+        run: |
+          marker="fr-runner-pool-${PHASE}-a${GITHUB_RUN_ATTEMPT}-w${FR_DB_WAVE}-empty"
+          count=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$marker" --jq '[.artifacts[] | select(.expired == false)] | length' 2>/dev/null || echo 0)
+          if [[ "$count" =~ ^[1-9][0-9]*$ ]]; then
+            echo "active=false" >> "$GITHUB_OUTPUT"
+            echo "工作池已清空，無須再補機。" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "active=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: 使用固定 FR 核心
+        if: ${{ steps.gate.outputs.active == 'true' && github.repository == 'fafagoback/FoodRadar-TW' }}
+        run: python3 frt/bootstrap.py
+      - name: 動態工作機（失敗即紅叉）
+        if: ${{ steps.gate.outputs.active == 'true' }}
+        uses: ./.github/actions/fr-pool-worker
+        with:
+          phase: ${{ inputs.phase }}
+          index: ${{ inputs.index }}
+          epoch: ${{ inputs.epoch }}
+          history_run: ${{ inputs.history_run }}
+          raw_run: ${{ inputs.raw_run }}
+          has_current_raw: ${{ inputs.has_current_raw }}
+          has_legacy_index: ${{ inputs.has_legacy_index }}
+      - name: 失敗後判斷是否仍需替補
+        id: retry
+        if: ${{ !cancelled() && failure() }}
+        env:
+          PHASE: ${{ inputs.phase }}
+        run: |
+          marker="fr-runner-pool-${PHASE}-a${GITHUB_RUN_ATTEMPT}-w${FR_DB_WAVE}-empty"
+          count=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$marker" --jq '[.artifacts[] | select(.expired == false)] | length' 2>/dev/null || echo 0)
+          if [[ "$count" =~ ^[1-9][0-9]*$ ]]; then echo "retry=false" >> "$GITHUB_OUTPUT"; else echo "retry=true" >> "$GITHUB_OUTPUT"; fi
+  attempt_2:
+    name: 第 2 台
+    needs: attempt_1
+    if: ${{ !cancelled() && needs.attempt_1.result == 'failure' && needs.attempt_1.outputs.retry != 'false' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    permissions:
+      actions: read
+      contents: write
+      id-token: write
+    outputs:
+      retry: ${{ steps.retry.outputs.retry }}
+    env:
+      FR_QUEUE_BACKEND: runner
+      FR_RUNNER_POOL_REPLACEMENT: '1'
+      FR_RUNNER_POOL_GENERATION: '2'
+      FR_RUNNER_POOL_CANDIDATES: '240'
+      FR_RUNNER_POOL_DIRECT_ONLY: '1'
+      FR_CRAWL_WAVE: ${{ inputs.wave }}
+      FR_DB_WAVE: ${{ inputs.wave }}
+      FR_DB_LOCAL_ONLY: '1'
+      FR_POOL_RESUME_RUN: ${{ inputs.resume_run }}
+      FR_DISCOVERY_SCOPE: ${{ github.repository == 'fafagoback/FoodRadar-TW' && 'custom' || 'single' }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: 已清空的工作池不啟動替補工作
+        id: gate
+        shell: bash
+        env:
+          PHASE: ${{ inputs.phase }}
+        run: |
+          marker="fr-runner-pool-${PHASE}-a${GITHUB_RUN_ATTEMPT}-w${FR_DB_WAVE}-empty"
+          count=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$marker" --jq '[.artifacts[] | select(.expired == false)] | length' 2>/dev/null || echo 0)
+          if [[ "$count" =~ ^[1-9][0-9]*$ ]]; then
+            echo "active=false" >> "$GITHUB_OUTPUT"
+            echo "工作池已清空，無須再補機。" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "active=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: 使用固定 FR 核心
+        if: ${{ steps.gate.outputs.active == 'true' && github.repository == 'fafagoback/FoodRadar-TW' }}
+        run: python3 frt/bootstrap.py
+      - name: 動態工作機（失敗即紅叉）
+        if: ${{ steps.gate.outputs.active == 'true' }}
+        uses: ./.github/actions/fr-pool-worker
+        with:
+          phase: ${{ inputs.phase }}
+          index: ${{ inputs.index }}
+          epoch: ${{ inputs.epoch }}
+          history_run: ${{ inputs.history_run }}
+          raw_run: ${{ inputs.raw_run }}
+          has_current_raw: ${{ inputs.has_current_raw }}
+          has_legacy_index: ${{ inputs.has_legacy_index }}
+      - name: 失敗後判斷是否仍需替補
+        id: retry
+        if: ${{ !cancelled() && failure() }}
+        env:
+          PHASE: ${{ inputs.phase }}
+        run: |
+          marker="fr-runner-pool-${PHASE}-a${GITHUB_RUN_ATTEMPT}-w${FR_DB_WAVE}-empty"
+          count=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$marker" --jq '[.artifacts[] | select(.expired == false)] | length' 2>/dev/null || echo 0)
+          if [[ "$count" =~ ^[1-9][0-9]*$ ]]; then echo "retry=false" >> "$GITHUB_OUTPUT"; else echo "retry=true" >> "$GITHUB_OUTPUT"; fi
+  attempt_3:
+    name: 第 3 台
+    needs: attempt_2
+    if: ${{ !cancelled() && needs.attempt_2.result == 'failure' && needs.attempt_2.outputs.retry != 'false' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    permissions:
+      actions: read
+      contents: write
+      id-token: write
+    outputs:
+      retry: ${{ steps.retry.outputs.retry }}
+    env:
+      FR_QUEUE_BACKEND: runner
+      FR_RUNNER_POOL_REPLACEMENT: '1'
+      FR_RUNNER_POOL_GENERATION: '3'
+      FR_RUNNER_POOL_CANDIDATES: '240'
+      FR_RUNNER_POOL_DIRECT_ONLY: '1'
+      FR_CRAWL_WAVE: ${{ inputs.wave }}
+      FR_DB_WAVE: ${{ inputs.wave }}
+      FR_DB_LOCAL_ONLY: '1'
+      FR_POOL_RESUME_RUN: ${{ inputs.resume_run }}
+      FR_DISCOVERY_SCOPE: ${{ github.repository == 'fafagoback/FoodRadar-TW' && 'custom' || 'single' }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: 已清空的工作池不啟動替補工作
+        id: gate
+        shell: bash
+        env:
+          PHASE: ${{ inputs.phase }}
+        run: |
+          marker="fr-runner-pool-${PHASE}-a${GITHUB_RUN_ATTEMPT}-w${FR_DB_WAVE}-empty"
+          count=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$marker" --jq '[.artifacts[] | select(.expired == false)] | length' 2>/dev/null || echo 0)
+          if [[ "$count" =~ ^[1-9][0-9]*$ ]]; then
+            echo "active=false" >> "$GITHUB_OUTPUT"
+            echo "工作池已清空，無須再補機。" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "active=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: 使用固定 FR 核心
+        if: ${{ steps.gate.outputs.active == 'true' && github.repository == 'fafagoback/FoodRadar-TW' }}
+        run: python3 frt/bootstrap.py
+      - name: 動態工作機（失敗即紅叉）
+        if: ${{ steps.gate.outputs.active == 'true' }}
+        uses: ./.github/actions/fr-pool-worker
+        with:
+          phase: ${{ inputs.phase }}
+          index: ${{ inputs.index }}
+          epoch: ${{ inputs.epoch }}
+          history_run: ${{ inputs.history_run }}
+          raw_run: ${{ inputs.raw_run }}
+          has_current_raw: ${{ inputs.has_current_raw }}
+          has_legacy_index: ${{ inputs.has_legacy_index }}
+      - name: 失敗後判斷是否仍需替補
+        id: retry
+        if: ${{ !cancelled() && failure() }}
+        env:
+          PHASE: ${{ inputs.phase }}
+        run: |
+          marker="fr-runner-pool-${PHASE}-a${GITHUB_RUN_ATTEMPT}-w${FR_DB_WAVE}-empty"
+          count=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$marker" --jq '[.artifacts[] | select(.expired == false)] | length' 2>/dev/null || echo 0)
+          if [[ "$count" =~ ^[1-9][0-9]*$ ]]; then echo "retry=false" >> "$GITHUB_OUTPUT"; else echo "retry=true" >> "$GITHUB_OUTPUT"; fi
+  attempt_4:
+    name: 第 4 台
+    needs: attempt_3
+    if: ${{ !cancelled() && needs.attempt_3.result == 'failure' && needs.attempt_3.outputs.retry != 'false' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    permissions:
+      actions: read
+      contents: write
+      id-token: write
+    outputs:
+      retry: ${{ steps.retry.outputs.retry }}
+    env:
+      FR_QUEUE_BACKEND: runner
+      FR_RUNNER_POOL_REPLACEMENT: '1'
+      FR_RUNNER_POOL_GENERATION: '4'
+      FR_RUNNER_POOL_CANDIDATES: '240'
+      FR_RUNNER_POOL_DIRECT_ONLY: '1'
+      FR_CRAWL_WAVE: ${{ inputs.wave }}
+      FR_DB_WAVE: ${{ inputs.wave }}
+      FR_DB_LOCAL_ONLY: '1'
+      FR_POOL_RESUME_RUN: ${{ inputs.resume_run }}
+      FR_DISCOVERY_SCOPE: ${{ github.repository == 'fafagoback/FoodRadar-TW' && 'custom' || 'single' }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: 已清空的工作池不啟動替補工作
+        id: gate
+        shell: bash
+        env:
+          PHASE: ${{ inputs.phase }}
+        run: |
+          marker="fr-runner-pool-${PHASE}-a${GITHUB_RUN_ATTEMPT}-w${FR_DB_WAVE}-empty"
+          count=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$marker" --jq '[.artifacts[] | select(.expired == false)] | length' 2>/dev/null || echo 0)
+          if [[ "$count" =~ ^[1-9][0-9]*$ ]]; then
+            echo "active=false" >> "$GITHUB_OUTPUT"
+            echo "工作池已清空，無須再補機。" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "active=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: 使用固定 FR 核心
+        if: ${{ steps.gate.outputs.active == 'true' && github.repository == 'fafagoback/FoodRadar-TW' }}
+        run: python3 frt/bootstrap.py
+      - name: 動態工作機（失敗即紅叉）
+        if: ${{ steps.gate.outputs.active == 'true' }}
+        uses: ./.github/actions/fr-pool-worker
+        with:
+          phase: ${{ inputs.phase }}
+          index: ${{ inputs.index }}
+          epoch: ${{ inputs.epoch }}
+          history_run: ${{ inputs.history_run }}
+          raw_run: ${{ inputs.raw_run }}
+          has_current_raw: ${{ inputs.has_current_raw }}
+          has_legacy_index: ${{ inputs.has_legacy_index }}
+      - name: 失敗後判斷是否仍需替補
+        id: retry
+        if: ${{ !cancelled() && failure() }}
+        env:
+          PHASE: ${{ inputs.phase }}
+        run: |
+          marker="fr-runner-pool-${PHASE}-a${GITHUB_RUN_ATTEMPT}-w${FR_DB_WAVE}-empty"
+          count=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$marker" --jq '[.artifacts[] | select(.expired == false)] | length' 2>/dev/null || echo 0)
+          if [[ "$count" =~ ^[1-9][0-9]*$ ]]; then echo "retry=false" >> "$GITHUB_OUTPUT"; else echo "retry=true" >> "$GITHUB_OUTPUT"; fi
+  attempt_5:
+    name: 第 5 台
+    needs: attempt_4
+    if: ${{ !cancelled() && needs.attempt_4.result == 'failure' && needs.attempt_4.outputs.retry != 'false' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    permissions:
+      actions: read
+      contents: write
+      id-token: write
+    outputs:
+      retry: ${{ steps.retry.outputs.retry }}
+    env:
+      FR_QUEUE_BACKEND: runner
+      FR_RUNNER_POOL_REPLACEMENT: '1'
+      FR_RUNNER_POOL_GENERATION: '5'
+      FR_RUNNER_POOL_CANDIDATES: '240'
+      FR_RUNNER_POOL_DIRECT_ONLY: '1'
+      FR_CRAWL_WAVE: ${{ inputs.wave }}
+      FR_DB_WAVE: ${{ inputs.wave }}
+      FR_DB_LOCAL_ONLY: '1'
+      FR_POOL_RESUME_RUN: ${{ inputs.resume_run }}
+      FR_DISCOVERY_SCOPE: ${{ github.repository == 'fafagoback/FoodRadar-TW' && 'custom' || 'single' }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: 已清空的工作池不啟動替補工作
+        id: gate
+        shell: bash
+        env:
+          PHASE: ${{ inputs.phase }}
+        run: |
+          marker="fr-runner-pool-${PHASE}-a${GITHUB_RUN_ATTEMPT}-w${FR_DB_WAVE}-empty"
+          count=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$marker" --jq '[.artifacts[] | select(.expired == false)] | length' 2>/dev/null || echo 0)
+          if [[ "$count" =~ ^[1-9][0-9]*$ ]]; then
+            echo "active=false" >> "$GITHUB_OUTPUT"
+            echo "工作池已清空，無須再補機。" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "active=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: 使用固定 FR 核心
+        if: ${{ steps.gate.outputs.active == 'true' && github.repository == 'fafagoback/FoodRadar-TW' }}
+        run: python3 frt/bootstrap.py
+      - name: 動態工作機（失敗即紅叉）
+        if: ${{ steps.gate.outputs.active == 'true' }}
+        uses: ./.github/actions/fr-pool-worker
+        with:
+          phase: ${{ inputs.phase }}
+          index: ${{ inputs.index }}
+          epoch: ${{ inputs.epoch }}
+          history_run: ${{ inputs.history_run }}
+          raw_run: ${{ inputs.raw_run }}
+          has_current_raw: ${{ inputs.has_current_raw }}
+          has_legacy_index: ${{ inputs.has_legacy_index }}
+      - name: 失敗後判斷是否仍需替補
+        id: retry
+        if: ${{ !cancelled() && failure() }}
+        env:
+          PHASE: ${{ inputs.phase }}
+        run: |
+          marker="fr-runner-pool-${PHASE}-a${GITHUB_RUN_ATTEMPT}-w${FR_DB_WAVE}-empty"
+          count=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$marker" --jq '[.artifacts[] | select(.expired == false)] | length' 2>/dev/null || echo 0)
+          if [[ "$count" =~ ^[1-9][0-9]*$ ]]; then echo "retry=false" >> "$GITHUB_OUTPUT"; else echo "retry=true" >> "$GITHUB_OUTPUT"; fi
+  attempt_6:
+    name: 第 6 台
+    needs: attempt_5
+    if: ${{ !cancelled() && needs.attempt_5.result == 'failure' && needs.attempt_5.outputs.retry != 'false' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    permissions:
+      actions: read
+      contents: write
+      id-token: write
+    outputs:
+      retry: ${{ steps.retry.outputs.retry }}
+    env:
+      FR_QUEUE_BACKEND: runner
+      FR_RUNNER_POOL_REPLACEMENT: '1'
+      FR_RUNNER_POOL_GENERATION: '6'
+      FR_RUNNER_POOL_CANDIDATES: '240'
+      FR_RUNNER_POOL_DIRECT_ONLY: '1'
+      FR_CRAWL_WAVE: ${{ inputs.wave }}
+      FR_DB_WAVE: ${{ inputs.wave }}
+      FR_DB_LOCAL_ONLY: '1'
+      FR_POOL_RESUME_RUN: ${{ inputs.resume_run }}
+      FR_DISCOVERY_SCOPE: ${{ github.repository == 'fafagoback/FoodRadar-TW' && 'custom' || 'single' }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: 已清空的工作池不啟動替補工作
+        id: gate
+        shell: bash
+        env:
+          PHASE: ${{ inputs.phase }}
+        run: |
+          marker="fr-runner-pool-${PHASE}-a${GITHUB_RUN_ATTEMPT}-w${FR_DB_WAVE}-empty"
+          count=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$marker" --jq '[.artifacts[] | select(.expired == false)] | length' 2>/dev/null || echo 0)
+          if [[ "$count" =~ ^[1-9][0-9]*$ ]]; then
+            echo "active=false" >> "$GITHUB_OUTPUT"
+            echo "工作池已清空，無須再補機。" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "active=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: 使用固定 FR 核心
+        if: ${{ steps.gate.outputs.active == 'true' && github.repository == 'fafagoback/FoodRadar-TW' }}
+        run: python3 frt/bootstrap.py
+      - name: 動態工作機（失敗即紅叉）
+        if: ${{ steps.gate.outputs.active == 'true' }}
+        uses: ./.github/actions/fr-pool-worker
+        with:
+          phase: ${{ inputs.phase }}
+          index: ${{ inputs.index }}
+          epoch: ${{ inputs.epoch }}
+          history_run: ${{ inputs.history_run }}
+          raw_run: ${{ inputs.raw_run }}
+          has_current_raw: ${{ inputs.has_current_raw }}
+          has_legacy_index: ${{ inputs.has_legacy_index }}
+      - name: 失敗後判斷是否仍需替補
+        id: retry
+        if: ${{ !cancelled() && failure() }}
+        env:
+          PHASE: ${{ inputs.phase }}
+        run: |
+          marker="fr-runner-pool-${PHASE}-a${GITHUB_RUN_ATTEMPT}-w${FR_DB_WAVE}-empty"
+          count=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$marker" --jq '[.artifacts[] | select(.expired == false)] | length' 2>/dev/null || echo 0)
+          if [[ "$count" =~ ^[1-9][0-9]*$ ]]; then echo "retry=false" >> "$GITHUB_OUTPUT"; else echo "retry=true" >> "$GITHUB_OUTPUT"; fi
+  attempt_7:
+    name: 第 7 台
+    needs: attempt_6
+    if: ${{ !cancelled() && needs.attempt_6.result == 'failure' && needs.attempt_6.outputs.retry != 'false' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    permissions:
+      actions: read
+      contents: write
+      id-token: write
+    outputs:
+      retry: ${{ steps.retry.outputs.retry }}
+    env:
+      FR_QUEUE_BACKEND: runner
+      FR_RUNNER_POOL_REPLACEMENT: '1'
+      FR_RUNNER_POOL_GENERATION: '7'
+      FR_RUNNER_POOL_CANDIDATES: '240'
+      FR_RUNNER_POOL_DIRECT_ONLY: '1'
+      FR_CRAWL_WAVE: ${{ inputs.wave }}
+      FR_DB_WAVE: ${{ inputs.wave }}
+      FR_DB_LOCAL_ONLY: '1'
+      FR_POOL_RESUME_RUN: ${{ inputs.resume_run }}
+      FR_DISCOVERY_SCOPE: ${{ github.repository == 'fafagoback/FoodRadar-TW' && 'custom' || 'single' }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: 已清空的工作池不啟動替補工作
+        id: gate
+        shell: bash
+        env:
+          PHASE: ${{ inputs.phase }}
+        run: |
+          marker="fr-runner-pool-${PHASE}-a${GITHUB_RUN_ATTEMPT}-w${FR_DB_WAVE}-empty"
+          count=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$marker" --jq '[.artifacts[] | select(.expired == false)] | length' 2>/dev/null || echo 0)
+          if [[ "$count" =~ ^[1-9][0-9]*$ ]]; then
+            echo "active=false" >> "$GITHUB_OUTPUT"
+            echo "工作池已清空，無須再補機。" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "active=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: 使用固定 FR 核心
+        if: ${{ steps.gate.outputs.active == 'true' && github.repository == 'fafagoback/FoodRadar-TW' }}
+        run: python3 frt/bootstrap.py
+      - name: 動態工作機（失敗即紅叉）
+        if: ${{ steps.gate.outputs.active == 'true' }}
+        uses: ./.github/actions/fr-pool-worker
+        with:
+          phase: ${{ inputs.phase }}
+          index: ${{ inputs.index }}
+          epoch: ${{ inputs.epoch }}
+          history_run: ${{ inputs.history_run }}
+          raw_run: ${{ inputs.raw_run }}
+          has_current_raw: ${{ inputs.has_current_raw }}
+          has_legacy_index: ${{ inputs.has_legacy_index }}
+      - name: 失敗後判斷是否仍需替補
+        id: retry
+        if: ${{ !cancelled() && failure() }}
+        env:
+          PHASE: ${{ inputs.phase }}
+        run: |
+          marker="fr-runner-pool-${PHASE}-a${GITHUB_RUN_ATTEMPT}-w${FR_DB_WAVE}-empty"
+          count=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$marker" --jq '[.artifacts[] | select(.expired == false)] | length' 2>/dev/null || echo 0)
+          if [[ "$count" =~ ^[1-9][0-9]*$ ]]; then echo "retry=false" >> "$GITHUB_OUTPUT"; else echo "retry=true" >> "$GITHUB_OUTPUT"; fi
+  attempt_8:
+    name: 第 8 台
+    needs: attempt_7
+    if: ${{ !cancelled() && needs.attempt_7.result == 'failure' && needs.attempt_7.outputs.retry != 'false' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    permissions:
+      actions: read
+      contents: write
+      id-token: write
+    outputs:
+      retry: ${{ steps.retry.outputs.retry }}
+    env:
+      FR_QUEUE_BACKEND: runner
+      FR_RUNNER_POOL_REPLACEMENT: '1'
+      FR_RUNNER_POOL_GENERATION: '8'
+      FR_RUNNER_POOL_CANDIDATES: '240'
+      FR_RUNNER_POOL_DIRECT_ONLY: '1'
+      FR_CRAWL_WAVE: ${{ inputs.wave }}
+      FR_DB_WAVE: ${{ inputs.wave }}
+      FR_DB_LOCAL_ONLY: '1'
+      FR_POOL_RESUME_RUN: ${{ inputs.resume_run }}
+      FR_DISCOVERY_SCOPE: ${{ github.repository == 'fafagoback/FoodRadar-TW' && 'custom' || 'single' }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: 已清空的工作池不啟動替補工作
+        id: gate
+        shell: bash
+        env:
+          PHASE: ${{ inputs.phase }}
+        run: |
+          marker="fr-runner-pool-${PHASE}-a${GITHUB_RUN_ATTEMPT}-w${FR_DB_WAVE}-empty"
+          count=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$marker" --jq '[.artifacts[] | select(.expired == false)] | length' 2>/dev/null || echo 0)
+          if [[ "$count" =~ ^[1-9][0-9]*$ ]]; then
+            echo "active=false" >> "$GITHUB_OUTPUT"
+            echo "工作池已清空，無須再補機。" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "active=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: 使用固定 FR 核心
+        if: ${{ steps.gate.outputs.active == 'true' && github.repository == 'fafagoback/FoodRadar-TW' }}
+        run: python3 frt/bootstrap.py
+      - name: 動態工作機（失敗即紅叉）
+        if: ${{ steps.gate.outputs.active == 'true' }}
+        uses: ./.github/actions/fr-pool-worker
+        with:
+          phase: ${{ inputs.phase }}
+          index: ${{ inputs.index }}
+          epoch: ${{ inputs.epoch }}
+          history_run: ${{ inputs.history_run }}
+          raw_run: ${{ inputs.raw_run }}
+          has_current_raw: ${{ inputs.has_current_raw }}
+          has_legacy_index: ${{ inputs.has_legacy_index }}
+      - name: 失敗後判斷是否仍需替補
+        id: retry
+        if: ${{ !cancelled() && failure() }}
+        env:
+          PHASE: ${{ inputs.phase }}
+        run: |
+          marker="fr-runner-pool-${PHASE}-a${GITHUB_RUN_ATTEMPT}-w${FR_DB_WAVE}-empty"
+          count=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$marker" --jq '[.artifacts[] | select(.expired == false)] | length' 2>/dev/null || echo 0)
+          if [[ "$count" =~ ^[1-9][0-9]*$ ]]; then echo "retry=false" >> "$GITHUB_OUTPUT"; else echo "retry=true" >> "$GITHUB_OUTPUT"; fi
+  attempt_9:
+    name: 第 9 台
+    needs: attempt_8
+    if: ${{ !cancelled() && needs.attempt_8.result == 'failure' && needs.attempt_8.outputs.retry != 'false' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    permissions:
+      actions: read
+      contents: write
+      id-token: write
+    outputs:
+      retry: ${{ steps.retry.outputs.retry }}
+    env:
+      FR_QUEUE_BACKEND: runner
+      FR_RUNNER_POOL_REPLACEMENT: '1'
+      FR_RUNNER_POOL_GENERATION: '9'
+      FR_RUNNER_POOL_CANDIDATES: '240'
+      FR_RUNNER_POOL_DIRECT_ONLY: '1'
+      FR_CRAWL_WAVE: ${{ inputs.wave }}
+      FR_DB_WAVE: ${{ inputs.wave }}
+      FR_DB_LOCAL_ONLY: '1'
+      FR_POOL_RESUME_RUN: ${{ inputs.resume_run }}
+      FR_DISCOVERY_SCOPE: ${{ github.repository == 'fafagoback/FoodRadar-TW' && 'custom' || 'single' }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: 已清空的工作池不啟動替補工作
+        id: gate
+        shell: bash
+        env:
+          PHASE: ${{ inputs.phase }}
+        run: |
+          marker="fr-runner-pool-${PHASE}-a${GITHUB_RUN_ATTEMPT}-w${FR_DB_WAVE}-empty"
+          count=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$marker" --jq '[.artifacts[] | select(.expired == false)] | length' 2>/dev/null || echo 0)
+          if [[ "$count" =~ ^[1-9][0-9]*$ ]]; then
+            echo "active=false" >> "$GITHUB_OUTPUT"
+            echo "工作池已清空，無須再補機。" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "active=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: 使用固定 FR 核心
+        if: ${{ steps.gate.outputs.active == 'true' && github.repository == 'fafagoback/FoodRadar-TW' }}
+        run: python3 frt/bootstrap.py
+      - name: 動態工作機（失敗即紅叉）
+        if: ${{ steps.gate.outputs.active == 'true' }}
+        uses: ./.github/actions/fr-pool-worker
+        with:
+          phase: ${{ inputs.phase }}
+          index: ${{ inputs.index }}
+          epoch: ${{ inputs.epoch }}
+          history_run: ${{ inputs.history_run }}
+          raw_run: ${{ inputs.raw_run }}
+          has_current_raw: ${{ inputs.has_current_raw }}
+          has_legacy_index: ${{ inputs.has_legacy_index }}
+      - name: 失敗後判斷是否仍需替補
+        id: retry
+        if: ${{ !cancelled() && failure() }}
+        env:
+          PHASE: ${{ inputs.phase }}
+        run: |
+          marker="fr-runner-pool-${PHASE}-a${GITHUB_RUN_ATTEMPT}-w${FR_DB_WAVE}-empty"
+          count=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$marker" --jq '[.artifacts[] | select(.expired == false)] | length' 2>/dev/null || echo 0)
+          if [[ "$count" =~ ^[1-9][0-9]*$ ]]; then echo "retry=false" >> "$GITHUB_OUTPUT"; else echo "retry=true" >> "$GITHUB_OUTPUT"; fi
+  attempt_10:
+    name: 第 10 台
+    needs: attempt_9
+    if: ${{ !cancelled() && needs.attempt_9.result == 'failure' && needs.attempt_9.outputs.retry != 'false' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    permissions:
+      actions: read
+      contents: write
+      id-token: write
+    outputs:
+      retry: ${{ steps.retry.outputs.retry }}
+    env:
+      FR_QUEUE_BACKEND: runner
+      FR_RUNNER_POOL_REPLACEMENT: '1'
+      FR_RUNNER_POOL_GENERATION: '10'
+      FR_RUNNER_POOL_CANDIDATES: '240'
+      FR_RUNNER_POOL_DIRECT_ONLY: '1'
+      FR_CRAWL_WAVE: ${{ inputs.wave }}
+      FR_DB_WAVE: ${{ inputs.wave }}
+      FR_DB_LOCAL_ONLY: '1'
+      FR_POOL_RESUME_RUN: ${{ inputs.resume_run }}
+      FR_DISCOVERY_SCOPE: ${{ github.repository == 'fafagoback/FoodRadar-TW' && 'custom' || 'single' }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: 已清空的工作池不啟動替補工作
+        id: gate
+        shell: bash
+        env:
+          PHASE: ${{ inputs.phase }}
+        run: |
+          marker="fr-runner-pool-${PHASE}-a${GITHUB_RUN_ATTEMPT}-w${FR_DB_WAVE}-empty"
+          count=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$marker" --jq '[.artifacts[] | select(.expired == false)] | length' 2>/dev/null || echo 0)
+          if [[ "$count" =~ ^[1-9][0-9]*$ ]]; then
+            echo "active=false" >> "$GITHUB_OUTPUT"
+            echo "工作池已清空，無須再補機。" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "active=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: 使用固定 FR 核心
+        if: ${{ steps.gate.outputs.active == 'true' && github.repository == 'fafagoback/FoodRadar-TW' }}
+        run: python3 frt/bootstrap.py
+      - name: 動態工作機（失敗即紅叉）
+        if: ${{ steps.gate.outputs.active == 'true' }}
+        uses: ./.github/actions/fr-pool-worker
+        with:
+          phase: ${{ inputs.phase }}
+          index: ${{ inputs.index }}
+          epoch: ${{ inputs.epoch }}
+          history_run: ${{ inputs.history_run }}
+          raw_run: ${{ inputs.raw_run }}
+          has_current_raw: ${{ inputs.has_current_raw }}
+          has_legacy_index: ${{ inputs.has_legacy_index }}
+      - name: 失敗後判斷是否仍需替補
+        id: retry
+        if: ${{ !cancelled() && failure() }}
+        env:
+          PHASE: ${{ inputs.phase }}
+        run: |
+          marker="fr-runner-pool-${PHASE}-a${GITHUB_RUN_ATTEMPT}-w${FR_DB_WAVE}-empty"
+          count=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$marker" --jq '[.artifacts[] | select(.expired == false)] | length' 2>/dev/null || echo 0)
+          if [[ "$count" =~ ^[1-9][0-9]*$ ]]; then echo "retry=false" >> "$GITHUB_OUTPUT"; else echo "retry=true" >> "$GITHUB_OUTPUT"; fi
+  attempt_11:
+    name: 第 11 台
+    needs: attempt_10
+    if: ${{ !cancelled() && needs.attempt_10.result == 'failure' && needs.attempt_10.outputs.retry != 'false' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    permissions:
+      actions: read
+      contents: write
+      id-token: write
+    outputs:
+      retry: ${{ steps.retry.outputs.retry }}
+    env:
+      FR_QUEUE_BACKEND: runner
+      FR_RUNNER_POOL_REPLACEMENT: '1'
+      FR_RUNNER_POOL_GENERATION: '11'
+      FR_RUNNER_POOL_CANDIDATES: '240'
+      FR_RUNNER_POOL_DIRECT_ONLY: '1'
+      FR_CRAWL_WAVE: ${{ inputs.wave }}
+      FR_DB_WAVE: ${{ inputs.wave }}
+      FR_DB_LOCAL_ONLY: '1'
+      FR_POOL_RESUME_RUN: ${{ inputs.resume_run }}
+      FR_DISCOVERY_SCOPE: ${{ github.repository == 'fafagoback/FoodRadar-TW' && 'custom' || 'single' }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: 已清空的工作池不啟動替補工作
+        id: gate
+        shell: bash
+        env:
+          PHASE: ${{ inputs.phase }}
+        run: |
+          marker="fr-runner-pool-${PHASE}-a${GITHUB_RUN_ATTEMPT}-w${FR_DB_WAVE}-empty"
+          count=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$marker" --jq '[.artifacts[] | select(.expired == false)] | length' 2>/dev/null || echo 0)
+          if [[ "$count" =~ ^[1-9][0-9]*$ ]]; then
+            echo "active=false" >> "$GITHUB_OUTPUT"
+            echo "工作池已清空，無須再補機。" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "active=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: 使用固定 FR 核心
+        if: ${{ steps.gate.outputs.active == 'true' && github.repository == 'fafagoback/FoodRadar-TW' }}
+        run: python3 frt/bootstrap.py
+      - name: 動態工作機（失敗即紅叉）
+        if: ${{ steps.gate.outputs.active == 'true' }}
+        uses: ./.github/actions/fr-pool-worker
+        with:
+          phase: ${{ inputs.phase }}
+          index: ${{ inputs.index }}
+          epoch: ${{ inputs.epoch }}
+          history_run: ${{ inputs.history_run }}
+          raw_run: ${{ inputs.raw_run }}
+          has_current_raw: ${{ inputs.has_current_raw }}
+          has_legacy_index: ${{ inputs.has_legacy_index }}
+      - name: 失敗後判斷是否仍需替補
+        id: retry
+        if: ${{ !cancelled() && failure() }}
+        env:
+          PHASE: ${{ inputs.phase }}
+        run: |
+          marker="fr-runner-pool-${PHASE}-a${GITHUB_RUN_ATTEMPT}-w${FR_DB_WAVE}-empty"
+          count=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$marker" --jq '[.artifacts[] | select(.expired == false)] | length' 2>/dev/null || echo 0)
+          if [[ "$count" =~ ^[1-9][0-9]*$ ]]; then echo "retry=false" >> "$GITHUB_OUTPUT"; else echo "retry=true" >> "$GITHUB_OUTPUT"; fi
+  attempt_12:
+    name: 第 12 台
+    needs: attempt_11
+    if: ${{ !cancelled() && needs.attempt_11.result == 'failure' && needs.attempt_11.outputs.retry != 'false' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    permissions:
+      actions: read
+      contents: write
+      id-token: write
+    outputs:
+      retry: ${{ steps.retry.outputs.retry }}
+    env:
+      FR_QUEUE_BACKEND: runner
+      FR_RUNNER_POOL_REPLACEMENT: '1'
+      FR_RUNNER_POOL_GENERATION: '12'
+      FR_RUNNER_POOL_CANDIDATES: '240'
+      FR_RUNNER_POOL_DIRECT_ONLY: '1'
+      FR_CRAWL_WAVE: ${{ inputs.wave }}
+      FR_DB_WAVE: ${{ inputs.wave }}
+      FR_DB_LOCAL_ONLY: '1'
+      FR_POOL_RESUME_RUN: ${{ inputs.resume_run }}
+      FR_DISCOVERY_SCOPE: ${{ github.repository == 'fafagoback/FoodRadar-TW' && 'custom' || 'single' }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: 已清空的工作池不啟動替補工作
+        id: gate
+        shell: bash
+        env:
+          PHASE: ${{ inputs.phase }}
+        run: |
+          marker="fr-runner-pool-${PHASE}-a${GITHUB_RUN_ATTEMPT}-w${FR_DB_WAVE}-empty"
+          count=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$marker" --jq '[.artifacts[] | select(.expired == false)] | length' 2>/dev/null || echo 0)
+          if [[ "$count" =~ ^[1-9][0-9]*$ ]]; then
+            echo "active=false" >> "$GITHUB_OUTPUT"
+            echo "工作池已清空，無須再補機。" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "active=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: 使用固定 FR 核心
+        if: ${{ steps.gate.outputs.active == 'true' && github.repository == 'fafagoback/FoodRadar-TW' }}
+        run: python3 frt/bootstrap.py
+      - name: 動態工作機（失敗即紅叉）
+        if: ${{ steps.gate.outputs.active == 'true' }}
+        uses: ./.github/actions/fr-pool-worker
+        with:
+          phase: ${{ inputs.phase }}
+          index: ${{ inputs.index }}
+          epoch: ${{ inputs.epoch }}
+          history_run: ${{ inputs.history_run }}
+          raw_run: ${{ inputs.raw_run }}
+          has_current_raw: ${{ inputs.has_current_raw }}
+          has_legacy_index: ${{ inputs.has_legacy_index }}
+      - name: 失敗後判斷是否仍需替補
+        id: retry
+        if: ${{ !cancelled() && failure() }}
+        env:
+          PHASE: ${{ inputs.phase }}
+        run: |
+          marker="fr-runner-pool-${PHASE}-a${GITHUB_RUN_ATTEMPT}-w${FR_DB_WAVE}-empty"
+          count=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$marker" --jq '[.artifacts[] | select(.expired == false)] | length' 2>/dev/null || echo 0)
+          if [[ "$count" =~ ^[1-9][0-9]*$ ]]; then echo "retry=false" >> "$GITHUB_OUTPUT"; else echo "retry=true" >> "$GITHUB_OUTPUT"; fi
+  attempt_13:
+    name: 第 13 台
+    needs: attempt_12
+    if: ${{ !cancelled() && needs.attempt_12.result == 'failure' && needs.attempt_12.outputs.retry != 'false' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    permissions:
+      actions: read
+      contents: write
+      id-token: write
+    outputs:
+      retry: ${{ steps.retry.outputs.retry }}
+    env:
+      FR_QUEUE_BACKEND: runner
+      FR_RUNNER_POOL_REPLACEMENT: '1'
+      FR_RUNNER_POOL_GENERATION: '13'
+      FR_RUNNER_POOL_CANDIDATES: '240'
+      FR_RUNNER_POOL_DIRECT_ONLY: '1'
+      FR_CRAWL_WAVE: ${{ inputs.wave }}
+      FR_DB_WAVE: ${{ inputs.wave }}
+      FR_DB_LOCAL_ONLY: '1'
+      FR_POOL_RESUME_RUN: ${{ inputs.resume_run }}
+      FR_DISCOVERY_SCOPE: ${{ github.repository == 'fafagoback/FoodRadar-TW' && 'custom' || 'single' }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: 已清空的工作池不啟動替補工作
+        id: gate
+        shell: bash
+        env:
+          PHASE: ${{ inputs.phase }}
+        run: |
+          marker="fr-runner-pool-${PHASE}-a${GITHUB_RUN_ATTEMPT}-w${FR_DB_WAVE}-empty"
+          count=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$marker" --jq '[.artifacts[] | select(.expired == false)] | length' 2>/dev/null || echo 0)
+          if [[ "$count" =~ ^[1-9][0-9]*$ ]]; then
+            echo "active=false" >> "$GITHUB_OUTPUT"
+            echo "工作池已清空，無須再補機。" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "active=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: 使用固定 FR 核心
+        if: ${{ steps.gate.outputs.active == 'true' && github.repository == 'fafagoback/FoodRadar-TW' }}
+        run: python3 frt/bootstrap.py
+      - name: 動態工作機（失敗即紅叉）
+        if: ${{ steps.gate.outputs.active == 'true' }}
+        uses: ./.github/actions/fr-pool-worker
+        with:
+          phase: ${{ inputs.phase }}
+          index: ${{ inputs.index }}
+          epoch: ${{ inputs.epoch }}
+          history_run: ${{ inputs.history_run }}
+          raw_run: ${{ inputs.raw_run }}
+          has_current_raw: ${{ inputs.has_current_raw }}
+          has_legacy_index: ${{ inputs.has_legacy_index }}
+      - name: 失敗後判斷是否仍需替補
+        id: retry
+        if: ${{ !cancelled() && failure() }}
+        env:
+          PHASE: ${{ inputs.phase }}
+        run: |
+          marker="fr-runner-pool-${PHASE}-a${GITHUB_RUN_ATTEMPT}-w${FR_DB_WAVE}-empty"
+          count=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$marker" --jq '[.artifacts[] | select(.expired == false)] | length' 2>/dev/null || echo 0)
+          if [[ "$count" =~ ^[1-9][0-9]*$ ]]; then echo "retry=false" >> "$GITHUB_OUTPUT"; else echo "retry=true" >> "$GITHUB_OUTPUT"; fi
+  attempt_14:
+    name: 第 14 台
+    needs: attempt_13
+    if: ${{ !cancelled() && needs.attempt_13.result == 'failure' && needs.attempt_13.outputs.retry != 'false' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    permissions:
+      actions: read
+      contents: write
+      id-token: write
+    outputs:
+      retry: ${{ steps.retry.outputs.retry }}
+    env:
+      FR_QUEUE_BACKEND: runner
+      FR_RUNNER_POOL_REPLACEMENT: '1'
+      FR_RUNNER_POOL_GENERATION: '14'
+      FR_RUNNER_POOL_CANDIDATES: '240'
+      FR_RUNNER_POOL_DIRECT_ONLY: '1'
+      FR_CRAWL_WAVE: ${{ inputs.wave }}
+      FR_DB_WAVE: ${{ inputs.wave }}
+      FR_DB_LOCAL_ONLY: '1'
+      FR_POOL_RESUME_RUN: ${{ inputs.resume_run }}
+      FR_DISCOVERY_SCOPE: ${{ github.repository == 'fafagoback/FoodRadar-TW' && 'custom' || 'single' }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: 已清空的工作池不啟動替補工作
+        id: gate
+        shell: bash
+        env:
+          PHASE: ${{ inputs.phase }}
+        run: |
+          marker="fr-runner-pool-${PHASE}-a${GITHUB_RUN_ATTEMPT}-w${FR_DB_WAVE}-empty"
+          count=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$marker" --jq '[.artifacts[] | select(.expired == false)] | length' 2>/dev/null || echo 0)
+          if [[ "$count" =~ ^[1-9][0-9]*$ ]]; then
+            echo "active=false" >> "$GITHUB_OUTPUT"
+            echo "工作池已清空，無須再補機。" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "active=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: 使用固定 FR 核心
+        if: ${{ steps.gate.outputs.active == 'true' && github.repository == 'fafagoback/FoodRadar-TW' }}
+        run: python3 frt/bootstrap.py
+      - name: 動態工作機（失敗即紅叉）
+        if: ${{ steps.gate.outputs.active == 'true' }}
+        uses: ./.github/actions/fr-pool-worker
+        with:
+          phase: ${{ inputs.phase }}
+          index: ${{ inputs.index }}
+          epoch: ${{ inputs.epoch }}
+          history_run: ${{ inputs.history_run }}
+          raw_run: ${{ inputs.raw_run }}
+          has_current_raw: ${{ inputs.has_current_raw }}
+          has_legacy_index: ${{ inputs.has_legacy_index }}
+      - name: 失敗後判斷是否仍需替補
+        id: retry
+        if: ${{ !cancelled() && failure() }}
+        env:
+          PHASE: ${{ inputs.phase }}
+        run: |
+          marker="fr-runner-pool-${PHASE}-a${GITHUB_RUN_ATTEMPT}-w${FR_DB_WAVE}-empty"
+          count=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$marker" --jq '[.artifacts[] | select(.expired == false)] | length' 2>/dev/null || echo 0)
+          if [[ "$count" =~ ^[1-9][0-9]*$ ]]; then echo "retry=false" >> "$GITHUB_OUTPUT"; else echo "retry=true" >> "$GITHUB_OUTPUT"; fi
+  attempt_15:
+    name: 第 15 台
+    needs: attempt_14
+    if: ${{ !cancelled() && needs.attempt_14.result == 'failure' && needs.attempt_14.outputs.retry != 'false' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    permissions:
+      actions: read
+      contents: write
+      id-token: write
+    outputs:
+      retry: ${{ steps.retry.outputs.retry }}
+    env:
+      FR_QUEUE_BACKEND: runner
+      FR_RUNNER_POOL_REPLACEMENT: '1'
+      FR_RUNNER_POOL_GENERATION: '15'
+      FR_RUNNER_POOL_CANDIDATES: '240'
+      FR_RUNNER_POOL_DIRECT_ONLY: '1'
+      FR_CRAWL_WAVE: ${{ inputs.wave }}
+      FR_DB_WAVE: ${{ inputs.wave }}
+      FR_DB_LOCAL_ONLY: '1'
+      FR_POOL_RESUME_RUN: ${{ inputs.resume_run }}
+      FR_DISCOVERY_SCOPE: ${{ github.repository == 'fafagoback/FoodRadar-TW' && 'custom' || 'single' }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: 已清空的工作池不啟動替補工作
+        id: gate
+        shell: bash
+        env:
+          PHASE: ${{ inputs.phase }}
+        run: |
+          marker="fr-runner-pool-${PHASE}-a${GITHUB_RUN_ATTEMPT}-w${FR_DB_WAVE}-empty"
+          count=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$marker" --jq '[.artifacts[] | select(.expired == false)] | length' 2>/dev/null || echo 0)
+          if [[ "$count" =~ ^[1-9][0-9]*$ ]]; then
+            echo "active=false" >> "$GITHUB_OUTPUT"
+            echo "工作池已清空，無須再補機。" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "active=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: 使用固定 FR 核心
+        if: ${{ steps.gate.outputs.active == 'true' && github.repository == 'fafagoback/FoodRadar-TW' }}
+        run: python3 frt/bootstrap.py
+      - name: 動態工作機（失敗即紅叉）
+        if: ${{ steps.gate.outputs.active == 'true' }}
+        uses: ./.github/actions/fr-pool-worker
+        with:
+          phase: ${{ inputs.phase }}
+          index: ${{ inputs.index }}
+          epoch: ${{ inputs.epoch }}
+          history_run: ${{ inputs.history_run }}
+          raw_run: ${{ inputs.raw_run }}
+          has_current_raw: ${{ inputs.has_current_raw }}
+          has_legacy_index: ${{ inputs.has_legacy_index }}
+      - name: 失敗後判斷是否仍需替補
+        id: retry
+        if: ${{ !cancelled() && failure() }}
+        env:
+          PHASE: ${{ inputs.phase }}
+        run: |
+          marker="fr-runner-pool-${PHASE}-a${GITHUB_RUN_ATTEMPT}-w${FR_DB_WAVE}-empty"
+          count=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$marker" --jq '[.artifacts[] | select(.expired == false)] | length' 2>/dev/null || echo 0)
+          if [[ "$count" =~ ^[1-9][0-9]*$ ]]; then echo "retry=false" >> "$GITHUB_OUTPUT"; else echo "retry=true" >> "$GITHUB_OUTPUT"; fi
+  attempt_16:
+    name: 第 16 台
+    needs: attempt_15
+    if: ${{ !cancelled() && needs.attempt_15.result == 'failure' && needs.attempt_15.outputs.retry != 'false' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    permissions:
+      actions: read
+      contents: write
+      id-token: write
+    outputs:
+      retry: ${{ steps.retry.outputs.retry }}
+    env:
+      FR_QUEUE_BACKEND: runner
+      FR_RUNNER_POOL_REPLACEMENT: '1'
+      FR_RUNNER_POOL_GENERATION: '16'
+      FR_RUNNER_POOL_CANDIDATES: '240'
+      FR_RUNNER_POOL_DIRECT_ONLY: '1'
+      FR_CRAWL_WAVE: ${{ inputs.wave }}
+      FR_DB_WAVE: ${{ inputs.wave }}
+      FR_DB_LOCAL_ONLY: '1'
+      FR_POOL_RESUME_RUN: ${{ inputs.resume_run }}
+      FR_DISCOVERY_SCOPE: ${{ github.repository == 'fafagoback/FoodRadar-TW' && 'custom' || 'single' }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: 已清空的工作池不啟動替補工作
+        id: gate
+        shell: bash
+        env:
+          PHASE: ${{ inputs.phase }}
+        run: |
+          marker="fr-runner-pool-${PHASE}-a${GITHUB_RUN_ATTEMPT}-w${FR_DB_WAVE}-empty"
+          count=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$marker" --jq '[.artifacts[] | select(.expired == false)] | length' 2>/dev/null || echo 0)
+          if [[ "$count" =~ ^[1-9][0-9]*$ ]]; then
+            echo "active=false" >> "$GITHUB_OUTPUT"
+            echo "工作池已清空，無須再補機。" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "active=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: 使用固定 FR 核心
+        if: ${{ steps.gate.outputs.active == 'true' && github.repository == 'fafagoback/FoodRadar-TW' }}
+        run: python3 frt/bootstrap.py
+      - name: 動態工作機（失敗即紅叉）
+        if: ${{ steps.gate.outputs.active == 'true' }}
+        uses: ./.github/actions/fr-pool-worker
+        with:
+          phase: ${{ inputs.phase }}
+          index: ${{ inputs.index }}
+          epoch: ${{ inputs.epoch }}
+          history_run: ${{ inputs.history_run }}
+          raw_run: ${{ inputs.raw_run }}
+          has_current_raw: ${{ inputs.has_current_raw }}
+          has_legacy_index: ${{ inputs.has_legacy_index }}
+      - name: 失敗後判斷是否仍需替補
+        id: retry
+        if: ${{ !cancelled() && failure() }}
+        env:
+          PHASE: ${{ inputs.phase }}
+        run: |
+          marker="fr-runner-pool-${PHASE}-a${GITHUB_RUN_ATTEMPT}-w${FR_DB_WAVE}-empty"
+          count=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$marker" --jq '[.artifacts[] | select(.expired == false)] | length' 2>/dev/null || echo 0)
+          if [[ "$count" =~ ^[1-9][0-9]*$ ]]; then echo "retry=false" >> "$GITHUB_OUTPUT"; else echo "retry=true" >> "$GITHUB_OUTPUT"; fi

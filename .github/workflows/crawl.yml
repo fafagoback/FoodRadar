@@ -59,6 +59,7 @@ jobs:
       - run: pip install -r requirements.txt PyYAML==6.0.2
       - run: |
           python -m unittest discover -s tests -p 'test_runner_pool.py' -v
+          python -m unittest discover -s tests -p 'test_runner_pool_production_replacement.py' -v
           python -m unittest discover -s tests -p 'test_runner_pool_workflow.py' -v
           python -m unittest discover -s tests -p 'test_fr_workflow_wiring.py' -v
           python -m unittest discover -s tests -p 'test_db_stage_plan.py' -v
@@ -194,6 +195,10 @@ jobs:
       FR_RUNNER_POOL_FILE: data/pool.sqlite
       FR_CRAWL_WAVE: '0'
       FR_RUNNER_POOL_JOB_PREFIX: '爬蟲工作機 '
+      FR_RUNNER_POOL_REPLACEMENT: '1'
+      FR_RUNNER_POOL_GENERATIONS: '16'
+      FR_RUNNER_POOL_CANDIDATES: '240'
+      FR_RUNNER_POOL_DIRECT_ONLY: '1'
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -215,45 +220,22 @@ jobs:
   crawl_shard:
     name: "爬蟲工作機 ${{ matrix.worker }}"
     needs: discover_once
-    continue-on-error: true
     if: ${{ github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.mode == 'crawl') }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 350
     strategy:
       fail-fast: false
       max-parallel: 15
       matrix: ${{ fromJSON(needs.discover_once.outputs.matrix) }}
     permissions:
-      id-token: write
       contents: write
       actions: read
-    steps:
-      - name: 取得程式碼
-        uses: actions/checkout@v4
-      - name: 準備程式執行環境
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
-          cache: pip
-          cache-dependency-path: requirements-crawl.txt
-      - name: 安裝程式所需套件
-        run: pip install -r requirements-crawl.txt
-      - name: 下載精簡工作機請求清單
-        uses: actions/download-artifact@v4
-        with:
-          name: fr-worker-roster-${{ needs.discover_once.outputs.epoch }}
-          path: data/discovery
-      - name: 準備執行中 Artifact 上傳器
-        run: npm install --prefix .github/actions/fr-dynamic-crawl --no-save --ignore-scripts @actions/artifact@2.3.2
-      - name: 動態爬取、本機保存並 ZSTD-15 壓縮原始資料
-        env:
-          FR_CRAWL_WAVE: '0'
-          FOODRADAR_CATALOG_429_RETRIES: '5'
-          FOODRADAR_STORE_RETRIES: '5'
-        uses: ./.github/actions/fr-dynamic-crawl
-        with:
-          phase: crawl
-          index: ${{ matrix.shard }}
+      id-token: write
+    uses: ./.github/workflows/pool-worker.yml
+    with:
+      phase: crawl
+      index: ${{ matrix.shard }}
+      wave: 0
+      resume_run: ${{ (inputs.mode == 'resume' || inputs.mode == 'resume_db16') && inputs.source_run_id || '' }}
+      epoch: ${{ needs.discover_once.outputs.epoch }}
 
   ingest:
     name: 16｜核對15台來源、串流保存 HF Raw
@@ -627,6 +609,10 @@ jobs:
       FR_RUNNER_POOL_FILE: data/pool.sqlite
       FR_DB_WAVE: '0'
       FR_RUNNER_POOL_JOB_PREFIX: 'DB 工作機 '
+      FR_RUNNER_POOL_REPLACEMENT: '1'
+      FR_RUNNER_POOL_GENERATIONS: '16'
+      FR_RUNNER_POOL_CANDIDATES: '240'
+      FR_RUNNER_POOL_DIRECT_ONLY: '1'
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -646,89 +632,28 @@ jobs:
           index: 0
 
   db_workers:
-    name: DB 工作機 ${{ matrix.index }}｜FR 價格/ABA/上下架
+    name: "DB 工作機 ${{ matrix.index }}"
     needs: [db_seed, db_plan, ingest]
     if: ${{ !cancelled() && needs.db_seed.result == 'success' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 350
     strategy:
       fail-fast: false
       max-parallel: 15
       matrix:
         index: [1,2,3,4,5,6,7,8,9,10,11,12,13,14,15]
-    env:
-      FR_DB_LOCAL_ONLY: '1'
-      INDEX: ${{ matrix.index }}
-      FR_DB_WAVE: '0'
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
-      - run: python3 -m pip install -r requirements.txt
-      - name: 下載本次共用 DB 計畫
-        timeout-minutes: 5
-        uses: actions/download-artifact@v4
-        with:
-          name: frt-db-seeded-plan
-          path: data/frt-input
-      - name: 下載歷史 DB Artifact（單次最多 20 分鐘）
-        id: db_history_first
-        timeout-minutes: 20
-        continue-on-error: true
-        uses: actions/download-artifact@v4
-        with:
-          name: fr-db-historical-inputs
-          run-id: ${{ needs.db_plan.outputs.history_run_id || github.run_id }}
-          github-token: ${{ github.token }}
-          path: data/db-inputs/history
-      - name: 歷史下載失敗時清除部分資料並重試
-        id: db_history_check
-        if: ${{ !cancelled() && steps.db_history_first.outcome != 'success' }}
-        run: |
-          rm -rf -- data/db-inputs/history
-          echo "complete=false" >> "$GITHUB_OUTPUT"
-      - name: 重試歷史 DB Artifact（最多一次，20 分鐘）
-        if: ${{ !cancelled() && steps.db_history_first.outcome != 'success' && steps.db_history_check.outputs.complete == 'false' }}
-        timeout-minutes: 20
-        uses: actions/download-artifact@v4
-        with:
-          name: fr-db-historical-inputs
-          run-id: ${{ needs.db_plan.outputs.history_run_id || github.run_id }}
-          github-token: ${{ github.token }}
-          path: data/db-inputs/history
-      - uses: actions/download-artifact@v4
-        timeout-minutes: 20
-        if: ${{ success() && steps.db_history_check.outputs.complete != 'true' && needs.ingest.result == 'success' }}
-        with:
-          name: fr-current-raw-metadata
-          run-id: ${{ needs.ingest.outputs.raw_run_id || github.run_id }}
-          github-token: ${{ github.token }}
-          path: data/db-inputs/current
-      - uses: actions/download-artifact@v4
-        timeout-minutes: 20
-        if: ${{ success() && steps.db_history_check.outputs.complete != 'true' && needs.ingest.result == 'success' }}
-        with:
-          name: fr-current-raw
-          run-id: ${{ needs.ingest.outputs.raw_run_id || github.run_id }}
-          github-token: ${{ github.token }}
-          path: data/db-inputs/current
-      - uses: actions/download-artifact@v4
-        timeout-minutes: 20
-        if: ${{ success() && steps.db_history_check.outputs.complete != 'true' && needs.db_plan.outputs.needs_raw_index == 'true' }}
-        with:
-          pattern: frt-hf-index-*
-          path: data/db-inputs/legacy
-          merge-multiple: false
-      - name: 準備執行中 Artifact 上傳器
-        if: ${{ success() && steps.db_history_check.outputs.complete != 'true' }}
-        run: npm install --prefix .github/actions/fr-dynamic-crawl --no-save --ignore-scripts @actions/artifact@2.3.2
-      - name: 動態領取、讀取本機 Artifact、分批確認成果直到全池完成
-        if: ${{ success() && steps.db_history_check.outputs.complete != 'true' }}
-        uses: ./.github/actions/fr-dynamic-crawl
-        with:
-          phase: db
-          index: ${{ matrix.index }}
+    permissions:
+      contents: write
+      actions: read
+      id-token: write
+    uses: ./.github/workflows/pool-worker.yml
+    with:
+      phase: db
+      index: ${{ matrix.index }}
+      wave: 0
+      resume_run: ${{ (inputs.mode == 'resume' || inputs.mode == 'resume_db16') && inputs.source_run_id || '' }}
+      history_run: ${{ needs.db_plan.outputs.history_run_id || github.run_id }}
+      raw_run: ${{ needs.ingest.outputs.raw_run_id || github.run_id }}
+      has_current_raw: ${{ needs.ingest.result == 'success' }}
+      has_legacy_index: ${{ needs.db_plan.outputs.needs_raw_index == 'true' }}
 
   db_recovery_plan:
     name: 只補失敗、未提交的店家
@@ -781,6 +706,10 @@ jobs:
       FR_RUNNER_POOL_FILE: data/pool.sqlite
       FR_DB_WAVE: '2'
       FR_RUNNER_POOL_JOB_PREFIX: '接手 DB 工作機 '
+      FR_RUNNER_POOL_REPLACEMENT: '1'
+      FR_RUNNER_POOL_GENERATIONS: '16'
+      FR_RUNNER_POOL_CANDIDATES: '240'
+      FR_RUNNER_POOL_DIRECT_ONLY: '1'
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -800,94 +729,33 @@ jobs:
           index: 0
 
   db_recovery_workers:
-    name: 接手 DB 工作機 ${{ matrix.index }}｜只補店家任務
+    name: "接手 DB 工作機 ${{ matrix.index }}"
     needs: [db_seed, db_recovery_plan, db_plan, ingest]
     if: ${{ !cancelled() && needs.db_seed.result == 'success' && needs.db_recovery_plan.result == 'success' && needs.db_recovery_plan.outputs.active == 'true' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 350
     strategy:
       fail-fast: false
       max-parallel: 15
       matrix:
         index: [1,2,3,4,5,6,7,8,9,10,11,12,13,14,15]
-    env:
-      FR_DB_LOCAL_ONLY: '1'
-      INDEX: ${{ matrix.index }}
-      FR_DB_WAVE: '2'
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
-      - run: python3 -m pip install -r requirements.txt
-      - name: 下載本次共用 DB 計畫
-        timeout-minutes: 5
-        uses: actions/download-artifact@v4
-        with:
-          name: frt-db-seeded-plan
-          path: data/frt-input
-      - name: 下載歷史 DB Artifact（單次最多 20 分鐘）
-        id: db_history_first
-        timeout-minutes: 20
-        continue-on-error: true
-        uses: actions/download-artifact@v4
-        with:
-          name: fr-db-historical-inputs
-          run-id: ${{ needs.db_plan.outputs.history_run_id || github.run_id }}
-          github-token: ${{ github.token }}
-          path: data/db-inputs/history
-      - name: 歷史下載失敗時清除部分資料並重試
-        id: db_history_check
-        if: ${{ !cancelled() && steps.db_history_first.outcome != 'success' }}
-        run: |
-          rm -rf -- data/db-inputs/history
-          echo "complete=false" >> "$GITHUB_OUTPUT"
-      - name: 重試歷史 DB Artifact（最多一次，20 分鐘）
-        if: ${{ !cancelled() && steps.db_history_first.outcome != 'success' && steps.db_history_check.outputs.complete == 'false' }}
-        timeout-minutes: 20
-        uses: actions/download-artifact@v4
-        with:
-          name: fr-db-historical-inputs
-          run-id: ${{ needs.db_plan.outputs.history_run_id || github.run_id }}
-          github-token: ${{ github.token }}
-          path: data/db-inputs/history
-      - uses: actions/download-artifact@v4
-        timeout-minutes: 20
-        if: ${{ success() && steps.db_history_check.outputs.complete != 'true' && needs.ingest.result == 'success' }}
-        with:
-          name: fr-current-raw-metadata
-          run-id: ${{ needs.ingest.outputs.raw_run_id || github.run_id }}
-          github-token: ${{ github.token }}
-          path: data/db-inputs/current
-      - uses: actions/download-artifact@v4
-        timeout-minutes: 20
-        if: ${{ success() && steps.db_history_check.outputs.complete != 'true' && needs.ingest.result == 'success' }}
-        with:
-          name: fr-current-raw
-          run-id: ${{ needs.ingest.outputs.raw_run_id || github.run_id }}
-          github-token: ${{ github.token }}
-          path: data/db-inputs/current
-      - uses: actions/download-artifact@v4
-        timeout-minutes: 20
-        if: ${{ success() && steps.db_history_check.outputs.complete != 'true' && needs.db_plan.outputs.needs_raw_index == 'true' }}
-        with:
-          pattern: frt-hf-index-*
-          path: data/db-inputs/legacy
-          merge-multiple: false
-      - name: 準備執行中 Artifact 上傳器
-        if: ${{ success() && steps.db_history_check.outputs.complete != 'true' }}
-        run: npm install --prefix .github/actions/fr-dynamic-crawl --no-save --ignore-scripts @actions/artifact@2.3.2
-      - name: 動態領取、讀取本機 Artifact、分批確認成果直到全池完成
-        if: ${{ success() && steps.db_history_check.outputs.complete != 'true' }}
-        uses: ./.github/actions/fr-dynamic-crawl
-        with:
-          phase: db
-          index: ${{ matrix.index }}
+    permissions:
+      contents: write
+      actions: read
+      id-token: write
+    uses: ./.github/workflows/pool-worker.yml
+    with:
+      phase: db
+      index: ${{ matrix.index }}
+      wave: 2
+      resume_run: ${{ (inputs.mode == 'resume' || inputs.mode == 'resume_db16') && inputs.source_run_id || '' }}
+      history_run: ${{ needs.db_plan.outputs.history_run_id || github.run_id }}
+      raw_run: ${{ needs.ingest.outputs.raw_run_id || github.run_id }}
+      has_current_raw: ${{ needs.ingest.result == 'success' }}
+      has_legacy_index: ${{ needs.db_plan.outputs.needs_raw_index == 'true' }}
 
   db_merge:
     name: DB 16｜驗收、合併、壓縮及 HF 發布
     needs: [db_plan, db_seed, db_workers, db_recovery_plan, db_recovery_workers, db_recovery_coordinator]
-    if: ${{ !cancelled() && ((github.event_name == 'workflow_dispatch' && inputs.mode == 'resume_db16') || (needs.db_plan.result == 'success' && needs.db_plan.outputs.active == 'true' && needs.db_seed.result == 'success' && needs.db_recovery_plan.result == 'success' && (needs.db_recovery_plan.outputs.active == 'false' || needs.db_recovery_workers.result == 'success'))) }}
+    if: ${{ !cancelled() && ((github.event_name == 'workflow_dispatch' && inputs.mode == 'resume_db16') || (needs.db_plan.result == 'success' && needs.db_plan.outputs.active == 'true' && needs.db_seed.result == 'success' && needs.db_recovery_plan.result == 'success' && (needs.db_recovery_plan.outputs.active == 'false' || (needs.db_recovery_plan.outputs.active == 'true' && (needs.db_recovery_workers.result == 'success' || needs.db_recovery_workers.result == 'failure'))))) }}
     concurrency:
       group: foodradar-database-publisher
       cancel-in-progress: false
@@ -929,8 +797,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: python scripts/load_runner_pool.py --phase db --output data/pool.sqlite --source-run "${{ inputs.mode == 'resume_db16' && inputs.source_run_id || github.run_id }}"
-      - name: 只接續模式核對完整且持久化的店家登記
-        if: ${{ inputs.mode == 'resume_db16' }}
+      - name: 核對完整且持久化的店家登記（接續或有工作機失敗）
+        if: ${{ inputs.mode == 'resume_db16' || needs.db_workers.result == 'failure' || needs.db_recovery_workers.result == 'failure' }}
         timeout-minutes: 5
         run: |
           PYTHONPATH=src python - <<'PY'
