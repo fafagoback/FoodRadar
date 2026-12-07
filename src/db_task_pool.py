@@ -1,7 +1,7 @@
 """Second-stage, store-only DB task pool. Separate from the UE crawler pool.
 
-All requests are signed with the short-lived GitHub Actions OIDC token.
-The Supabase Edge Function selects FR/FRT by the repository's signed identity.
+Production uses the shared GitHub runner pool. The old HTTP shape is retained
+only for isolated transport tests; it has no real service endpoint.
 """
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ import uuid
 from oidc_rpc import OIDCRpcClient
 from pool_identity import identity,pool_args
 
-ENDPOINT = "https://unapiwajmgqqtdkixaab.supabase.co/functions/v1/foodradar-db-pool"
+ENDPOINT = "https://pool-test.invalid/foodradar-db-pool"
 AUDIENCE = "foodradar:db-pool"
 
 

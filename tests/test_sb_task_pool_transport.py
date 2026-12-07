@@ -10,6 +10,19 @@ from sb_task_pool import SupabaseQueue
 
 
 class ReusablePoolTransportTests(unittest.TestCase):
+    def test_legacy_transport_cannot_access_a_real_service(self):
+        from oidc_rpc import OIDCRpcClient, OfflinePoolSession
+        from db_task_pool import DBTaskPool
+        q = SupabaseQueue(None, "123")
+        d = DBTaskPool()
+        for client in (q._rpc_client, d._rpc_client):
+            self.assertTrue(client.endpoint.startswith("https://pool-test.invalid/"))
+            self.assertIsInstance(client.http, OfflinePoolSession)
+            with self.assertRaisesRegex(RuntimeError, "舊工作池已停用"):
+                client.http.post(client.endpoint)
+        with self.assertRaisesRegex(RuntimeError, "禁止使用遠端舊工作池"):
+            OIDCRpcClient("https://example.com/functions/v1/pool", "test", label="test")
+
     def test_roster_proof_uses_one_small_request_and_fails_closed(self):
         q = SupabaseQueue(None, "123")
         ids = ["b", "a"]

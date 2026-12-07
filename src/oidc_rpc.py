@@ -30,8 +30,14 @@ def fetch_oidc_token(audience: str, timeout: int = 15) -> str:
         return json.load(response)["value"]
 
 
+class OfflinePoolSession:
+    """A fail-closed stub: legacy transport tests may inject a fake response."""
+    def post(self, *args, **kwargs):
+        raise RuntimeError("舊工作池已停用，正式流程必須使用 GitHub runner 工作池")
+
+
 class OIDCRpcClient:
-    """Thread-safe OIDC-authenticated HTTP JSON RPC client with exponential backoff."""
+    """Offline-only compatibility transport for the original retry contract."""
 
     def __init__(
         self,
@@ -45,10 +51,12 @@ class OIDCRpcClient:
     ):
         import requests
 
+        if urllib.parse.urlparse(endpoint).hostname != "pool-test.invalid":
+            raise RuntimeError("禁止使用遠端舊工作池；請使用 GitHub runner 工作池")
         self.endpoint = endpoint
         self.audience = audience
         self.label = label
-        self.http = session or requests.Session()
+        self.http = session if session is not None else OfflinePoolSession()
         self.timeout = timeout
         self.send_json = send_json
         self.lock = threading.RLock()

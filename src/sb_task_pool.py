@@ -1,4 +1,4 @@
-"""Run-scoped Supabase task pool. No raw bodies or thread-learning state."""
+"""Shared GitHub runner crawl pool; legacy HTTP shape is offline-test-only."""
 from __future__ import annotations
 
 import datetime
@@ -25,7 +25,7 @@ def pool_identity_for_project(repo=None):
     if project not in resources or config["hf_repo_id"] != resources[project][0]:
         raise ValueError("Invalid project/pool configuration")
     _, endpoint, audience = resources[project]
-    return "https://unapiwajmgqqtdkixaab.supabase.co/functions/v1/" + endpoint, audience
+    return "https://pool-test.invalid/" + endpoint, audience
 
 
 class SupabaseQueue:
@@ -42,7 +42,7 @@ class SupabaseQueue:
             self._rpc_client = OIDCRpcClient(
                 endpoint,
                 audience,
-                label="SB pool",
+                label="Offline crawl pool",
                 timeout=20,
                 send_json=False,
             )
