@@ -32,6 +32,16 @@ class RunnerPoolWorkflowTests(unittest.TestCase):
             self.assertEqual(j[key]["env"]["FR_RUNNER_POOL_GENERATIONS"],"16")
             self.assertEqual(j[worker]["with"]["phase"],phase)
             self.assertEqual(j[worker]["with"]["wave"],wave)
+        if (root/"frt/bootstrap.py").exists():
+            plan=j["crawl_recovery_plan"]
+            self.assertEqual(set(plan["needs"]),{"discover_once","crawl_coordinator","crawl_shard"})
+            self.assertIn("runner_pool.recovery_plan",str(plan["steps"]))
+            self.assertIn("crawl_recovery_plan",j["crawl_recovery_coordinator"]["needs"])
+            self.assertIn("crawl_recovery_plan",j["crawl_recovery_workers"]["needs"])
+            self.assertEqual(j["crawl_recovery_workers"]["with"]["wave"],"1")
+            self.assertEqual(j["crawl_recovery_workers"]["strategy"]["max-parallel"],"15")
+            self.assertIn("crawl_recovery_workers",j["ingest"]["needs"])
+            self.assertIn("crawl_recovery_coordinator",j["ingest"]["needs"])
         reusable=root/".github/workflows/pool-worker.yml"
         if not reusable.exists():reusable=root/"frt/.upstream-workflows/pool-worker.yml"
         chain=yaml.load(reusable.read_text(),Loader=yaml.BaseLoader)

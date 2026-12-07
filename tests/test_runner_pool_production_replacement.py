@@ -58,3 +58,22 @@ class ProductionReplacementTests(unittest.TestCase):
                 self.assertEqual(p.recover_verified([{**row,"result":{"artifact_id":456,"batch_name":"stale"}}]),0)
                 self.assertEqual(p.status(),{"completed":1,"pending":1})
             finally:p.db.close()
+
+    def test_same_run_recovery_preserves_committed_and_retry_budget(self):
+        from runner_pool.recovery_plan import prepare
+        with tempfile.TemporaryDirectory() as tmp:
+            p=Pool(Path(tmp)/"pool.sqlite","123",1,"crawl")
+            try:
+                p.dispatch(0,"seed","seed",{"rows":[{"sid":"a"},{"sid":"b"}],"epoch":"e","source_sha":"s"})
+                first=p.dispatch(1,"a","claim",{"worker":1})["claimed"]
+                second=p.dispatch(2,"b","claim",{"worker":2})["claimed"]
+                self.assertEqual(first["retry_count"],1)
+                def recover(pool):
+                    return pool.recover_verified([{"sid":first["task_key"],"worker":1,"owner":"test","token":first["lease_token"],"result":{"artifact_id":1,"batch_name":"test"}}])
+                result=prepare(p,recover=recover)
+                self.assertEqual(result["status"],{"completed":1,"pending":1})
+                self.assertTrue(result["active"])
+                retry=p.dispatch(2,"again","claim",{"worker":2})["claimed"]
+                self.assertEqual(retry["task_key"],second["task_key"])
+                self.assertEqual(retry["retry_count"],1)
+            finally:p.db.close()

@@ -62,10 +62,11 @@ def run_replacement(phase,pool,prefix,run_id,attempt,workers,deadline_seconds):
     total=sum(pool.status().values());last_checkpoint=start;last_jobs=0;sequence=0;final_saved=False;last_progress=None
     final_at=None
     try:
-        recovery=int(os.environ.get("GITHUB_RUN_ATTEMPT","1"))>1 or (phase=="db" and os.environ.get("FR_DB_WAVE")=="2")
+        recovery=int(os.environ.get("GITHUB_RUN_ATTEMPT","1"))>1 or int(os.environ.get("FR_CRAWL_WAVE" if phase=="crawl" else "FR_DB_WAVE","0"))>0
         if recovery:
             from .recover_artifacts import reconcile
-            reconcile(pool)
+            if os.environ.get("FR_RUNNER_POOL_PREPARED")!="1" or int(os.environ.get("GITHUB_RUN_ATTEMPT","1"))>1:
+                reconcile(pool)
             # Infrastructure failure must not consume the store's API retry budget.
             for slot in range(1,workers+1):
                 pool.dispatch(0,uuid.uuid4().hex,"requeue_worker",{"worker":slot})

@@ -17,7 +17,7 @@ def crawl_rows(archive,names,pool,artifact,wanted,state,root):
         writer.finalize()
     return [{"sid":s["store_uuid"],"worker":worker+1,"owner":manifest["owner"],"token":records[s["store_uuid"]],
              "result":{"artifact_id":int(artifact["id"]),"batch_name":artifact["name"]}}
-            for s in stores if s.get("success") is True and s["store_uuid"] in wanted]
+            for s in stores if s["store_uuid"] in wanted]
 
 def db_rows(archive,names,pool,artifact,wanted,plan):
     from datetime import datetime
