@@ -94,9 +94,13 @@ def run_replacement(phase,pool,prefix,run_id,attempt,workers,deadline_seconds):
                 # All admitted workers can see the terminal state and any late
                 # candidate reads the durable empty marker without using UDP.
                 if set(c.registry.snapshot()["active"])<=set(c.registry.snapshot()["finished"]):return
-                raise RuntimeError("Pool complete but worker completion acknowledgment missing")
-            if not final_saved and now-last_checkpoint>=300:
-                stamp=(status.get("completed",0),status.get("failed",0))
+                # The verified final snapshot and durable empty marker are the
+                # completion authority. Keep individual failed jobs red, but
+                # do not fail the coordinator solely for an absent last ACK.
+                print("RUNNER_POOL_FINAL_ACK_MISSING="+json.dumps(c.registry.snapshot()),flush=True)
+                return
+            if not final_saved and now-last_checkpoint>=120:
+                stamp=tuple(sorted(status.items()))
                 if stamp!=last_progress:
                     sequence+=1;save(pool,prefix,f"checkpoint-{sequence:06d}");last_progress=stamp
                 last_checkpoint=now

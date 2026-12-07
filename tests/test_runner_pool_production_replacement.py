@@ -37,3 +37,11 @@ class ProductionReplacementTests(unittest.TestCase):
         stdout="爬蟲工作機 1 / 第 1 台\tcompleted\tfailure\n爬蟲工作機 1 / 第 2 台\tin_progress\t\nDB 工作機 1 / 第 1 台\tcompleted\tsuccess\n"
         with patch.dict(os.environ,{"GH_TOKEN":"x","GITHUB_REPOSITORY":"x/y","GITHUB_RUN_ID":"123"}),patch("runner_pool.service.subprocess.run",return_value=SimpleNamespace(returncode=0,stdout=stdout)):
             self.assertEqual(replacement_jobs("爬蟲工作機 "),{(1,1):("completed","failure"),(1,2):("in_progress","")})
+
+    def test_recovery_accepts_replacement_job_name_and_original_attempt(self):
+        from stream_ingest import recovery_evidence
+        from types import SimpleNamespace
+        run={"status":"completed","conclusion":"failure","head_branch":"main","path":".github/workflows/crawl.yml","head_sha":"abc"}
+        jobs=[{"name":"全台店家去重","conclusion":"success","run_attempt":2,"started_at":"2026-12-07T00:00:00Z","completed_at":"2026-12-07T00:01:00Z"},{"name":"爬蟲工作機 1 / 第 2 台","conclusion":"success","completed_at":"2026-12-07T00:02:00Z"}]
+        gh=SimpleNamespace(get=lambda _:run,pages=lambda *_:jobs)
+        self.assertEqual(recovery_evidence(gh,"123")[:3],("abc",2,"20261207080200"))

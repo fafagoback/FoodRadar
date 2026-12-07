@@ -116,11 +116,11 @@ def recovery_evidence(gh, run_id):
     if ingest:
         stamp=min(j["started_at"] for j in ingest)
     else:
-        completed=[j["completed_at"] for j in jobs if (re.fullmatch(r"爬蟲工作機 \d+",j["name"]) or j["name"].startswith("接手 01")) and j.get("conclusion") in ("success","failure","cancelled","timed_out") and j.get("completed_at")]
+        completed=[j["completed_at"] for j in jobs if (re.fullmatch(r"爬蟲工作機 \d+(?: / 第 \d+ 台)?",j["name"]) or j["name"].startswith("接手 01")) and j.get("conclusion") in ("success","failure","cancelled","timed_out") and j.get("completed_at")]
         if not completed:raise ValueError("No completed crawler timestamp")
         stamp=max(completed)
     batch=datetime.fromisoformat(stamp.replace("Z","+00:00")).astimezone(TW).strftime("%Y%m%d%H%M%S")
-    return run["head_sha"],1,batch,first["started_at"],first["completed_at"]
+    return run["head_sha"],int(first.get("run_attempt") or 1),batch,first["started_at"],first["completed_at"]
 
 
 def select_feed_artifact(artifacts, *, epoch=None, started_at=None, completed_at=None):
@@ -281,23 +281,29 @@ def run(source_run_id=None):
     if not source_run.isdigit():
         raise ValueError("Invalid source run ID")
     gh = GitHubSource(os.environ["GITHUB_REPOSITORY"], os.environ["GH_TOKEN"])
+    snapshot_attempt = None
+    if os.environ.get("FR_QUEUE_BACKEND") == "runner":
+        from runner_pool.service import file_identity
+        snapshot_run, snapshot_attempt, snapshot_phase = file_identity(os.environ["FR_RUNNER_POOL_FILE"])
+        if snapshot_run != source_run or snapshot_phase != "crawl":
+            raise ValueError("Wrong crawl recovery snapshot identity")
     if reuse:
         sha, attempt, batch, discovery_start, discovery_end = recovery_evidence(gh, source_run)
         from sb_task_pool import SupabaseQueue
-        state = SupabaseQueue(ROOT,source_run,1).read()
-        attempt=1
+        attempt = snapshot_attempt if snapshot_attempt is not None else attempt
+        state = SupabaseQueue(ROOT,source_run,attempt).read()
         if state["run_id"]!=source_run or state["source_sha"]!=sha:
             raise ValueError("Original crawl task pool no longer available; use explicit replay instead")
     else:
         from pool_identity import identity
-        sha, attempt = os.environ["GITHUB_SHA"], identity()[1]
+        sha, attempt = os.environ["GITHUB_SHA"], snapshot_attempt if snapshot_attempt is not None else identity()[1]
         jobs = gh.pages("/actions/runs/" + source_run + "/jobs?filter=all", "jobs")
         ingest_jobs = [j for j in jobs if j["name"].startswith(("第十六台", "16｜")) and j.get("started_at")]
         if not ingest_jobs:
             raise ValueError("Cannot establish immutable Raw batch timestamp")
         batch = datetime.fromisoformat(min(j["started_at"] for j in ingest_jobs).replace("Z", "+00:00")).astimezone(TW).strftime("%Y%m%d%H%M%S")
         # Read the only live store roster before selecting any GitHub artifact.
-        state = runtime_queue().read()
+        state = runtime_queue({"pool_run_id": source_run, "pool_attempt": attempt}).read()
         if state["run_id"] != source_run or state["source_sha"] != sha:
             raise ValueError("SB task pool belongs to another crawl")
     ingest_started=time.monotonic()
