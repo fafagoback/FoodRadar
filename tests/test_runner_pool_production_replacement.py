@@ -45,3 +45,16 @@ class ProductionReplacementTests(unittest.TestCase):
         jobs=[{"name":"全台店家去重","conclusion":"success","run_attempt":2,"started_at":"2026-12-07T00:00:00Z","completed_at":"2026-12-07T00:01:00Z"},{"name":"爬蟲工作機 1 / 第 2 台","conclusion":"success","completed_at":"2026-12-07T00:02:00Z"}]
         gh=SimpleNamespace(get=lambda _:run,pages=lambda *_:jobs)
         self.assertEqual(recovery_evidence(gh,"123")[:3],("abc",2,"20261207080200"))
+
+    def test_verified_artifact_recovery_does_not_replace_committed_result(self):
+        from runner_pool.recover_artifacts import digest
+        self.assertEqual(len(digest(b"receipt")),64)
+        with tempfile.TemporaryDirectory() as tmp:
+            p=Pool(Path(tmp)/"pool.sqlite","123",1,"crawl")
+            try:
+                p.dispatch(0,"seed","seed",{"rows":[{"sid":"a"},{"sid":"b"}],"epoch":"e","source_sha":"s"})
+                row={"sid":"a","worker":1,"owner":"worker","token":"a"*32,"result":{"artifact_id":123,"batch_name":"verified"}}
+                self.assertEqual(p.recover_verified([row]),1)
+                self.assertEqual(p.recover_verified([{**row,"result":{"artifact_id":456,"batch_name":"stale"}}]),0)
+                self.assertEqual(p.status(),{"completed":1,"pending":1})
+            finally:p.db.close()

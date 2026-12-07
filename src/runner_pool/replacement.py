@@ -135,7 +135,8 @@ class Worker:
         if pool_empty(self.prefix):return False
         self.node=Peer(self.physical,self.scope,Path(tempfile.mkdtemp(prefix="fr-replace-worker-")))
         publish_signal(self.prefix,self.physical,self.node.dir)
-        deadline=time.monotonic()+60
+        recovery=int(os.getenv("GITHUB_RUN_ATTEMPT","1"))>1 or os.getenv("FR_DB_WAVE")=="2"
+        deadline=time.monotonic()+(900 if recovery else 60)
         while time.monotonic()<deadline:
             try:
                 if recover_signal(self.prefix,0,self.node.dir):break

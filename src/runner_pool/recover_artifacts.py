@@ -23,7 +23,7 @@ def db_rows(archive,names,pool,artifact,wanted,plan):
     from datetime import datetime
     import sys
     sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"fr_db"))
-    from retention import retention_cutoff
+    from price_retention import retention_cutoff
     name=artifact["name"];meta=json.loads(archive.read("finalize.json"))
     if names!={"finalize.json","stores.jsonl.zst","state.frames.zst"} or meta.get("artifact")!=name or meta.get("source_run_id")!=pool.run or meta.get("failed"):
         raise ValueError("Invalid recovered DB artifact")
