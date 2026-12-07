@@ -21,14 +21,19 @@ AUDIENCE = "foodradar:db-pool"
 class DBTaskPool:
     def __init__(self, session=None, plan=None):
         self.pool_identity=identity(plan) if os.environ.get("GITHUB_RUN_ID") else None
-        self._rpc_client = OIDCRpcClient(
-            ENDPOINT,
-            AUDIENCE,
-            label="DB task pool",
-            session=session,
-            timeout=25,
-            send_json=True,
-        )
+        if os.environ.get("FR_QUEUE_BACKEND") == "runner":
+            from runner_pool.runtime import RunnerRpcClient
+            if not self.pool_identity:raise ValueError("Runner pool requires immutable run identity")
+            self._rpc_client = RunnerRpcClient("db", *self.pool_identity)
+        else:
+            self._rpc_client = OIDCRpcClient(
+                ENDPOINT,
+                AUDIENCE,
+                label="DB task pool",
+                session=session,
+                timeout=25,
+                send_json=True,
+            )
         self.http = self._rpc_client.http
 
     @property

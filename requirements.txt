@@ -9,3 +9,4 @@ beautifulsoup4>=4.12,<5
 
 shapely>=2.0,<3
 indexed_gzip>=1.8,<2
+cryptography>=42,<47

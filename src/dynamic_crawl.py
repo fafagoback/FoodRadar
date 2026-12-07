@@ -29,9 +29,9 @@ HELPER = ROOT / ".github/actions/fr-dynamic-crawl/artifact.cjs"
 
 
 def runtime_queue(document=None):
-    # Every production crawl must use the store-only Supabase task pool.
-    if os.environ.get("FR_QUEUE_BACKEND") != "sb":
-        raise RuntimeError("FR_QUEUE_BACKEND=sb is required for the production task pool")
+    # Explicitly selected transport; never silently fall back to a different pool.
+    if os.environ.get("FR_QUEUE_BACKEND") not in ("sb","runner"):
+        raise RuntimeError("FR_QUEUE_BACKEND must be sb or runner")
     from sb_task_pool import SupabaseQueue
     from pool_identity import identity
     run,attempt=identity(document)

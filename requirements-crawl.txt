@@ -3,3 +3,4 @@ huggingface_hub>=0.30,<2
 
 shapely>=2.0,<3
 zstandard>=0.23,<1
+cryptography>=42,<47

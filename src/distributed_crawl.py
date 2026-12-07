@@ -264,7 +264,7 @@ def save_shared_discovery(config: dict, root: Path = ROOT, dynamic=False):
         "feed_pages": pages, "stores": [stores[sid] for sid in sorted(stores)],
         "raw_checksums": bodies, "discovery_coverage":coverage,
     }
-    if dynamic and os.environ.get("FR_QUEUE_BACKEND") == "sb":
+    if dynamic and os.environ.get("FR_QUEUE_BACKEND") in ("sb","runner"):
         manifest["roster_source"] = ROSTER_SOURCE
         manifest["run_attempt"] = int(os.environ.get("FR_POOL_ATTEMPT", "1"))
     path = folder / "discovery.json"

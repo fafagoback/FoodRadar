@@ -14,7 +14,7 @@ class PipelineWiringTests(unittest.TestCase):
         self.clean=load("fr-retention.yml")
     def test_three_formal_workflows_and_keepalive(self):
         names=sorted(p.name for p in (ROOT/".github/workflows").glob("*.yml"))
-        self.assertEqual([n for n in names if n != "fr-integration-tests.yml"],
+        self.assertEqual([n for n in names if n not in ("fr-integration-tests.yml","runner-pool-stress.yml")],
                          ["04_keepalive.yml","crawl.yml","fr-retention.yml","pages.yml"])
         keepalive=load("04_keepalive.yml")
         self.assertEqual(set(keepalive["jobs"]),{"keepalive"})
@@ -40,8 +40,7 @@ class PipelineWiringTests(unittest.TestCase):
     def test_fresh_crawl_starts_without_old_run_scan(self):
         steps=self.crawl["jobs"]["discover_once"]["steps"]
         self.assertEqual(steps[0]["uses"],"actions/checkout@v4")
-        self.assertEqual(steps[1]["run"],"python3 scripts/fr_clear_task_pool.py")
-        self.assertEqual(steps[1]["if"],"${{ github.run_attempt == 1 }}")
+        self.assertNotIn("fr_clear_task_pool.py",str(steps))
         self.assertNotIn("per_page=100",str(steps))
         self.assertNotIn("force-cancel",str(steps))
         self.assertEqual(self.crawl["concurrency"]["cancel-in-progress"],"false")
@@ -92,7 +91,7 @@ class PipelineWiringTests(unittest.TestCase):
 
     def test_db_failure_recovery_runs_only_after_original_15_end(self):
         jobs=self.crawl["jobs"]
-        self.assertEqual(jobs["db_recovery_plan"]["needs"],["db_seed","db_workers"])
+        self.assertEqual(jobs["db_recovery_plan"]["needs"],["db_seed","db_workers","db_coordinator"])
         self.assertIn("src/fr_db/recover_db.py",str(jobs["db_recovery_plan"]))
         self.assertEqual(set(jobs["db_recovery_workers"]["needs"]),{"db_seed","db_recovery_plan","db_plan","ingest"})
         self.assertEqual(jobs["db_recovery_workers"]["strategy"]["max-parallel"],"15")

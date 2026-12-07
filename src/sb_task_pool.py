@@ -4,6 +4,7 @@ from __future__ import annotations
 import datetime
 import hashlib
 import json
+import os
 from pathlib import Path
 import random
 import threading
@@ -33,13 +34,18 @@ class SupabaseQueue:
         self.attempt = int(attempt)
         endpoint,audience=pool_identity_for_project(repo)
         self.compact_seed_proof=audience=="foodradar-tw:task-pool"
-        self._rpc_client = OIDCRpcClient(
-            endpoint,
-            audience,
-            label="SB pool",
-            timeout=20,
-            send_json=False,
-        )
+        if os.environ.get("FR_QUEUE_BACKEND") == "runner":
+            from runner_pool.runtime import RunnerRpcClient
+            self._rpc_client = RunnerRpcClient("crawl", self.run_id, self.attempt)
+            self.compact_seed_proof = True
+        else:
+            self._rpc_client = OIDCRpcClient(
+                endpoint,
+                audience,
+                label="SB pool",
+                timeout=20,
+                send_json=False,
+            )
         self.lock = self._rpc_client.lock
         self.http = self._rpc_client.http
 

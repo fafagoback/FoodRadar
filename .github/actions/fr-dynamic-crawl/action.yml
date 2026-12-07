@@ -5,7 +5,7 @@ inputs:
     description: Worker index
     required: true
   phase:
-    description: crawl or db
+    description: crawl, db, pool-crawl or pool-db
     required: true
 runs:
   using: node20
