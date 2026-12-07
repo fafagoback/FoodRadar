@@ -1,4 +1,4 @@
-"""Production ingestion: read one worker ZIP at a time, never expand its Raw."""
+"""Production ingestion: verify worker ZIPs and combine immutable Raw frames."""
 from __future__ import annotations
 
 import argparse
@@ -28,7 +28,8 @@ from raw_io import digest_file, disk_report, safe_name
 
 
 class GitHubSource:
-    def __init__(self, repo, token):
+    def __init__(self, repo, token, gate=None):
+        self.gate = gate
         self.base = "https://api.github.com/repos/" + repo
         self.http = requests.Session()
         self.http.headers.update({"Authorization": "Bearer " + token,
@@ -51,10 +52,17 @@ class GitHubSource:
     @contextmanager
     def zip(self, artifact, directory):
         path = Path(directory) / (str(artifact["id"]) + ".zip")
-        for attempt in range(3):
+        attempts = 8 if self.gate is not None else 3
+        for attempt in range(attempts):
             try:
+                if self.gate is not None:
+                    self.gate.wait()
                 with self.http.get(self.base + "/actions/artifacts/" + str(artifact["id"]) + "/zip",
                                    stream=True, timeout=(30, 180)) as response:
+                    if self.gate is not None:
+                        from fr_db.download_db_artifacts import backoff, transient
+                        if transient(response):
+                            self.gate.pause(backoff(response, attempt))
                     response.raise_for_status()
                     with path.open("wb") as out:
                         for chunk in response.iter_content(chunk_size=1024 * 1024):
@@ -66,9 +74,9 @@ class GitHubSource:
                 break
             except (requests.RequestException, OSError):
                 path.unlink(missing_ok=True)
-                if attempt == 2:
+                if attempt == attempts - 1:
                     raise
-                time.sleep(2 ** attempt)
+                time.sleep(min(60, 2 ** attempt))
         try:
             with zipfile.ZipFile(path) as archive:
                 entries = [i for i in archive.infolist() if not i.is_dir()]
@@ -273,6 +281,77 @@ def prefer_final_metrics(summary, totals):
     return result
 
 
+def merge_parallel_workers(workers, state, accepted, writer, reports_dir, stage,
+                           owners, by_worker, checks_by_worker, parallelism):
+    """15 source groups download and validate independently, then write disjoint ranges."""
+    from concurrent.futures import ThreadPoolExecutor
+    from fr_db.download_db_artifacts import Gate
+    from parallel_raw_merge import active_seconds, append_verified_parts
+
+    gate = Gate()
+    groups = [[] for _ in range(15)]
+    for artifact in workers:
+        index = int(re.search(r"-(\d+)-w(\d+)$", artifact["name"]).group(1))
+        if not 0 <= index < 15:
+            raise ValueError("Invalid parallel worker index")
+        groups[index].append(artifact)
+
+    with tempfile.TemporaryDirectory(prefix="parallel-workers-", dir=stage) as scratch:
+        root = Path(scratch)
+
+        def merge_group(index):
+            directory = root / str(index)
+            directory.mkdir()
+            source = GitHubSource(os.environ["GITHUB_REPOSITORY"], os.environ["GH_TOKEN"], gate=gate)
+            intervals, stores, checks = [], [], {}
+            try:
+                with FramedRawWriter(directory / "part.frames.zst") as part:
+                    for artifact in groups[index]:
+                        start = time.monotonic()
+                        with source.zip(artifact, directory) as (archive, names):
+                            intervals.append((start, time.monotonic()))
+                            if artifact["name"] not in accepted:
+                                if json.loads(archive.read("batch.json")).get("records") != {}:
+                                    continue
+                            worker, rows, verified = read_worker(
+                                archive, names, state, artifact,
+                                accepted.get(artifact["name"], {}), part, reports_dir)
+                        if worker != index or set(checks).intersection(verified):
+                            raise ValueError("Duplicate response or invalid worker group")
+                        stores.extend(rows)
+                        checks.update(verified)
+                    sealed = part.finalize()
+                if part.checks != checks:
+                    raise ValueError("Parallel group response inventory mismatch")
+                return part, sealed["frames_sha256"], stores, checks, intervals
+            finally:
+                source.http.close()
+
+        started = time.monotonic()
+        with ThreadPoolExecutor(max_workers=parallelism) as pool:
+            results = list(pool.map(merge_group, range(15)))
+        # Resolve global duplicates and compare the complete central roster BEFORE writing.
+        for index, (part, digest, stores, checks, intervals) in enumerate(results):
+            for store in stores:
+                sid = store["store_uuid"]
+                if sid in owners:
+                    raise ValueError("Store was captured in more than one accepted artifact")
+                owners[sid] = index
+            by_worker[index].extend(stores)
+            checks_by_worker[index].update(checks)
+        if set(owners) != set(state["completed"]):
+            raise ValueError("Worker artifacts do not cover exactly the finalized store records")
+        append_verified_parts(writer, [(r[0], r[1]) for r in results], parallelism)
+        download_seconds = active_seconds([interval for r in results for interval in r[4]])
+        elapsed = time.monotonic() - started
+        print("爬蟲第16台平行彙整完成："
+              f"{parallelism} 路、{len(workers)} 份成果、{len(owners)} 間店，"
+              f"下載活動 {download_seconds:.1f} 秒，整體彙整 {elapsed:.1f} 秒", flush=True)
+        disk_report("parallel_workers_complete", stage, verified_stores=len(owners),
+                    raw_bytes=writer.raw_bytes, archive_bytes=writer._fp.tell())
+        return download_seconds
+
+
 def run(source_run_id=None):
     config = json.loads((ROOT / "config.json").read_text())
     current_run = os.environ["GITHUB_RUN_ID"]
@@ -382,27 +461,35 @@ def run(source_run_id=None):
                 writer.add_non_db(name,evidence.read(name),expected[name])
             checks_by_worker[0].update(expected)
         shutil.rmtree(discovery / "raw")
-        for a in workers:
-            download_started=time.monotonic()
-            with gh.zip(a, stage) as (z, names):
-                download_seconds+=time.monotonic()-download_started
-                # Empty artifacts still carry real timing and API evidence.
-                # Ignore stale recovery artifacts with unaccepted nonempty leases.
-                if a["name"] not in accepted:
-                    if json.loads(z.read("batch.json")).get("records") != {}:
-                        continue
-                worker, stores, checks = read_worker(z, names, state, a,
-                    accepted.get(a["name"], {}), writer, reports_dir)
-            for store in stores:
-                sid = store["store_uuid"]
-                if sid in owners:
-                    raise ValueError("Store was captured in more than one accepted artifact")
-                owners[sid] = worker
-            by_worker[worker].extend(stores)
-            checks_by_worker[worker].update(checks)
-            disk_report("worker_complete", stage, worker=worker + 1,
-                        verified_stores=len(owners), raw_bytes=writer.raw_bytes,
-                        archive_bytes=archive_path.stat().st_size)
+        parallelism = int(os.getenv("FR_INGEST_PARALLEL_WORKERS", "1"))
+        if not 1 <= parallelism <= 15:
+            raise ValueError("Invalid Raw ingestion parallelism")
+        if parallelism > 1:
+            download_seconds += merge_parallel_workers(
+                workers, state, accepted, writer, reports_dir, stage, owners,
+                by_worker, checks_by_worker, parallelism)
+        else:
+            for a in workers:
+                download_started=time.monotonic()
+                with gh.zip(a, stage) as (z, names):
+                    download_seconds+=time.monotonic()-download_started
+                    # Empty artifacts still carry real timing and API evidence.
+                    # Ignore stale recovery artifacts with unaccepted nonempty leases.
+                    if a["name"] not in accepted:
+                        if json.loads(z.read("batch.json")).get("records") != {}:
+                            continue
+                    worker, stores, checks = read_worker(z, names, state, a,
+                        accepted.get(a["name"], {}), writer, reports_dir)
+                for store in stores:
+                    sid = store["store_uuid"]
+                    if sid in owners:
+                        raise ValueError("Store was captured in more than one accepted artifact")
+                    owners[sid] = worker
+                by_worker[worker].extend(stores)
+                checks_by_worker[worker].update(checks)
+                disk_report("worker_complete", stage, worker=worker + 1,
+                            verified_stores=len(owners), raw_bytes=writer.raw_bytes,
+                            archive_bytes=archive_path.stat().st_size)
         if set(owners) != set(state["completed"]):
             raise ValueError("Worker artifacts do not cover exactly the finalized store records")
         # Failed stores get explicit manifest entries, never fabricated HTTP bodies.
