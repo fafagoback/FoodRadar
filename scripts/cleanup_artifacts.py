@@ -101,12 +101,29 @@ def active_deploy():
                 return True
     return False
 
+def parent_waits_for_cleanup(run):
+    # A managed 01 pipeline retains its cross-batch lock while 03 runs. It
+    # is safe to exclude ONLY that exact parent after every writer has stopped.
+    parent=os.environ.get("FR_CLEANUP_PARENT_RUN","")
+    if (not parent.isdecimal() or str(run.get("id"))!=parent
+            or os.environ.get("GITHUB_REPOSITORY")!="fafagoback/FoodRadar-TW"
+            or run.get("head_branch")!="main" or run.get("event")!="workflow_dispatch"
+            or run.get("status")!="in_progress"):
+        return False
+    jobs=jobs_for(parent)
+    gates=[j for j in jobs if j.get("name")=="01｜SB 正式 SQL 完成後才啟動網站 02"]
+    merges=[j for j in jobs if j.get("name")=="DB 16｜驗收、合併、直接發布 SB"]
+    return (len(gates)==1 and gates[0].get("status")=="in_progress"
+            and len(merges)==1 and merges[0].get("conclusion")=="success"
+            and all(j.get("status")=="completed" for j in jobs if j is not gates[0]))
+
 def active_crawl():
     for status in ("queued", "in_progress", "waiting", "pending", "requested"):
         data = api(f"/actions/workflows/crawl.yml/runs?branch=main&status={status}&per_page=100")
-        if data is None or any(str(x["id"])!=os.environ.get("GITHUB_RUN_ID")
-                               for x in data.get("workflow_runs", [])):
-            return True
+        if data is None:return True
+        for run in data.get("workflow_runs", []):
+            if str(run["id"])!=os.environ.get("GITHUB_RUN_ID") and not parent_waits_for_cleanup(run):
+                return True
     return False
 
 def plan(artifacts, runs, get_jobs, busy):
