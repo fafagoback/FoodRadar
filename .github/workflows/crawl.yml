@@ -10,9 +10,6 @@ on:
       - 'config.json'
       - 'requirements*.txt'
       - '.github/workflows/crawl.yml'
-  schedule:
-    # Asia/Taipei 06:30 and 18:30 daily; GitHub schedules use UTC.
-    - cron: '30 10,22 * * *'
   workflow_dispatch:
     inputs:
       mode:

@@ -21,8 +21,8 @@ class PipelineWiringTests(unittest.TestCase):
         self.assertNotIn("push",keepalive["on"])
         self.assertNotIn("gh workflow run",str(keepalive["jobs"]))
     def test_scheduled_production_crawl_and_removed_lab(self):
-        self.assertEqual(set(self.crawl["on"]),{"workflow_dispatch","schedule","push"})
-        self.assertEqual(self.crawl["on"]["schedule"][0]["cron"],"30 10,22 * * *")
+        self.assertEqual(set(self.crawl["on"]),{"workflow_dispatch","push"})
+        self.assertNotIn("schedule",self.crawl["on"])
         self.assertNotIn("schedule",self.pages["on"])
         self.assertNotIn("db-lab",self.crawl["jobs"])
         self.assertNotIn("db-lab",self.pages["jobs"])
