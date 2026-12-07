@@ -18,7 +18,7 @@ class SupabaseThreadContract(unittest.TestCase):
         sys.path.insert(0,str(ROOT/"src"))
         from dynamic_crawl import runtime_queue
         with patch.dict(os.environ,{"FR_QUEUE_BACKEND":"git","GITHUB_RUN_ID":"test"}):
-            with self.assertRaisesRegex(RuntimeError,"FR_QUEUE_BACKEND=sb"):
+            with self.assertRaisesRegex(RuntimeError,"FR_QUEUE_BACKEND must be sb or runner"):
                 runtime_queue()
 
     def test_native_categories_not_enqueued(self):
