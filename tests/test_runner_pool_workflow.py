@@ -17,7 +17,12 @@ class RunnerPoolWorkflowTests(unittest.TestCase):
             self.assertIn(source,j[key]["needs"])
             self.assertNotIn(key,j[worker]["needs"])
             self.assertIn("pool-"+phase,str(j[key]["steps"]))
-            self.assertIn("-w"+wave+"-seed",str(j[key]["steps"]))
+            coordinator_steps=str(j[key]["steps"])
+            if (root/"frt/bootstrap.py").exists():
+                self.assertIn("load_runner_pool.py --phase "+phase,coordinator_steps)
+                self.assertIn("--wave "+wave,coordinator_steps)
+            else:
+                self.assertIn("-w"+wave+"-seed",coordinator_steps)
             self.assertIn("data/pool.sqlite",str(j[source]))
             self.assertEqual(j[worker]["strategy"]["max-parallel"],"15")
             self.assertEqual(j[worker]["strategy"]["fail-fast"],"false")
