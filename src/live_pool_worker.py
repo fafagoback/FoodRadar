@@ -41,11 +41,27 @@ def execute(*,expected,threads,claim,pulse,process,publish,retry,stop_claim=lamb
     started=time.monotonic();idle=0.;claim_seconds=0.;peak_active=0
     pulse_healthy=True;last_good_pulse=started;claim_failure_since=None
     upload_failure_since=None;next_upload=0.
+    retry_queue=deque();retry_failure_since=None;next_retry=0.
     # Publish in a separate thread so it does not block the eight compute slots.
     with ThreadPoolExecutor(max_workers=threads) as workers,ThreadPoolExecutor(max_workers=1) as uploader:
         helpers=IdleHelpers(workers)
         while True:
             now=time.monotonic()
+            # Retain an unsuccessful task's lease until its fenced retry
+            # notification is acknowledged. A temporary transport outage
+            # must not terminate the entire worker or discard other results.
+            if retry_queue and now>=next_retry:
+                lease,error=retry_queue[0]
+                try:retry(lease,error)
+                except RPCTransientError as exc:
+                    stamp=time.monotonic()
+                    if retry_failure_since is None:retry_failure_since=stamp
+                    if not rpc_grace_seconds or stamp-retry_failure_since>=rpc_grace_seconds:raise
+                    next_retry=stamp+rpc_retry_interval
+                    print("POOL_RETRY_DEGRADED="+json.dumps({"store":lease.get("sid"),"error":str(exc)[:300]}),flush=True)
+                else:
+                    retry_queue.popleft()
+                    retry_failure_since=None;next_retry=0.
             if upload is not None and upload.done():
                 try:
                     published+=upload.result()
@@ -66,7 +82,7 @@ def execute(*,expected,threads,claim,pulse,process,publish,retry,stop_claim=lamb
                     if allow_store_failures and ("HTTP 403" in str(exc) or "HTTP 401" in str(exc)):
                         raise
                     for lease,_ in upload_rows:
-                        retry(lease,exc)
+                        retry_queue.append((lease,exc))
                         failed+=1
                     print("POOL_PUBLISH_RETRY="+json.dumps({"rows":len(upload_rows),"error":str(exc)[:300]}),flush=True)
                 upload=None
@@ -75,11 +91,11 @@ def execute(*,expected,threads,claim,pulse,process,publish,retry,stop_claim=lamb
                 lease=active.pop(future)
                 try:result=future.result()
                 except Exception as exc:
-                    failed+=1;retry(lease,exc)
+                    failed+=1;retry_queue.append((lease,exc))
                     print("POOL_TASK_RETRY="+json.dumps({"store":lease.get("sid"),"error":str(exc)[:300]}),flush=True)
                 else:ready.append((lease,result))
             # Retain bounded local results; immediately refill free compute slots.
-            if len(active)<threads and len(ready)<batch_size*2 and not stop_claim() and pulse_healthy and now>=next_claim:
+            if len(active)<threads and len(ready)<batch_size*2 and not retry_queue and not stop_claim() and pulse_healthy and now>=next_claim:
                 # Freeze helper admission while reserving slots for real stores.
                 # Already-running helpers keep their slots until completion.
                 borrowed=helpers.configure(0)
@@ -133,7 +149,7 @@ def execute(*,expected,threads,claim,pulse,process,publish,retry,stop_claim=lamb
                 sequence+=1;last_flush=now
                 upload_rows=chunk
                 upload=uploader.submit(publish,sequence,chunk)
-            if pulse_healthy and status is not None and not active and not ready and not upload_rows and upload is None and int(status.get("completed",0))+int(status.get("failed",0))==expected:
+            if pulse_healthy and status is not None and not active and not ready and not retry_queue and not upload_rows and upload is None and int(status.get("completed",0))+int(status.get("failed",0))==expected:
                 terminal_failed=int(status.get("failed",0))
                 if terminal_failed and (not allow_store_failures or not failure_budget_allows(terminal_failed,expected)):
                     raise RuntimeError(f"Terminal task failures; preserve published checkpoints: {status}")

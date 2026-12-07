@@ -167,3 +167,30 @@ class LiveBarrierTests(unittest.TestCase):
             batch_size=1,pulse_interval=.01,rpc_grace_seconds=5.,rpc_retry_interval=.01)
         self.assertEqual(calls,[(1,("a",)),(1,("a",))])
         self.assertEqual(result["committed"],1)
+
+    def test_transient_retry_report_preserves_other_inflight_results(self):
+        state={"pending":2,"running":0,"completed":0,"failed":0}
+        pending=["bad","good"]; attempts={}; reports=[]; committed=[]
+        def claim(n):
+            rows=pending[:n];del pending[:n]
+            state["pending"]-=len(rows);state["running"]+=len(rows)
+            return [{"sid":sid} for sid in rows]
+        def process(lease):
+            sid=lease["sid"];attempts[sid]=attempts.get(sid,0)+1
+            if sid=="bad" and attempts[sid]==1:raise ValueError("first processing failure")
+            return sid
+        def retry(lease,error):
+            reports.append(lease["sid"])
+            if len(reports)==1:raise RPCTransientError("lost retry response")
+            pending.append(lease["sid"]);state["pending"]+=1;state["running"]-=1
+        def publish(seq,rows):
+            committed.extend(v for _,v in rows)
+            state["running"]-=len(rows);state["completed"]+=len(rows)
+            return len(rows)
+        out=execute(expected=2,threads=2,claim=claim,pulse=lambda:dict(state),
+            process=process,publish=publish,retry=retry,batch_size=1,
+            pulse_interval=.01,rpc_grace_seconds=5,rpc_retry_interval=.01)
+        self.assertEqual(reports,["bad","bad"])
+        self.assertCountEqual(committed,["good","bad"])
+        self.assertEqual(out["committed"],2)
+        self.assertEqual(out["retries"],1)
