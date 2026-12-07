@@ -62,7 +62,15 @@ def run_replacement(phase,pool,prefix,run_id,attempt,workers,deadline_seconds):
     total=sum(pool.status().values());last_checkpoint=start;last_jobs=0;sequence=0;final_saved=False;last_progress=None
     final_at=None
     try:
-        pool.dispatch(0,uuid.uuid4().hex,"requeue",{})
+        recovery=int(os.environ.get("GITHUB_RUN_ATTEMPT","1"))>1 or (phase=="db" and os.environ.get("FR_DB_WAVE")=="2")
+        if recovery:
+            from .recover_artifacts import reconcile
+            reconcile(pool)
+            # Infrastructure failure must not consume the store's API retry budget.
+            for slot in range(1,workers+1):
+                pool.dispatch(0,uuid.uuid4().hex,"requeue_worker",{"worker":slot})
+        else:
+            pool.dispatch(0,uuid.uuid4().hex,"requeue",{})
         c.start()
         print("RUNNER_POOL_READY="+json.dumps({"phase":phase,"tasks":total,"workers":workers,"reserved_generations":generations}),flush=True)
         while True:
@@ -86,7 +94,7 @@ def run_replacement(phase,pool,prefix,run_id,attempt,workers,deadline_seconds):
                         c.registry.retire(slot,gen,"worker job terminated")
                 if len(rows)==workers*generations and all(v[0]=="completed" for v in rows.values()):
                     if not final_saved:
-                        save(pool,prefix,"final")
+                        sequence+=1;save(pool,prefix,f"checkpoint-{sequence:06d}")
                         raise RuntimeError("All same-Run Runner slots exhausted; unfinished pool saved for recovery")
                     return
                 print("RUNNER_POOL_REPLACEMENT_STATUS="+json.dumps({"status":status,**snapshot}),flush=True)
@@ -105,7 +113,8 @@ def run_replacement(phase,pool,prefix,run_id,attempt,workers,deadline_seconds):
                     sequence+=1;save(pool,prefix,f"checkpoint-{sequence:06d}");last_progress=stamp
                 last_checkpoint=now
             if now-start>=deadline_seconds:
-                if not final_saved:save(pool,prefix,"final")
+                if not final_saved:
+                    sequence+=1;save(pool,prefix,f"checkpoint-{sequence:06d}")
                 raise TimeoutError("Runner pool deadline reached; snapshot retained")
             time.sleep(1)
     finally:

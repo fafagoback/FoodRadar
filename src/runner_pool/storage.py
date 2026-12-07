@@ -182,6 +182,24 @@ class Pool:
             if op=="cleanup" and db.execute("SELECT 1 FROM tasks WHERE status NOT IN ('completed','failed') LIMIT 1").fetchone():raise ValueError("incomplete pool")
             return {"deleted":db.execute("DELETE FROM tasks").rowcount}
         raise ValueError("unsupported pool operation "+op)
+    def recover_verified(self,rows):
+        """Coordinator-only, after full durable artifact verification and before admission.
+        Existing committed results always win; a stale artifact cannot replace one.
+        """
+        with self.lock:
+            self.db.execute("BEGIN IMMEDIATE")
+            try:
+                n=0
+                for row in rows:
+                    n+=self.db.execute("""UPDATE tasks SET status='completed',worker=?,owner=?,token=?,
+                        expires=NULL,tries=max(1,tries),result=?
+                        WHERE sid=? AND status IN ('pending','retry','running','local_done')""",
+                        (row["worker"],row.get("owner"),row["token"],encode(row["result"]),row["sid"])).rowcount
+                self.db.execute("COMMIT")
+                return n
+            except BaseException:
+                self.db.execute("ROLLBACK")
+                raise
     def backup(self,path,compact=False):
         with self.lock:
             dst=sqlite3.connect(path)
