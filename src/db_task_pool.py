@@ -156,8 +156,15 @@ class DBTaskPool:
     def status(self):
         return self.command("status")
 
-    def pulse(self,worker):
-        return self.command("control",action="pulse",worker=int(worker))
+    def pulse(self,worker,*,local_done=None):
+        args={"action":"pulse","worker":int(worker)}
+        if local_done:
+            args["observed_done"]=[{"task_key":l["sid"],"token":l["lease_token"],"success":True} for l in local_done]
+        return self.command("control",**args)
+
+    def claim_available(self,worker,slots):
+        """One RPC for currently idle slots, each lease still covers exactly one store."""
+        return self.command("exchange",worker=int(worker),slots=slots,finished=[],request_id=str(uuid.uuid4()))["claimed"]
 
     def retry_store(self,worker,store_uuid,token,reason):
         return self.command("control",action="retry",worker=int(worker),store_uuid=store_uuid,token=token,reason=str(reason)[:512])

@@ -33,9 +33,33 @@ class Pool:
         self.db.execute("INSERT OR IGNORE INTO meta VALUES('identity',?)",(ident,))
         if self.db.execute("SELECT value FROM meta WHERE key='identity'").fetchone()[0]!=ident:
             raise ValueError("pool identity mismatch")
+        # Rebuild once when opening a new/recovered snapshot. Transactional
+        # triggers maintain counts thereafter; heartbeats no longer scan tasks.
+        if "observed_ok" not in {r[1] for r in self.db.execute("PRAGMA table_info(tasks)")}:
+            self.db.execute("ALTER TABLE tasks ADD COLUMN observed_ok INTEGER")
+        self.db.executescript("""
+        CREATE TABLE IF NOT EXISTS task_counts(status TEXT NOT NULL,outcome INTEGER NOT NULL,n INTEGER NOT NULL,PRIMARY KEY(status,outcome));
+        DELETE FROM task_counts;
+        INSERT INTO task_counts SELECT status,coalesce(observed_ok,-1),count(*) FROM tasks GROUP BY status,coalesce(observed_ok,-1);
+        CREATE TRIGGER IF NOT EXISTS count_insert AFTER INSERT ON tasks BEGIN
+          INSERT INTO task_counts VALUES(new.status,coalesce(new.observed_ok,-1),1) ON CONFLICT(status,outcome) DO UPDATE SET n=n+1;
+        END;
+        CREATE TRIGGER IF NOT EXISTS count_delete AFTER DELETE ON tasks BEGIN
+          UPDATE task_counts SET n=n-1 WHERE status=old.status AND outcome=coalesce(old.observed_ok,-1);
+        END;
+        CREATE TRIGGER IF NOT EXISTS count_update AFTER UPDATE OF status,observed_ok ON tasks
+        WHEN old.status<>new.status OR old.observed_ok IS NOT new.observed_ok BEGIN
+          UPDATE task_counts SET n=n-1 WHERE status=old.status AND outcome=coalesce(old.observed_ok,-1);
+          INSERT INTO task_counts VALUES(new.status,coalesce(new.observed_ok,-1),1) ON CONFLICT(status,outcome) DO UPDATE SET n=n+1;
+        END;
+        """)
     def status(self):
         with self.lock:
-            return {r[0]:r[1] for r in self.db.execute("SELECT status,count(*) FROM tasks GROUP BY status")}
+            return {r[0]:r[1] for r in self.db.execute("SELECT status,sum(n) FROM task_counts GROUP BY status HAVING sum(n)>0")}
+    def progress_stats(self):
+        with self.lock:
+            rows=dict(self.db.execute("SELECT outcome,sum(n) FROM task_counts WHERE status IN ('local_done','completed') GROUP BY outcome"))
+            return {"success":rows.get(1,0),"failed_capture":rows.get(0,0),"unknown":rows.get(-1,0)}
     def worker_open(self,worker):
         with self.lock:
             return bool(self.db.execute("SELECT 1 FROM tasks WHERE worker=? AND status IN ('running','local_done') LIMIT 1",(worker,)).fetchone())
@@ -113,13 +137,20 @@ class Pool:
                 # Observational progress only: retain the same lease, owner, retry
                 # budget and final Artifact requirement. Stale/duplicate notices
                 # must never interrupt the heartbeat or revive completed tasks.
-                if self.phase=="crawl" and owner is not None:
+                if self.phase=="db" or owner is not None:
                     notices=a.get("observed_done",[])
                     if isinstance(notices,list):
                         for item in notices[:256]:
                             if not isinstance(item,dict) or not isinstance(item.get("task_key"),str) or not isinstance(item.get("token"),str):continue
-                            db.execute("UPDATE tasks SET status='local_done' WHERE sid=? AND worker=? AND token=? AND owner=? AND status='running' AND expires>?",
-                                       (item["task_key"],w,item["token"].replace("-",""),owner,now))
+                            outcome=item.get("success")
+                            db.execute("UPDATE tasks SET status='local_done',observed_ok=? WHERE sid=? AND worker=? AND token=? AND (? IS NULL OR owner=?) AND status='running' AND expires>?",
+                                       (int(outcome) if type(outcome) is bool else None,item["task_key"],w,item["token"].replace("-",""),owner,owner,now))
+            elif action=="release":
+                w=int(a["worker"]);owner=a["owner"]
+                if not admin and w!=peer:raise ValueError("worker mismatch")
+                n=db.execute("UPDATE tasks SET status='pending',tries=max(0,tries-1),worker=NULL,owner=NULL,token=NULL,expires=NULL,observed_ok=NULL WHERE sid=? AND worker=? AND owner=? AND token=? AND status='running' AND expires>?",
+                             (a["store_uuid"],w,owner,a["token"].replace("-",""),now)).rowcount
+                return {"updated":n,**self.status()}
             elif action=="retry":
                 w=int(a["worker"]);owner=a.get("owner")
                 if not admin and w!=peer:raise ValueError("worker mismatch")
@@ -143,7 +174,7 @@ class Pool:
             rows=[]
             for ident in ids:
                 tok=uuid.uuid4().hex
-                db.execute("UPDATE tasks SET status='running',worker=?,owner=?,token=?,expires=?,tries=tries+1 WHERE id=?",
+                db.execute("UPDATE tasks SET status='running',observed_ok=NULL,worker=?,owner=?,token=?,expires=?,tries=tries+1 WHERE id=?",
                            (w,owner,tok,now+self.lease,ident))
                 rows.append(self.row(db.execute("SELECT * FROM tasks WHERE id=?",(ident,)).fetchone()))
             drained=not db.execute("SELECT 1 FROM tasks WHERE status IN ('pending','retry','running','local_done') LIMIT 1").fetchone()
@@ -204,7 +235,7 @@ class Pool:
             try:
                 n=0
                 for row in rows:
-                    n+=self.db.execute("""UPDATE tasks SET status='completed',worker=?,owner=?,token=?,
+                    n+=self.db.execute("""UPDATE tasks SET status='completed',observed_ok=NULL,worker=?,owner=?,token=?,
                         expires=NULL,tries=max(1,tries),result=?
                         WHERE sid=? AND status IN ('pending','retry','running','local_done')""",
                         (row["worker"],row.get("owner"),row["token"],encode(row["result"]),row["sid"])).rowcount

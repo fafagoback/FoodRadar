@@ -105,6 +105,7 @@ def fetch_store_raw(store: dict, root: Path, max_retries: int = 5, session_facto
                     result["error"] = "Store HTTP 429 (too many requests)"
                     continue
                 if response.status_code in (401, 403):
+                    global_limiter.reject_access()
                     result["error"] = f"Store HTTP {response.status_code}: access rejected"
                     return result
                 # Terminal inactive responses are complete captures too.
@@ -126,6 +127,7 @@ def fetch_store_raw(store: dict, root: Path, max_retries: int = 5, session_facto
                         result["error"] = "Store application code 429 (too many requests)"
                         continue
                     if payload.get("status") == "failure" and code in ("401", "403"):
+                        global_limiter.reject_access()
                         result["error"] = f"Store application code {code}: access rejected"
                         return result
                     if (payload.get("status") == "failure" and
@@ -164,6 +166,7 @@ def fetch_store_raw(store: dict, root: Path, max_retries: int = 5, session_facto
                                 global_limiter.trigger_backoff(30, "Store metadata refresh HTTP 429",
                                     retry_after=response_retry_after(renewed))
                                 raise RuntimeError("Native metadata refresh HTTP 429")
+                            if renewed.status_code in (401,403):global_limiter.reject_access()
                             if renewed.status_code != 200:
                                 raise RuntimeError(f"Native metadata refresh HTTP {renewed.status_code}")
                             document = renewed.json()
@@ -172,6 +175,7 @@ def fetch_store_raw(store: dict, root: Path, max_retries: int = 5, session_facto
                                     and isinstance(current, dict) and str(current.get("code")) == "429"):
                                 global_limiter.trigger_backoff(30, "Store metadata refresh application 429")
                                 raise RuntimeError("Native metadata refresh application 429")
+                            if isinstance(current,dict) and document.get("status")=="failure" and str(current.get("code")) in ("401","403"):global_limiter.reject_access()
                             if (not isinstance(current, dict) or document.get("status") == "failure"
                                     or not (current.get("title") or current.get("catalogSectionsMap"))):
                                 raise RuntimeError("Invalid native metadata refresh")
@@ -210,6 +214,7 @@ def fetch_store_raw(store: dict, root: Path, max_retries: int = 5, session_facto
                     chain.append(f"{type(cause).__name__}: {cause}")
                     cause = cause.__cause__
                 result["error"] = " <- ".join(chain)
+                if global_limiter.access_stopped():return result
                 if catalog_started:
                     # A page already exhausted its own retry budget, or the
                     # partition is structurally incomplete. Do not re-download

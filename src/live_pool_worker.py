@@ -37,7 +37,7 @@ class IdleHelpers:
 
 from human_report import diagnostic, summary
 
-def execute(*,expected,threads,claim,pulse,process,publish,retry,stop_claim=lambda:False,batch_size=200,flush_seconds=45,allow_store_failures=False,assist_idle=False,pulse_interval=5.,rpc_grace_seconds=0.,rpc_retry_interval=5.,single_artifact=False,progress_pulse=None):
+def execute(*,expected,threads,claim,pulse,process,publish,retry,stop_claim=lambda:False,batch_size=200,flush_seconds=45,allow_store_failures=False,assist_idle=False,pulse_interval=5.,rpc_grace_seconds=0.,rpc_retry_interval=5.,single_artifact=False,progress_pulse=None,retire_worker=lambda:False):
     active={};ready=[];published=failed=0;last_pulse=0.;last_flush=time.monotonic()
     status=None;upload=None;upload_rows=[];sequence=0;next_claim=0.0;empty_delay=0.25
     started=time.monotonic();idle=0.;claim_seconds=0.;peak_active=0
@@ -107,7 +107,7 @@ def execute(*,expected,threads,claim,pulse,process,publish,retry,stop_claim=lamb
                     if progress_pulse is not None:
                         progress_pending.append(lease)
             # Retain bounded local results; immediately refill free compute slots.
-            if not sealed and len(active)<threads and (single_artifact or len(ready)<batch_size*2) and not retry_queue and not stop_claim() and pulse_healthy and now>=next_claim:
+            if not sealed and len(active)<threads and (single_artifact or len(ready)<batch_size*2) and not retry_queue and not retire_worker() and not stop_claim() and pulse_healthy and now>=next_claim:
                 # Freeze helper admission while reserving slots for real stores.
                 # Already-running helpers keep their slots until completion.
                 borrowed=helpers.configure(0)
@@ -140,7 +140,7 @@ def execute(*,expected,threads,claim,pulse,process,publish,retry,stop_claim=lamb
             # A transient DB heartbeat outage must not discard in-flight local results.
             # Stop new claims until the pool is reachable again, but keep flushing.
             interval=pulse_interval if pulse_healthy else rpc_retry_interval
-            if (status is None and pulse_healthy) or now-last_pulse>=interval or (single_artifact and not sealed and empty_claim and not active and not retry_queue and pulse_healthy):
+            if (status is None and pulse_healthy) or now-last_pulse>=interval or (single_artifact and not sealed and (empty_claim or retire_worker()) and not active and not retry_queue and pulse_healthy):
                 try:
                     if progress_pulse is None:
                         fresh=pulse()
@@ -166,7 +166,7 @@ def execute(*,expected,threads,claim,pulse,process,publish,retry,stop_claim=lamb
 
             if upload is None and upload_rows and now>=next_upload:
                 upload=uploader.submit(publish,sequence,upload_rows)
-            if single_artifact and not sealed and pulse_healthy and status is not None and empty_claim and not active and not retry_queue and not stop_claim() and not any(status.get(k,0) for k in ("pending","retry")):
+            if single_artifact and not sealed and pulse_healthy and status is not None and not active and not retry_queue and not progress_pending and not progress_batch and (retire_worker() or (empty_claim and not stop_claim() and not any(status.get(k,0) for k in ("pending","retry")))):
                 # Fresh empty claim plus status: no more work is available now.
                 # This physical worker stops claiming permanently after sealing.
                 sealed=True

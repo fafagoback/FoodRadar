@@ -27,9 +27,9 @@ def summary(text):
             print("無法寫入執行摘要，不影響工作成果。", flush=True)
 
 def processed_count(phase,status):
-    return sum(status.get(k,0) for k in (("completed","failed","local_done") if phase=="crawl" else ("completed","failed")))
+    return sum(status.get(k,0) for k in ("completed","failed","local_done"))
 
-def pool_report(phase,status,total,active,workers,elapsed,initial_done,prior_done=None,prior_seconds=None):
+def pool_report(phase,status,total,active,workers,elapsed,initial_done,prior_done=None,prior_seconds=None,outcomes=None):
     ok=status.get("completed",0)
     failed=status.get("failed",0)
     done=processed_count(phase,status)
@@ -41,15 +41,16 @@ def pool_report(phase,status,total,active,workers,elapsed,initial_done,prior_don
     clock=f"{int(elapsed)//3600:02d}:{int(elapsed)//60%60:02d}:{int(elapsed)%60:02d}"
     label="爬蟲" if phase=="crawl" else "資料庫處理"
     recent_text="統計中" if recent is None else f"{recent:,.1f} 家／分鐘"
-    if phase=="crawl":
+    if phase in ("crawl","db"):
         local=status.get("local_done",0)
         if not remaining and local:
-            eta="爬取已完成，等待成果提交"
+            eta="本機處理已完成，等待成果提交"
+        outcome_text=(f"已確認爬取成功 {outcomes['success']:,} 家｜爬取失敗紀錄 {outcomes['failed_capture']:,} 家｜結果待確認 {outcomes['unknown']:,} 家\n" if phase=="crawl" and outcomes is not None else "")
         return (f"【{label}工作池報告】已執行 {clock}｜在線工作機 {active}/{workers} 台\n"
                 f"總任務 {total:,} 家｜已處理 {done:,} 家（{(100*done/total if total else 0):.2f}%）｜已提交 {ok:,} 家｜最終失敗 {failed:,} 家\n"
                 f"等待 {status.get('pending',0):,} 家｜處理中 {status.get('running',0):,} 家｜待重試 {status.get('retry',0):,} 家｜本機完成待提交 {local:,} 家\n"
-                f"本次平均爬取處理速度 {rate:,.1f} 家／分鐘｜最近一段爬取處理速度 {recent_text}｜預估剩餘爬取 {eta}\n"
-                "已處理包含已保存爬取結果及最終失敗；發布仍以已提交成果與原有成功率驗證為準。")
+                f"{outcome_text}本次平均{label}處理速度 {rate:,.1f} 家／分鐘｜最近一段處理速度 {recent_text}｜預估剩餘處理 {eta}\n"
+                "已處理包含本機成果及最終失敗；發布仍以已提交成果與原有完整性驗證為準。")
     return (f"【{label}工作池報告】已執行 {clock}｜在線工作機 {active}/{workers} 台\n"
             f"總任務 {total:,} 家｜成功 {ok:,} 家｜最終失敗 {failed:,} 家｜已結案 {(100*done/total if total else 0):.2f}%\n"
             f"等待 {status.get('pending',0):,} 家｜處理中 {status.get('running',0):,} 家｜待重試 {status.get('retry',0):,} 家｜本機完成待確認 {status.get('local_done',0):,} 家\n"

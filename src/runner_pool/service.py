@@ -64,6 +64,7 @@ def run_replacement(phase,pool,prefix,run_id,attempt,workers,deadline_seconds):
     final_at=None
     initial_done=0
     last_report_at=None;last_report_done=None
+    backups=concurrent.futures.ThreadPoolExecutor(max_workers=1);checkpoint=None
     try:
         recovery=int(os.environ.get("GITHUB_RUN_ATTEMPT","1"))>1 or int(os.environ.get("FR_CRAWL_WAVE" if phase=="crawl" else "FR_DB_WAVE","0"))>0
         if recovery:
@@ -84,6 +85,7 @@ def run_replacement(phase,pool,prefix,run_id,attempt,workers,deadline_seconds):
             if sum(status.values())!=total:raise RuntimeError("Task roster changed")
             terminal=c.registry.terminal()
             if terminal and not final_saved:
+                if checkpoint is not None:checkpoint.result();checkpoint=None
                 save(pool,prefix,"final");mark_empty(prefix);final_saved=True;final_at=time.monotonic()
                 diagnostic("RUNNER_POOL_EMPTY_STOP_REPLACEMENT="+json.dumps(status), "全部任務已結案，最後備份已保存，不再啟動替補。")
                 if enabled():
@@ -106,7 +108,7 @@ def run_replacement(phase,pool,prefix,run_id,attempt,workers,deadline_seconds):
                     return
                 message=None
                 if enabled() and (last_report_at is None or now-last_report_at>=60):
-                    message=pool_report(phase,status,total,len(snapshot["active"]),workers,now-start,initial_done,last_report_done,now-last_report_at if last_report_at is not None else None)
+                    message=pool_report(phase,status,total,len(snapshot["active"]),workers,now-start,initial_done,last_report_done,now-last_report_at if last_report_at is not None else None,pool.progress_stats())
                     last_report_at=now;last_report_done=processed_count(phase,status)
                 diagnostic("RUNNER_POOL_REPLACEMENT_STATUS="+json.dumps({"status":status,**snapshot}),message)
             if final_saved and now-final_at>=120:
@@ -118,10 +120,12 @@ def run_replacement(phase,pool,prefix,run_id,attempt,workers,deadline_seconds):
                 # do not fail the coordinator solely for an absent last ACK.
                 diagnostic("RUNNER_POOL_FINAL_ACK_MISSING="+json.dumps(c.registry.snapshot()),"部分工作機尚未回報結束；最後備份已保存。")
                 return
-            if not final_saved and now-last_checkpoint>=120:
+            if checkpoint is not None and checkpoint.done():
+                checkpoint.result();checkpoint=None
+            if not final_saved and checkpoint is None and now-last_checkpoint>=120:
                 stamp=tuple(sorted(status.items()))
                 if stamp!=last_progress:
-                    sequence+=1;save(pool,prefix,f"checkpoint-{sequence:06d}");last_progress=stamp
+                    sequence+=1;checkpoint=backups.submit(save,pool,prefix,f"checkpoint-{sequence:06d}");last_progress=stamp
                 last_checkpoint=now
             if now-start>=deadline_seconds:
                 if not final_saved:
@@ -130,6 +134,7 @@ def run_replacement(phase,pool,prefix,run_id,attempt,workers,deadline_seconds):
             time.sleep(1)
     finally:
         c.close()
+        backups.shutdown(wait=True)
 
 def run(phase,path,workers,deadline_seconds):
     run_id,attempt,actual_phase=file_identity(path)

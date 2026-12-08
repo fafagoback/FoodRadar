@@ -56,6 +56,8 @@ jobs:
       - run: pip install -r requirements.txt PyYAML==6.0.2
       - run: |
           python -m unittest discover -s tests -p 'test_runner_pool.py' -v
+          python -m unittest discover -s tests -p 'test_crawl_progress_reporting.py' -v
+          python -m unittest discover -s tests -p 'test_live_pool_worker.py' -v
           python -m unittest discover -s tests -p 'test_runner_pool_production_replacement.py' -v
           python -m unittest discover -s tests -p 'test_runner_pool_workflow.py' -v
           python -m unittest discover -s tests -p 'test_fr_workflow_wiring.py' -v

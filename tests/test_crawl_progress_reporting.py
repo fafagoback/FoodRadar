@@ -13,13 +13,14 @@ class CrawlProgressTests(unittest.TestCase):
             try:
                 rpc(0,"seed",{"epoch":"e","source_sha":"s","rows":[{"sid":"a"},{"sid":"b"}]})
                 row=rpc(1,"exchange",{"worker":1,"owner":"x","slots":1})["claimed"][0]
-                item={"task_key":row["task_key"],"token":row["lease_token"]}
+                item={"task_key":row["task_key"],"token":row["lease_token"],"success":False}
                 pulse={"action":"pulse","worker":1,"owner":"x","observed_done":[item,item]}
                 status=rpc(1,"control",pulse)
                 self.assertEqual(status,{"pending":1,"local_done":1})
                 self.assertTrue(pool.worker_open(1))
+                self.assertEqual(pool.progress_stats()["failed_capture"],1)
                 self.assertEqual(processed_count("crawl",status),1)
-                self.assertEqual(processed_count("db",status),0)
+                self.assertEqual(processed_count("db",status),1)
                 msg=pool_report("crawl",status,2,1,1,60,0)
                 self.assertIn("已處理 1 家（50.00%）",msg)
                 self.assertIn("已提交 0 家",msg)

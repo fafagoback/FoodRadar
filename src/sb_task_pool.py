@@ -205,11 +205,14 @@ class SupabaseQueue:
     def control(self,operation,**args):
         return self._rpc("control",action=operation,**args)
 
-    def pulse(self,worker,owner,*,local_done=None):
+    def pulse(self,worker,owner,*,local_done=None,outcomes=None):
         args={"worker":worker+1,"owner":owner}
         if local_done:
-            args["observed_done"]=self._records(local_done,{})
+            args["observed_done"]=[{**r,"success":(outcomes or {}).get(r["task_key"])} for r in self._records(local_done,{})]
         return self.control("pulse",**args)
+
+    def release_store(self,worker,owner,sid,token):
+        return self.control("release",worker=worker+1,owner=owner,store_uuid=sid,token=token)
 
     def retry_store(self,worker,owner,sid,token,reason):
         return self.control("retry",worker=worker+1,owner=owner,store_uuid=sid,token=token,reason=str(reason)[:512])

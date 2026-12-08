@@ -24,14 +24,7 @@ def run(index,plan):
     if os.getenv("FR_RUNNER_POOL_REPLACEMENT")=="1":pool._rpc_client.connect()
     def claim(n):
         rows=[]
-        for _ in range(n):
-            try:
-                row=pool.claim(index,"").get("claimed")
-            except RPCTransientError:
-                # Return leases already acquired; do not lose them when a later claim fails.
-                if rows:break
-                raise
-            if not row:break
+        for row in (pool.claim_available(index,n) if os.getenv("FR_QUEUE_BACKEND")=="runner" else [r for _ in range(n) if (r:=pool.claim(index,"").get("claimed"))]):
             if row["store_uuid"] not in plan["weights"] or row["source"].get("source_run_id")!=pool_run:
                 raise ValueError("Claim outside immutable DB plan")
             rows.append({**row,"sid":row["store_uuid"]})
@@ -89,7 +82,8 @@ def run(index,plan):
         diagnostic("LIVE_DB_CHECKPOINT="+json.dumps({"worker":index,"stores":len(records),"artifact":name,"artifact_id":result["id"]}))
         return len(records)
     report=execute(expected=plan["stores"],threads=8,claim=claim,pulse=lambda:pool.pulse(index),process=process,publish=publish,
-        retry=lambda lease,error:pool.retry_store(index,lease["sid"],lease["lease_token"],error),pulse_interval=30.,rpc_grace_seconds=240.,single_artifact=True)
+        retry=lambda lease,error:pool.retry_store(index,lease["sid"],lease["lease_token"],error),pulse_interval=30.,rpc_grace_seconds=240.,single_artifact=True,
+        progress_pulse=(lambda leases:pool.pulse(index,local_done=leases)) if os.getenv("FR_QUEUE_BACKEND")=="runner" else None)
 
     if os.getenv("FR_RUNNER_POOL_REPLACEMENT")=="1":pool._rpc_client.complete_worker()
     return report

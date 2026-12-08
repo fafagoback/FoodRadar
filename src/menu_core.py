@@ -195,6 +195,17 @@ class AdaptiveRateLimiter:
         self.total_requests = 0
         self.successful_requests = 0
         self.throttle_events = 0
+        self.stop_on_access_rejection = False
+        self._access_stopped = threading.Event()
+
+    def access_stopped(self):
+        return self._access_stopped.is_set()
+
+    def reject_access(self):
+        if self.stop_on_access_rejection:
+            with self.condition:
+                self._access_stopped.set()
+                self.condition.notify_all()
 
     def wait(self):
         """FIFO admission: only the queue head may acquire the next API slot."""
@@ -206,6 +217,7 @@ class AdaptiveRateLimiter:
             self.peak_waiters = max(self.peak_waiters, len(self.pending))
             try:
                 while True:
+                    if self.access_stopped():raise RuntimeError('worker access stopped')
                     if self.pending[0] is not ticket:
                         self.condition.wait()
                         continue

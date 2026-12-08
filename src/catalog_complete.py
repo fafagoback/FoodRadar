@@ -89,6 +89,7 @@ def _check_rate_limit(response, body, attempt):
         and body.get("status") == "failure" else ""
     )
     if response.status_code in (401, 403) or application_code in ("401", "403"):
+        global_limiter.reject_access()
         raise _AccessRejected(f"Catalog access rejected: HTTP {response.status_code}, application {application_code}")
     if response.status_code == 429 or application_code == "429":
         # Uber often sends HTTP 200 + data.code=429. A short local retry alone

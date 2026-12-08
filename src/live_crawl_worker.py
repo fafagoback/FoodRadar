@@ -33,6 +33,7 @@ def run(config,index,discovery_file):
     generation=int(os.environ.get("FR_RUNNER_POOL_GENERATION","1"))
     artifact_wave=wave*1000+generation if os.getenv("FR_RUNNER_POOL_REPLACEMENT")=="1" else wave
     transport=TransportPool();ip=public_ip();last=time.monotonic()
+    global_limiter.stop_on_access_rejection=True
     previous_api={};previous_queue={}
     timing_lock=threading.Lock()
     totals={"compression_cpu_wall_sum_seconds":0.0,"artifact_upload_seconds":0.0,"claim_seconds":0.0,"artifact_uploads":0}
@@ -48,12 +49,14 @@ def run(config,index,discovery_file):
         sid=lease["sid"];folder=root/("store-"+lease["token"]);raw=folder/"raw";raw.mkdir(parents=True)
         start=time.monotonic()
         try:
+            if global_limiter.access_stopped():raise RuntimeError("worker access stopped")
             result=fetch_store_raw(discovered[sid],raw,session_factory=transport.session,
                                    catalog_options={"grouped_catalog": config.get("catalog_grouping",False) is True,
                                                     "helper_submit": helper_submit})
             # HTTP retry budget is exhausted inside fetch_store_raw. Preserve
             # the actual failure and HTTP bodies rather than re-crawling it.
             if result.get("success") is not True:
+                if global_limiter.access_stopped():raise RuntimeError("worker access stopped")
                 result["success"]=False
                 result.setdefault("error","Incomplete store")
             if result.get("catalog_deferred") or result.get("catalog_deferred_children"):raise ValueError("Deferred store")
@@ -61,6 +64,7 @@ def run(config,index,discovery_file):
             doc={"run_id":state["run_id"],"source_sha":state["source_sha"],"epoch":state["epoch"],"store_uuid":sid,"token":lease["token"],"worker":index,"store":result,"responses":checks}
             validate_task_document(doc,state,sid,lease,checks)
             (folder/"task.json").write_text(json.dumps(doc,ensure_ascii=False))
+            lease["crawl_success"]=result.get("success") is True
             return folder
         except Exception as exc:
             # Keep unsuccessful HTTP evidence for audit, not as a completed store.
@@ -130,10 +134,14 @@ def run(config,index,discovery_file):
     began=time.monotonic()
     try:
         report=execute(expected=len(ids),threads=MAX_WORKER_THREADS,claim=claim,pulse=lambda:queue.pulse(index,owner),process=process,publish=publish,
-            retry=lambda lease,error:queue.retry_store(index,owner,lease["sid"],lease["token"],error),
+            retry=lambda lease,error:queue.release_store(index,owner,lease["sid"],lease["token"]) if global_limiter.access_stopped() and os.getenv("FR_QUEUE_BACKEND")=="runner" else queue.retry_store(index,owner,lease["sid"],lease["token"],error),
             stop_claim=lambda:global_limiter.snapshot()["cooldown_remaining_seconds"]>0,allow_store_failures=True,assist_idle=True,rpc_grace_seconds=240.,single_artifact=True,
-            progress_pulse=(lambda leases:queue.pulse(index,owner,local_done={l['sid']:l['token'] for l in leases}))
+            retire_worker=global_limiter.access_stopped,
+            progress_pulse=(lambda leases:queue.pulse(index,owner,local_done={l['sid']:l['token'] for l in leases},outcomes={l['sid']:l.get('crawl_success') for l in leases}))
             if os.getenv('FR_QUEUE_BACKEND')=='runner' else None)
+        if global_limiter.access_stopped():
+            from human_report import diagnostic
+            diagnostic("WORKER_ACCESS_STOPPED","上游拒絕存取；已停止此機 API 請求，保留已完成成果並釋出未完成任務。")
         if os.getenv('FR_RUNNER_POOL_REPLACEMENT')=='1':queue._rpc_client.complete_worker()
         return report
     finally:
