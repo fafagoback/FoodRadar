@@ -133,6 +133,9 @@ def run_replacement(phase,pool,prefix,run_id,attempt,workers,deadline_seconds):
                     if rows.get((slot,gen),("", ""))[0]=="completed":
                         c.registry.retire(slot,gen,"worker job terminated")
                 if len(rows)==workers*generations and all(v[0]=="completed" for v in rows.values()):
+                    # A last submission can commit while GitHub job status is queried.
+                    # Recheck before treating exhausted jobs as an incomplete pool.
+                    if not final_saved and c.registry.terminal():continue
                     if not final_saved:
                         save(pool,prefix,"checkpoint-000001")
                         raise RuntimeError("All same-Run Runner slots exhausted; unfinished pool saved for recovery")
@@ -150,7 +153,9 @@ def run_replacement(phase,pool,prefix,run_id,attempt,workers,deadline_seconds):
                 diagnostic("RUNNER_POOL_FINAL_ACK_MISSING="+json.dumps(c.registry.snapshot()),"部分工作機尚未回報結束；最後備份已保存。")
                 return
             if now-start>=deadline_seconds:
-                if not final_saved:save(pool,prefix,"checkpoint-000001")
+                if final_saved:return
+                if c.registry.terminal():continue
+                save(pool,prefix,"checkpoint-000001")
                 raise TimeoutError("Runner pool deadline reached; snapshot retained")
             time.sleep(1)
     finally:

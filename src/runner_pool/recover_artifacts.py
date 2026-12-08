@@ -2,6 +2,7 @@
 Only invoked before a replacement coordinator admits workers. No SB reads/writes.
 """
 import hashlib,io,json,os,re,subprocess,tempfile
+from contextlib import nullcontext
 from pathlib import Path
 import zstandard as zstd
 
@@ -25,7 +26,8 @@ def db_rows(archive,names,pool,artifact,wanted,plan):
     sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"fr_db"))
     from price_retention import retention_cutoff
     name=artifact["name"];meta=json.loads(archive.read("finalize.json"))
-    if names!={"finalize.json","stores.jsonl.zst","state.frames.zst"} or meta.get("artifact")!=name or meta.get("source_run_id")!=pool.run or meta.get("failed"):
+    required={"finalize.json","stores.jsonl.zst","state.frames.zst"}
+    if names not in (required,required|{"serving.frames.zst"}) or meta.get("artifact")!=name or meta.get("source_run_id")!=pool.run or meta.get("failed"):
         raise ValueError("Invalid recovered DB artifact")
     match=re.fullmatch(r"frt-db-output-"+re.escape(pool.run)+r"-(\d{2})-r"+re.escape(os.environ["GITHUB_RUN_ID"])+r"-a\d+-w\d+(?:-g\d+)?-b\d+",name)
     if not match or meta.get("worker")!=int(match[1]) or not 1<=int(match[1])<=15:raise ValueError("Wrong DB worker identity")
@@ -35,8 +37,8 @@ def db_rows(archive,names,pool,artifact,wanted,plan):
     for r in rows:
         if not re.fullmatch(r"[a-f0-9]{32}",r.get("token","")) or not re.fullmatch(r"[a-f0-9]{64}",r.get("sha256","")):raise ValueError("Invalid DB receipt")
     cutoff=retention_cutoff(datetime.fromisoformat(plan["retention_at"]))
-    seen=set();offset=0
-    with archive.open("stores.jsonl.zst") as compressed,archive.open("state.frames.zst") as frames:
+    seen=set();offset=0;serving_offset=0
+    with archive.open("stores.jsonl.zst") as compressed,archive.open("state.frames.zst") as frames, (archive.open("serving.frames.zst") if "serving.frames.zst" in names else nullcontext(None)) as serving:
         with zstd.ZstdDecompressor().stream_reader(compressed) as reader:
             for line in io.BufferedReader(reader):
                 record=json.loads(line);sid=record["store_uuid"]
@@ -53,8 +55,14 @@ def db_rows(archive,names,pool,artifact,wanted,plan):
                     state=json.loads(raw);shop=state["shop"]
                     if state["store_uuid"]!=sid or shop[0]["store_uuid"]!=sid or any(p["store_uuid"]!=sid for p in shop[1]) or any(str(q[1])!=sid for q in shop[2]):
                         raise ValueError("Cross-store DB recovery")
+                if record.get("serving") is not None:
+                    start,size,sha=record["serving"]
+                    if serving is None or not record["frame"] or start!=serving_offset or size<=0:raise ValueError("Invalid DB serving frame range")
+                    data=serving.read(size);serving_offset+=size
+                    if len(data)!=size or digest(data)!=sha:raise ValueError("DB serving frame checksum mismatch")
                 seen.add(sid)
         if frames.read(1):raise ValueError("Unreferenced DB frame bytes")
+        if serving is not None and serving.read(1):raise ValueError("Unreferenced DB serving frame bytes")
     if seen!=set(records):raise ValueError("Missing DB record")
     return [{"sid":sid,"worker":int(match[1]),"token":r["token"],"result":{"artifact":name,"sha256":r["sha256"]}}
             for sid,r in records.items() if sid in wanted]

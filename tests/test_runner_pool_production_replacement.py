@@ -110,6 +110,7 @@ class PoolReportingPolicyTests(unittest.TestCase):
         pool.report_snapshot.return_value=({"pending":1},{"success":0,"failed_capture":0,"unknown":0})
         coordinator=Mock()
         coordinator.registry.snapshot.return_value={"active":{},"finished":[]}
+        coordinator.registry.terminal.return_value=False
         with patch.dict(os.environ,{"FR_RUNNER_POOL_GENERATIONS":"1","FR_RUNNER_POOL_JOB_PREFIX":"worker","GITHUB_RUN_ATTEMPT":"1","FR_CRAWL_WAVE":"0"}), \
              patch("runner_pool.replacement.Coordinator",return_value=coordinator), \
              patch("runner_pool.service.time.monotonic",side_effect=[0,0,120,300,600,601,602]), \
@@ -122,3 +123,48 @@ class PoolReportingPolicyTests(unittest.TestCase):
         self.assertEqual(len(reports),2)
         self.assertIn("00:10:00",reports[0])
         self.assertIn("異常結束",reports[1])
+
+    def test_completed_pool_at_deadline_is_success(self):
+        from runner_pool.service import run_replacement
+        from unittest.mock import Mock,patch
+        pool=Mock()
+        pool.status.return_value={"completed":1}
+        pool.report_snapshot.return_value=({"completed":1},{"success":1,"failed_capture":0,"unknown":0})
+        coordinator=Mock()
+        coordinator.registry.snapshot.return_value={"active":{},"finished":[]}
+        with patch.dict(os.environ,{"FR_RUNNER_POOL_GENERATIONS":"1","FR_RUNNER_POOL_JOB_PREFIX":"worker","GITHUB_RUN_ATTEMPT":"1","FR_CRAWL_WAVE":"0"}), \
+             patch("runner_pool.replacement.Coordinator",return_value=coordinator), \
+             patch("runner_pool.replacement.mark_empty"), \
+             patch("runner_pool.service.time.monotonic",side_effect=[0,601,601,602]), \
+             patch("runner_pool.service.replacement_jobs",return_value={}), \
+             patch("runner_pool.service.save") as save,patch("runner_pool.service.diagnostic") as log:
+            run_replacement("crawl",pool,"prefix","123",1,1,601)
+        save.assert_called_once_with(pool,"prefix","final")
+        self.assertIn("正常結束",log.call_args.args[1])
+
+    def test_recovery_accepts_and_checks_optional_serving_sidecar(self):
+        import io,json,zipfile,zstandard as zstd
+        from datetime import datetime,timezone
+        from runner_pool.recover_artifacts import db_rows,digest
+        sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"src/fr_db"))
+        from price_retention import retention_cutoff
+        from unittest.mock import Mock,patch
+        from types import SimpleNamespace
+        sid="a";token="a"*32
+        plan={"weights":{sid:1},"selected_batches":[],"retention_at":"2026-12-08T00:00:00+00:00"}
+        cutoff=retention_cutoff(datetime.fromisoformat(plan["retention_at"]))
+        state=json.dumps({"store_uuid":sid,"shop":[{"store_uuid":sid},[],[]]}).encode()
+        frame=zstd.ZstdCompressor().compress(state);side=b"serving frame"
+        rec={"store_uuid":sid,"retention":{"cutoff":cutoff},"counts":{},"frame":[0,len(frame),digest(state),digest(frame)],"serving":[0,len(side),digest(side)]}
+        line=(json.dumps(rec)+"\n").encode()
+        name="frt-db-output-123-01-r123-a1-w0-g1-b1"
+        meta={"artifact":name,"source_run_id":"123","worker":1,"stores":[{"store_uuid":sid,"token":token,"sha256":digest(line)}]}
+        def check(payload):
+            out=io.BytesIO()
+            with zipfile.ZipFile(out,"w") as z:
+                z.writestr("finalize.json",json.dumps(meta));z.writestr("stores.jsonl.zst",zstd.ZstdCompressor().compress(line))
+                z.writestr("state.frames.zst",frame);z.writestr("serving.frames.zst",payload)
+            with zipfile.ZipFile(out) as z,patch.dict(os.environ,{"GITHUB_RUN_ID":"123"}):
+                return db_rows(z,set(z.namelist()),SimpleNamespace(run="123"),{"name":name},{sid},plan)
+        self.assertEqual(check(side)[0]["sid"],sid)
+        with self.assertRaises(ValueError):check(b"x"*len(side))
