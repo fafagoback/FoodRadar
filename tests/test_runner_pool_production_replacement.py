@@ -84,3 +84,41 @@ class ProductionReplacementTests(unittest.TestCase):
             self.assertEqual(identity({"pool_run_id":"123","pool_attempt":2}),("123",2))
             with self.assertRaises(ValueError):
                 identity({"pool_run_id":"122","pool_attempt":1})
+
+class PoolReportingPolicyTests(unittest.TestCase):
+    def test_report_interval_and_exit_report(self):
+        from runner_pool.service import PoolReporter
+        from unittest.mock import Mock,patch
+        pool=Mock()
+        pool.report_snapshot.return_value=({"pending":1},{"success":0,"failed_capture":0,"unknown":0})
+        r=PoolReporter("crawl",pool,1,15,100)
+        self.assertFalse(r.due(699))
+        self.assertTrue(r.due(700))
+        with patch("runner_pool.service.diagnostic") as log,patch("runner_pool.service.summary") as summary:
+            r.emit(15,now=700)
+            self.assertFalse(r.due(1299))
+            self.assertTrue(r.due(1300))
+            r.finish(0,False)
+            self.assertIn("異常結束",log.call_args.args[1])
+            summary.assert_called_once()
+
+    def test_live_loop_has_no_periodic_checkpoint_and_reports_at_deadline(self):
+        from runner_pool.service import run_replacement
+        from unittest.mock import Mock,patch
+        pool=Mock()
+        pool.status.return_value={"pending":1}
+        pool.report_snapshot.return_value=({"pending":1},{"success":0,"failed_capture":0,"unknown":0})
+        coordinator=Mock()
+        coordinator.registry.snapshot.return_value={"active":{},"finished":[]}
+        with patch.dict(os.environ,{"FR_RUNNER_POOL_GENERATIONS":"1","FR_RUNNER_POOL_JOB_PREFIX":"worker","GITHUB_RUN_ATTEMPT":"1","FR_CRAWL_WAVE":"0"}), \
+             patch("runner_pool.replacement.Coordinator",return_value=coordinator), \
+             patch("runner_pool.service.time.monotonic",side_effect=[0,0,120,300,600,601,602]), \
+             patch("runner_pool.service.time.sleep"),patch("runner_pool.service.replacement_jobs",return_value={}), \
+             patch("runner_pool.service.save") as save,patch("runner_pool.service.diagnostic") as log:
+            with self.assertRaises(TimeoutError):
+                run_replacement("crawl",pool,"prefix","123",1,1,601)
+        save.assert_called_once_with(pool,"prefix","checkpoint-000001")
+        reports=[x.args[1] for x in log.call_args_list if x.args[0].startswith("RUNNER_POOL_REPLACEMENT_STATUS=")]
+        self.assertEqual(len(reports),2)
+        self.assertIn("00:10:00",reports[0])
+        self.assertIn("異常結束",reports[1])

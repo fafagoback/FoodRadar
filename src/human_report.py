@@ -15,8 +15,8 @@ def diagnostic(raw, message=None):
     print(raw, flush=True)
     print("::endgroup::", flush=True)
 
-def summary(text):
-    if not enabled():
+def summary(text, *, force=False):
+    if not force and not enabled():
         return
     path = os.getenv("GITHUB_STEP_SUMMARY")
     if path:

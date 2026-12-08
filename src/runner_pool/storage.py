@@ -12,6 +12,7 @@ class Pool:
         self.run,self.attempt,self.phase=str(run),int(attempt),phase
         self.lease,self.max_attempts=lease,max_attempts
         self.lock=threading.RLock()
+        self.read_uri=Path(path).resolve().as_uri()+"?mode=ro"
         self.db=sqlite3.connect(path,check_same_thread=False,isolation_level=None)
         self.db.row_factory=sqlite3.Row
         self.db.executescript("""
@@ -53,13 +54,28 @@ class Pool:
           INSERT INTO task_counts VALUES(new.status,coalesce(new.observed_ok,-1),1) ON CONFLICT(status,outcome) DO UPDATE SET n=n+1;
         END;
         """)
+    @staticmethod
+    def _counts(db):
+        status={};outcomes={-1:0,0:0,1:0}
+        for state,outcome,n in db.execute("SELECT status,outcome,n FROM task_counts WHERE n>0"):
+            status[state]=status.get(state,0)+n
+            if state in ("local_done","completed"):
+                outcomes[outcome]=outcomes.get(outcome,0)+n
+        return status,{"success":outcomes[1],"failed_capture":outcomes[0],"unknown":outcomes[-1]}
+    def report_snapshot(self):
+        # WAL readers see committed counters without acquiring the writer lock.
+        # One short SELECT keeps statuses and outcome counts in the same snapshot.
+        db=sqlite3.connect(self.read_uri,uri=True,timeout=5)
+        try:return self._counts(db)
+        finally:db.close()
     def status(self):
-        with self.lock:
-            return {r[0]:r[1] for r in self.db.execute("SELECT status,sum(n) FROM task_counts GROUP BY status HAVING sum(n)>0")}
+        return self.report_snapshot()[0]
     def progress_stats(self):
-        with self.lock:
-            rows=dict(self.db.execute("SELECT outcome,sum(n) FROM task_counts WHERE status IN ('local_done','completed') GROUP BY outcome"))
-            return {"success":rows.get(1,0),"failed_capture":rows.get(0,0),"unknown":rows.get(-1,0)}
+        return self.report_snapshot()[1]
+    def _transaction_status(self):
+        # RPC responses must see their own uncommitted changes. The caller
+        # already owns the write transaction; do not open a second connection.
+        return self._counts(self.db)[0]
     def worker_open(self,worker):
         with self.lock:
             return bool(self.db.execute("SELECT 1 FROM tasks WHERE worker=? AND status IN ('running','local_done') LIMIT 1",(worker,)).fetchone())
@@ -150,16 +166,16 @@ class Pool:
                 if not admin and w!=peer:raise ValueError("worker mismatch")
                 n=db.execute("UPDATE tasks SET status='pending',tries=max(0,tries-1),worker=NULL,owner=NULL,token=NULL,expires=NULL,observed_ok=NULL WHERE sid=? AND worker=? AND owner=? AND token=? AND status='running' AND expires>?",
                              (a["store_uuid"],w,owner,a["token"].replace("-",""),now)).rowcount
-                return {"updated":n,**self.status()}
+                return {"updated":n,**self._transaction_status()}
             elif action=="retry":
                 w=int(a["worker"]);owner=a.get("owner")
                 if not admin and w!=peer:raise ValueError("worker mismatch")
                 n=db.execute("""UPDATE tasks SET status=CASE WHEN tries>=? THEN 'failed' ELSE 'pending' END,worker=NULL,owner=NULL,token=NULL,expires=NULL,result=?
                   WHERE sid=? AND worker=? AND token=? AND status IN ('running','local_done') AND expires>? AND (? IS NULL OR owner=?)""",
                   (self.max_attempts,encode({"reason":str(a.get("reason",""))[:512]}),a["store_uuid"],w,a["token"].replace("-",""),now,owner,owner)).rowcount
-                return {"updated":n,**self.status()}
+                return {"updated":n,**self._transaction_status()}
             elif action!="status":raise ValueError("invalid control action")
-            return self.status()
+            return self._transaction_status()
         if op in ("claim","exchange"):
             w=int(a["worker"]);owner=a.get("owner")
             if not admin and w!=peer:raise ValueError("worker mismatch")

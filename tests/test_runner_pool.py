@@ -24,6 +24,24 @@ class PoolTests(unittest.TestCase):
         self.assertEqual(r["task_key"],s["task_key"])
         self.assertNotEqual(r["lease_token"],s["lease_token"])
         with self.assertRaises(ValueError):self.rpc(1,"finalize",{"owner":"1","artifact_id":1,"batch_name":"b","finished":[{"task_key":r["task_key"],"token":r["lease_token"]}]})
+    def test_report_reader_does_not_wait_for_writer_lock(self):
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            with self.p.lock:
+                self.p.db.execute("BEGIN IMMEDIATE")
+                try:
+                    self.p.db.execute("UPDATE tasks SET status='running' WHERE sid='a'")
+                    # A separate reader sees the committed snapshot, even while
+                    # the shared writer lock and an actual transaction are held.
+                    status,outcomes=executor.submit(self.p.report_snapshot).result(timeout=2)
+                    self.assertEqual(status,{"pending":2})
+                    self.assertEqual(outcomes,{"success":0,"failed_capture":0,"unknown":0})
+                    self.assertEqual(self.p._transaction_status(),{"pending":1,"running":1})
+                    self.p.db.execute("COMMIT")
+                except BaseException:
+                    if self.p.db.in_transaction:self.p.db.execute("ROLLBACK")
+                    raise
+            self.assertEqual(self.p.status(),{"pending":1,"running":1})
     def test_snapshot(self):
         self.claim(1)
         snap=Path(self.temp.name)/"backup.sqlite";self.p.backup(snap)
