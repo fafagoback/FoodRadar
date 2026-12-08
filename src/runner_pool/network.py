@@ -5,6 +5,7 @@ No external service carries a task payload; external STUN supplies endpoints onl
 """
 import base64,json,os,socket,struct,subprocess,threading,time,uuid,zlib
 from pathlib import Path
+from concurrent.futures import ThreadPoolExecutor
 from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey,X25519PublicKey
 from cryptography.hazmat.primitives.ciphers.aead import ChaCha20Poly1305
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
@@ -71,6 +72,8 @@ class Peer:
         self.keys={};self.candidates={};self.direct={};self.parts={};self.waiting={};self.lock=threading.RLock()
         self.calls=self.retries=self.relay_sent=self.relay_forwarded=self.relay_received=0
         self.route_counter=0;self.last_rx={};self.last_rpc={}
+        self.dispatch_pool=ThreadPoolExecutor(max_workers=2) if dispatch is not None else None
+        self.inflight=set()
         atomic(self.dir/"endpoint.json",{"id":self.ident,"scope":scope,"endpoints":self.endpoints,"key":base64.b64encode(pub).decode()})
         self.thread=threading.Thread(target=self.loop,daemon=True);self.thread.start()
     def load_peers(self):
@@ -174,9 +177,18 @@ class Peer:
             msg=json.loads(raw)
         except (ValueError,zlib.error):return
         if kind==1 and self.dispatch is not None:
-            try:reply={"ok":True,"value":self.dispatch(i,rid.hex(),msg["op"],msg["args"])}
-            except Exception as ex:reply={"ok":False,"error":str(ex)[:300]}
-            self.send(i,2,rid,json.dumps(reply,separators=(",",":")).encode(),via=via,force_relay=not self.direct_only)
+            with self.lock:
+                key=(i,rid)
+                if not self.running or key in self.inflight or len(self.inflight)>=128:return
+                self.inflight.add(key)
+            def handle():
+                try:
+                    try:reply={"ok":True,"value":self.dispatch(i,rid.hex(),msg["op"],msg["args"])}
+                    except Exception as ex:reply={"ok":False,"error":str(ex)[:300]}
+                    if self.running:self.send(i,2,rid,json.dumps(reply,separators=(",",":")).encode(),via=via,force_relay=not self.direct_only)
+                finally:
+                    with self.lock:self.inflight.discard(key)
+            self.dispatch_pool.submit(handle)
         elif kind==2:
             with self.lock:
                 if rid in self.waiting:
@@ -221,3 +233,4 @@ class Peer:
             with self.lock:self.waiting.pop(rid,None)
     def close(self):
         self.running=False;self.sock.close();self.thread.join(3)
+        if self.dispatch_pool is not None:self.dispatch_pool.shutdown(wait=True,cancel_futures=True)

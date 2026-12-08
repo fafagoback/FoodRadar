@@ -103,6 +103,7 @@ def run_replacement(phase,pool,prefix,run_id,attempt,workers,deadline_seconds):
                         c.registry.retire(slot,gen,"worker job terminated")
                 if len(rows)==workers*generations and all(v[0]=="completed" for v in rows.values()):
                     if not final_saved:
+                        if checkpoint is not None:checkpoint.result();checkpoint=None
                         sequence+=1;save(pool,prefix,f"checkpoint-{sequence:06d}")
                         raise RuntimeError("All same-Run Runner slots exhausted; unfinished pool saved for recovery")
                     return
@@ -129,6 +130,7 @@ def run_replacement(phase,pool,prefix,run_id,attempt,workers,deadline_seconds):
                 last_checkpoint=now
             if now-start>=deadline_seconds:
                 if not final_saved:
+                    if checkpoint is not None:checkpoint.result();checkpoint=None
                     sequence+=1;save(pool,prefix,f"checkpoint-{sequence:06d}")
                 raise TimeoutError("Runner pool deadline reached; snapshot retained")
             time.sleep(1)

@@ -49,14 +49,14 @@ def run(config,index,discovery_file):
         sid=lease["sid"];folder=root/("store-"+lease["token"]);raw=folder/"raw";raw.mkdir(parents=True)
         start=time.monotonic()
         try:
-            if global_limiter.access_stopped():raise RuntimeError("worker access stopped")
+            if global_limiter.access_stopped() is True:raise RuntimeError("worker access stopped")
             result=fetch_store_raw(discovered[sid],raw,session_factory=transport.session,
                                    catalog_options={"grouped_catalog": config.get("catalog_grouping",False) is True,
                                                     "helper_submit": helper_submit})
             # HTTP retry budget is exhausted inside fetch_store_raw. Preserve
             # the actual failure and HTTP bodies rather than re-crawling it.
             if result.get("success") is not True:
-                if global_limiter.access_stopped():raise RuntimeError("worker access stopped")
+                if global_limiter.access_stopped() is True:raise RuntimeError("worker access stopped")
                 result["success"]=False
                 result.setdefault("error","Incomplete store")
             if result.get("catalog_deferred") or result.get("catalog_deferred_children"):raise ValueError("Deferred store")
@@ -134,12 +134,12 @@ def run(config,index,discovery_file):
     began=time.monotonic()
     try:
         report=execute(expected=len(ids),threads=MAX_WORKER_THREADS,claim=claim,pulse=lambda:queue.pulse(index,owner),process=process,publish=publish,
-            retry=lambda lease,error:queue.release_store(index,owner,lease["sid"],lease["token"]) if global_limiter.access_stopped() and os.getenv("FR_QUEUE_BACKEND")=="runner" else queue.retry_store(index,owner,lease["sid"],lease["token"],error),
+            retry=lambda lease,error:queue.release_store(index,owner,lease["sid"],lease["token"]) if global_limiter.access_stopped() is True and os.getenv("FR_QUEUE_BACKEND")=="runner" else queue.retry_store(index,owner,lease["sid"],lease["token"],error),
             stop_claim=lambda:global_limiter.snapshot()["cooldown_remaining_seconds"]>0,allow_store_failures=True,assist_idle=True,rpc_grace_seconds=240.,single_artifact=True,
-            retire_worker=global_limiter.access_stopped,
+            retire_worker=lambda:global_limiter.access_stopped() is True,
             progress_pulse=(lambda leases:queue.pulse(index,owner,local_done={l['sid']:l['token'] for l in leases},outcomes={l['sid']:l.get('crawl_success') for l in leases}))
             if os.getenv('FR_QUEUE_BACKEND')=='runner' else None)
-        if global_limiter.access_stopped():
+        if global_limiter.access_stopped() is True:
             from human_report import diagnostic
             diagnostic("WORKER_ACCESS_STOPPED","上游拒絕存取；已停止此機 API 請求，保留已完成成果並釋出未完成任務。")
         if os.getenv('FR_RUNNER_POOL_REPLACEMENT')=='1':queue._rpc_client.complete_worker()

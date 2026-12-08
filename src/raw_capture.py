@@ -214,7 +214,7 @@ def fetch_store_raw(store: dict, root: Path, max_retries: int = 5, session_facto
                     chain.append(f"{type(cause).__name__}: {cause}")
                     cause = cause.__cause__
                 result["error"] = " <- ".join(chain)
-                if global_limiter.access_stopped():return result
+                if global_limiter.access_stopped() is True:return result
                 if catalog_started:
                     # A page already exhausted its own retry budget, or the
                     # partition is structurally incomplete. Do not re-download

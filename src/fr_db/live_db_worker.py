@@ -24,7 +24,15 @@ def run(index,plan):
     if os.getenv("FR_RUNNER_POOL_REPLACEMENT")=="1":pool._rpc_client.connect()
     def claim(n):
         rows=[]
-        for row in (pool.claim_available(index,n) if os.getenv("FR_QUEUE_BACKEND")=="runner" else [r for _ in range(n) if (r:=pool.claim(index,"").get("claimed"))]):
+        def legacy_claim():
+            for _ in range(n):
+                try:row=pool.claim(index,"").get("claimed")
+                except RPCTransientError:
+                    if rows:break
+                    raise
+                if not row:break
+                yield row
+        for row in (pool.claim_available(index,n) if os.getenv("FR_QUEUE_BACKEND")=="runner" else legacy_claim()):
             if row["store_uuid"] not in plan["weights"] or row["source"].get("source_run_id")!=pool_run:
                 raise ValueError("Claim outside immutable DB plan")
             rows.append({**row,"sid":row["store_uuid"]})

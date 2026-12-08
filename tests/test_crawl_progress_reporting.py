@@ -56,4 +56,22 @@ class CrawlProgressTests(unittest.TestCase):
         self.assertEqual(uploads,[(1,4,4)])
         self.assertEqual(result["committed"],4)
 
+    def test_retiring_worker_keeps_completed_artifact_and_releases_pending(self):
+        state={"pending":2,"running":0,"completed":0}
+        stopped=False;calls=[];uploads=[]
+        def claim(n):
+            state.update(pending=state["pending"]-1,running=1)
+            return [{"sid":"a"}]
+        def process(lease):
+            nonlocal stopped
+            stopped=True
+            return lease["sid"]
+        def publish(seq,rows):
+            uploads.append(len(rows));state.update(running=0,completed=1);return len(rows)
+        result=execute(expected=2,threads=1,claim=claim,pulse=lambda:dict(state),process=process,
+            publish=publish,retry=lambda l,e:self.fail(str(e)),single_artifact=True,retire_worker=lambda:stopped,pulse_interval=.01)
+        self.assertEqual(uploads,[1])
+        self.assertEqual(result["committed"],1)
+        self.assertEqual(state["pending"],1)
+
 if __name__=="__main__":unittest.main()
