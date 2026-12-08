@@ -135,7 +135,8 @@ def run(config,index,discovery_file):
     try:
         report=execute(expected=len(ids),threads=MAX_WORKER_THREADS,claim=claim,pulse=lambda:queue.pulse(index,owner),process=process,publish=publish,
             retry=lambda lease,error:queue.release_store(index,owner,lease["sid"],lease["token"]) if global_limiter.access_stopped() is True and os.getenv("FR_QUEUE_BACKEND")=="runner" else queue.retry_store(index,owner,lease["sid"],lease["token"],error),
-            stop_claim=lambda:global_limiter.snapshot()["cooldown_remaining_seconds"]>0,allow_store_failures=True,assist_idle=True,rpc_grace_seconds=240.,single_artifact=True,
+            stop_claim=lambda:global_limiter.snapshot()["cooldown_remaining_seconds"]>0,
+            cooldown_remaining=lambda:global_limiter.cooldown_remaining(),allow_store_failures=True,assist_idle=True,rpc_grace_seconds=240.,single_artifact=True,
             retire_worker=lambda:global_limiter.access_stopped() is True,
             progress_pulse=(lambda leases:queue.pulse(index,owner,local_done={l['sid']:l['token'] for l in leases},outcomes={l['sid']:l.get('crawl_success') for l in leases}))
             if os.getenv('FR_QUEUE_BACKEND')=='runner' else None)
@@ -158,6 +159,7 @@ def run(config,index,discovery_file):
                          "artifact_upload_seconds":round(totals["artifact_upload_seconds"],3)}}
         if "idle_seconds" in report:
             final["timing"]["idle_queue_seconds"]=report["idle_seconds"]
+            final["timing"]["cooldown_idle_seconds"]=report.get("cooldown_idle_seconds",0)
         from human_report import diagnostic,summary
         report_text=f"【爬蟲工作機 {index} 結束報告】耗時 {final['timing']['worker_seconds']/60:.1f} 分鐘｜上傳 {totals['artifact_uploads']} 次｜上傳耗時 {totals['artifact_upload_seconds']:.1f} 秒｜API 請求 {final['api'].get('requests',0):,} 次｜限流 {final['api'].get('rate_limit_events',0):,} 次"
         diagnostic("LIVE_CRAWL_WORKER_END="+json.dumps(final),report_text)

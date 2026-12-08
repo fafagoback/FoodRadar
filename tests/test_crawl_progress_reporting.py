@@ -74,4 +74,23 @@ class CrawlProgressTests(unittest.TestCase):
         self.assertEqual(result["committed"],1)
         self.assertEqual(state["pending"],1)
 
+    def test_cooldown_ends_without_extra_claim_backoff(self):
+        import time
+        state={"pending":1,"running":0,"completed":0}
+        end=time.monotonic()+.12;claims=[]
+        def claim(n):
+            claims.append(time.monotonic())
+            if not state["pending"]:return []
+            state.update(pending=0,running=1)
+            return [{"sid":"a"}]
+        def publish(seq,rows):
+            state.update(running=0,completed=1);return 1
+        result=execute(expected=1,threads=1,claim=claim,pulse=lambda:dict(state),
+            process=lambda l:"ok",publish=publish,retry=lambda l,e:self.fail(str(e)),
+            single_artifact=True,stop_claim=lambda:time.monotonic()<end,
+            cooldown_remaining=lambda:max(0,end-time.monotonic()),pulse_interval=.01)
+        self.assertGreaterEqual(claims[0],end)
+        self.assertLess(claims[0]-end,.75)
+        self.assertGreater(result["cooldown_idle_seconds"],0)
+
 if __name__=="__main__":unittest.main()

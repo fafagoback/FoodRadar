@@ -37,10 +37,11 @@ class IdleHelpers:
 
 from human_report import diagnostic, summary
 
-def execute(*,expected,threads,claim,pulse,process,publish,retry,stop_claim=lambda:False,batch_size=200,flush_seconds=45,allow_store_failures=False,assist_idle=False,pulse_interval=5.,rpc_grace_seconds=0.,rpc_retry_interval=5.,single_artifact=False,progress_pulse=None,retire_worker=lambda:False):
+def execute(*,expected,threads,claim,pulse,process,publish,retry,stop_claim=lambda:False,batch_size=200,flush_seconds=45,allow_store_failures=False,assist_idle=False,pulse_interval=5.,rpc_grace_seconds=0.,rpc_retry_interval=5.,single_artifact=False,progress_pulse=None,retire_worker=lambda:False,cooldown_remaining=lambda:0.):
     active={};ready=[];published=failed=0;last_pulse=0.;last_flush=time.monotonic()
     status=None;upload=None;upload_rows=[];sequence=0;next_claim=0.0;empty_delay=0.25
     started=time.monotonic();idle=0.;claim_seconds=0.;peak_active=0
+    cooldown_idle=0.;was_paused=False
     pulse_healthy=True;last_good_pulse=started;claim_failure_since=None
     upload_failure_since=None;next_upload=0.
     retry_queue=deque();retry_failure_since=None;next_retry=0.
@@ -52,6 +53,9 @@ def execute(*,expected,threads,claim,pulse,process,publish,retry,stop_claim=lamb
         helpers=IdleHelpers(workers)
         while True:
             now=time.monotonic()
+            paused=stop_claim()
+            if was_paused and not paused:next_claim=0.
+            was_paused=paused
             # Retain an unsuccessful task's lease until its fenced retry
             # notification is acknowledged. A temporary transport outage
             # must not terminate the entire worker or discard other results.
@@ -185,7 +189,7 @@ def execute(*,expected,threads,claim,pulse,process,publish,retry,stop_claim=lamb
                     raise RuntimeError(f"Terminal task failures; preserve published checkpoints: {status}")
                 if terminal_failed:
                     diagnostic("POOL_ACCEPTED_PARTIAL="+json.dumps({"completed":expected-terminal_failed,"failed":terminal_failed,"expected":expected}), "已完成工作池，部分店家最終失敗；仍依原有成功率門檻判定。")
-                report={"expected":expected,"committed":published,"retries":failed,"threads":threads,"peak_active":peak_active,"worker_seconds":round(time.monotonic()-started,3),"idle_seconds":round(idle,3),"claim_seconds":round(claim_seconds,3)}
+                report={"expected":expected,"committed":published,"retries":failed,"threads":threads,"peak_active":peak_active,"worker_seconds":round(time.monotonic()-started,3),"idle_seconds":round(idle,3),"cooldown_idle_seconds":round(cooldown_idle,3),"claim_seconds":round(claim_seconds,3)}
                 if assist_idle: report.update(helper_tasks=helpers.submitted,peak_helpers=helpers.peak)
                 message=f"【工作機成果】已提交 {published:,} 家｜處理重試 {failed:,} 次｜最高同時處理 {peak_active}/{threads} 家｜耗時 {report['worker_seconds']/60:.1f} 分鐘｜等待任務 {idle:.1f} 秒｜領取任務 {claim_seconds:.1f} 秒"
                 diagnostic(("POOL_WORKER_COMPLETE=" if single_artifact else "POOL_GLOBAL_COMPLETE=")+json.dumps(report),message)
@@ -195,4 +199,13 @@ def execute(*,expected,threads,claim,pulse,process,publish,retry,stop_claim=lamb
             if upload is not None:waiting.add(upload)
             if waiting:wait(waiting,timeout=.25,return_when=FIRST_COMPLETED)
             else:
-                before=time.monotonic();time.sleep(1+random.random()*.25);idle+=time.monotonic()-before
+                before=time.monotonic()
+                delay=1+random.random()*.25
+                if paused:
+                    # Honor the full upstream cooldown, wake promptly when it ends.
+                    delay=min(delay,max(.01,cooldown_remaining()))
+                elif not sealed and next_claim>before:
+                    delay=min(delay,max(.01,next_claim-before))
+                time.sleep(delay)
+                elapsed=time.monotonic()-before;idle+=elapsed
+                if paused:cooldown_idle+=elapsed

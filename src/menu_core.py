@@ -281,6 +281,10 @@ class AdaptiveRateLimiter:
                     "throttle_events": self.throttle_events,
                 }, ensure_ascii=False), flush=True)
 
+    def cooldown_remaining(self):
+        with self.lock:
+            return max(0.0,self.pause_until-time.monotonic())
+
     def snapshot(self):
         with self.lock:
             return {
