@@ -1007,6 +1007,14 @@ class FifoRateLimiterTests(unittest.TestCase):
         import threading
         from menu_core import AdaptiveRateLimiter
         limiter = AdaptiveRateLimiter(0.01, 0.01)
+        from collections import deque
+        released = []
+        class TracedQueue(deque):
+            def popleft(self):
+                ticket = super().popleft()
+                released.append((ticket, time.monotonic()))
+                return ticket
+        limiter.pending = TracedQueue()
         with limiter.condition:
             limiter.pause_until = time.monotonic() + 10
         threads = []
@@ -1024,6 +1032,7 @@ class FifoRateLimiterTests(unittest.TestCase):
                 else:
                     self.fail("FIFO caller failed to enqueue")
             with limiter.condition:
+                expected = list(limiter.pending)
                 limiter.pause_until = time.monotonic()
                 limiter.condition.notify_all()
             for t in threads:
@@ -1031,6 +1040,8 @@ class FifoRateLimiterTests(unittest.TestCase):
                 self.assertFalse(t.is_alive())
             snapshot = limiter.snapshot()
             self.assertEqual(snapshot["requests"], 8)
+            self.assertEqual([ticket for ticket, _ in released], expected)
+            self.assertTrue(all(b[1]-a[1] >= 0.009 for a,b in zip(released,released[1:])))
             self.assertEqual(snapshot["limiter_peak_waiters"], 8)
             self.assertGreaterEqual(snapshot["limiter_max_wait_seconds"], 0.06)
             self.assertFalse(limiter.pending)
