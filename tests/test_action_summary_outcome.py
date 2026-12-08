@@ -24,8 +24,10 @@ class ActionSummaryOutcomeTest(unittest.TestCase):
         self.assertEqual(report.replacement_counts([
             job(1, 1, "failure", "failure"), job(1, 2, "success", "success"),
             job(1, 3, "skipped"), job(5, 1, "failure"), job(5, 2, "success", "skipped"),
-            {"name": "DB 工作機 1 / 第 1 台", "conclusion": "failure"}
-        ]), (2, 1))
+            {"name": "DB 工作機 1 / 第 1 台", "conclusion": "failure"},
+            {**job(1, 1, "failure", "failure"), "name": "接手 爬蟲工作機 01 / 第 1 台"},
+            {**job(1, 2, "success", "success"), "name": "接手 爬蟲工作機 01 / 第 2 台"}
+        ]), (3, 2))
 
 
 if __name__ == "__main__":

@@ -951,8 +951,19 @@ jobs:
           [[ -n "$website_run" ]] || { echo "::error::未找到本次網站部署"; exit 1; }
           echo "run_id=$website_run" >> "$GITHUB_OUTPUT"
           echo "網站部署：https://github.com/$GITHUB_REPOSITORY/actions/runs/$website_run" >> "$GITHUB_STEP_SUMMARY"
-          timeout 70m gh run watch "$website_run" --repo "$GITHUB_REPOSITORY" --interval 15 --exit-status
-          gh run view "$website_run" --repo "$GITHUB_REPOSITORY" --json jobs | jq -e 'any(.jobs[].steps[]; .name == "正式部署" and .conclusion == "success")' >/dev/null
+          for _ in $(seq 1 280); do
+            if state=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$website_run" --jq '[.status,.conclusion] | @tsv'); then
+              read -r status conclusion <<< "$state"
+              if [[ "$status" == completed ]]; then
+                [[ "$conclusion" == success ]] || { echo "::error::本次網站部署失敗：$conclusion"; exit 1; }
+                gh api "repos/$GITHUB_REPOSITORY/actions/runs/$website_run/jobs?per_page=100" | jq -e 'any(.jobs[].steps[]; .name == "正式部署" and .conclusion == "success")' >/dev/null
+                exit 0
+              fi
+            fi
+            sleep 15
+          done
+          echo "::error::等待本次網站部署逾時"
+          exit 1
       - name: 獨立流程驗收結果（不以個別工作機紅叉判定）
         if: ${{ !cancelled() }}
         env:
