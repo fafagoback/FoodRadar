@@ -995,5 +995,68 @@ def _item_ids(native):
     return ids
 
 
+
+class FifoRateLimiterTests(unittest.TestCase):
+    def test_production_baseline(self):
+        from menu_core import global_limiter
+        self.assertEqual(global_limiter.min_interval, 0.10)
+        self.assertEqual(global_limiter.max_interval, 0.10)
+
+    def test_fifo_admission_and_spacing(self):
+        import time
+        import threading
+        from menu_core import AdaptiveRateLimiter
+        limiter = AdaptiveRateLimiter(0.01, 0.01)
+        with limiter.condition:
+            limiter.pause_until = time.monotonic() + 10
+        threads = []
+        try:
+            for _ in range(8):
+                t = threading.Thread(target=limiter.wait, daemon=True)
+                threads.append(t)
+                t.start()
+                deadline = time.monotonic() + 2
+                while time.monotonic() < deadline:
+                    with limiter.lock:
+                        if len(limiter.pending) == len(threads):
+                            break
+                    time.sleep(0.001)
+                else:
+                    self.fail("FIFO caller failed to enqueue")
+            with limiter.condition:
+                limiter.pause_until = time.monotonic()
+                limiter.condition.notify_all()
+            for t in threads:
+                t.join(timeout=2)
+                self.assertFalse(t.is_alive())
+            snapshot = limiter.snapshot()
+            self.assertEqual(snapshot["requests"], 8)
+            self.assertEqual(snapshot["limiter_peak_waiters"], 8)
+            self.assertGreaterEqual(snapshot["limiter_max_wait_seconds"], 0.06)
+            self.assertFalse(limiter.pending)
+        finally:
+            with limiter.condition:
+                limiter.pause_until = 0
+                limiter.condition.notify_all()
+
+    def test_retry_after_applies_to_all_waiters(self):
+        import time
+        from menu_core import AdaptiveRateLimiter
+        limiter = AdaptiveRateLimiter(0.10, 0.10)
+        limiter.wait()
+        limiter.trigger_backoff(0, retry_after=0.2)
+        snap = limiter.snapshot()
+        self.assertEqual(snap["rate_limit_events"], 1)
+        self.assertGreaterEqual(snap["cooldown_remaining_seconds"], 0.1)
+        self.assertGreaterEqual(snap["interval_seconds"], 0.65)
+        limiter.wait()
+        self.assertGreaterEqual(limiter.snapshot()["limiter_max_wait_seconds"], 0.60)
+        with limiter.lock:
+            limiter.last_throttle_at = time.monotonic() - 61
+        for _ in range(400):
+            limiter.record_success()
+        self.assertEqual(limiter.snapshot()["interval_seconds"], 0.10)
+
+
 if __name__ == "__main__":
     unittest.main()
