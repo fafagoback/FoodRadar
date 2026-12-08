@@ -4,6 +4,7 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -44,6 +45,58 @@ def mb(value):
 def result(value):
     return {"success": "成功", "failure": "失敗", "skipped": "未執行",
             "cancelled": "已取消", "in_progress": "進行中"}.get(value or "", "尚未確認")
+
+
+def replacement_counts(jobs):
+    """Count only real replacement jobs; never count skipped candidates."""
+    slots = {}
+    for job in jobs:
+        match = re.fullmatch(r"爬蟲工作機\s+(\d+)\s*/\s*第\s*(\d+)\s*台", job.get("name", ""))
+        if not match:
+            continue
+        slot, generation = map(int, match.groups())
+        steps = job.get("steps") or []
+        ran = any(s.get("name") == "動態工作機（失敗即紅叉）" and
+                  s.get("conclusion") == "success" for s in steps)
+        slots.setdefault(slot, []).append((generation, job.get("conclusion"), ran))
+    failed = recovered = 0
+    for attempts in slots.values():
+        failed += sum(status == "failure" for _, status, _ in attempts)
+        recovered += any(status == "failure" and any(
+            later > generation and outcome == "success" and ran
+            for later, outcome, ran in attempts)
+            for generation, status, _ in attempts)
+    return failed, recovered
+
+
+def crawl_job_counts():
+    try:
+        repo = os.environ["GITHUB_REPOSITORY"]
+        run = os.environ["GITHUB_RUN_ID"]
+        attempt = os.environ.get("GITHUB_RUN_ATTEMPT", "1")
+        payload = subprocess.check_output(
+            ["gh", "api", "--paginate", "--slurp",
+             f"repos/{repo}/actions/runs/{run}/attempts/{attempt}/jobs?per_page=100"],
+            text=True, timeout=50)
+        pages = json.loads(payload)
+        return replacement_counts([j for p in pages for j in p["jobs"]])
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+        return None
+
+
+def crawl_result(shard, ingest, metrics):
+    if ingest != "success":
+        return "失敗或尚未通過 Raw 驗證" if ingest == "failure" else "尚未確認"
+    if not isinstance(metrics, dict):
+        return "Raw 已驗證；本輪抓取統計未取得"
+    good, total = metrics.get("verified_stores"), metrics.get("captured_stores")
+    if (type(good) is not int or type(total) is not int or total <= 0
+            or not 0 <= good <= total or good * 100 < total * 95
+            or not (metrics.get("complete") is True or metrics.get("partial_replayable") is True)):
+        return "Raw 已驗證；抓取統計不足以確認 95% 門檻"
+    if shard == "failure":
+        return "抓取及 Raw 驗證成功；部分工作機曾失敗（以實際驗收為準）"
+    return "抓取及 Raw 驗證成功"
 
 
 def capture():
@@ -112,9 +165,17 @@ def main(kind):
         add("網站部署", "本流程沒有部署網站")
     elif kind == "crawl":
         add("店家清單掃描", result(os.environ.get("DISCOVER_RESULT")))
-        add("分工抓取", result(os.environ.get("SHARD_RESULT")))
-        add("資料彙整與發布", result(os.environ.get("INGEST_RESULT")))
+        shard = os.environ.get("SHARD_RESULT")
+        ingest = os.environ.get("INGEST_RESULT")
         m = read("action-reports/metrics/shard-reconciliation.json")
+        add("分工抓取", crawl_result(shard, ingest, m))
+        add("工作機原始狀態（含替補前失敗）", result(shard))
+        counts = crawl_job_counts() if os.environ.get("GH_TOKEN") else None
+        if counts is not None:
+            failed, recovered = counts
+            add("失敗的實體工作機", integer(failed))
+            add("經替補成功恢復的工作機位置", integer(recovered))
+        add("Raw 彙整與發布", result(ingest))
         if m:
             total = m.get("captured_stores")
             good = m.get("verified_stores")
@@ -183,9 +244,9 @@ def main(kind):
         add("資料更新結果", "已完成驗證並產出新的可部署資料包" if succeeded else
             "HF Raw 已驗證，等待 15 台 DB 工作機處理" if raw_only else
             "未完成可確認的資料更新")
-        add("網站部署結果", "等待第 17 台 DB 驗證後發布 SQLite" if raw_only else
+        add("網站部署結果", "等待 DB16 驗證及網站 02 部署" if raw_only else
             "尚待網站部署" if succeeded else "本次無法宣稱網站部署成功")
-        messages.append("Raw、分散式 DB 運算及 SQLite 網站是三個階段，須通過線上驗收才算完成。")
+        messages.append("原始工作機紅叉保留；最終流程以 Raw、DB 發布及網站驗收為準。")
     elif kind == "pages":
         deploy = os.environ.get("DEPLOY_RESULT")
         add("資料更新確認", "使用既有已驗證資料" if os.environ.get("GATE_RESULT") == "skipped"

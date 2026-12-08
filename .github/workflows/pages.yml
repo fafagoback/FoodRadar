@@ -1,8 +1,12 @@
 name: FoodRadar 02｜網站部署
-run-name: 'FoodRadar 02｜網站部署｜#${{ github.run_number }}'
+run-name: 'FoodRadar 02｜網站部署｜#${{ github.run_number }}${{ inputs.handoff_id && format(''｜交接 {0}'', inputs.handoff_id) || '''' }}'
 on:
   workflow_dispatch:
     inputs:
+      handoff_id:
+        description: '01 本次 Run 與 attempt 的唯一交接識別碼'
+        type: string
+        required: false
       source_run_id:
         description: '01 正式爬蟲 Run ID（留空只部署網站）'
         type: string

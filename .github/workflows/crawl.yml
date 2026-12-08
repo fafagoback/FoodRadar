@@ -375,6 +375,7 @@ jobs:
         env:
           DISCOVER_RESULT: ${{ needs.discover_once.result }}
           SHARD_RESULT: ${{ needs.crawl_shard.result }}
+          GH_TOKEN: ${{ github.token }}
           INGEST_RESULT: ${{ needs.ingest.result }}
         run: python scripts/action_summary.py crawl
 
@@ -864,10 +865,11 @@ jobs:
           retention-days: 14
           if-no-files-found: error
   final_gate:
-    name: 01｜確認正式 DB 已發布
+    name: 最終驗收｜01 資料與 02 網站實際結果
     needs: [discover_once,crawl_shard,ingest,report,db_plan,db_workers,db_recovery_plan,db_recovery_workers,db_merge]
     if: ${{ !cancelled() && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.mode != 'verify')) }}
     runs-on: ubuntu-latest
+    timeout-minutes: 85
     env:
       DISCOVERY: ${{ needs.discover_once.result }}
       INGEST: ${{ needs.ingest.result }}
@@ -925,11 +927,49 @@ jobs:
             echo '## FR 01 成功：15 台爬蟲 → 第16台 HF Raw → 15 台 DB → DB16 合併及發布 SQLite' >> "$GITHUB_STEP_SUMMARY"
           fi
 
-      - name: 啟動獨立 02 網站部署
+      - name: 啟動獨立 02 網站部署並確認本次結果
+        id: website
         if: ${{ env.DB_ACTIVE == 'true' || env.FR_DB16_ONLY == '1' }}
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh workflow run pages.yml --repo "$GITHUB_REPOSITORY" --ref main -f source_run_id="$GITHUB_RUN_ID"
+        shell: bash
+        run: |
+          set -euo pipefail
+          key="$GITHUB_RUN_ID.$GITHUB_RUN_ATTEMPT"
+          title_suffix="｜交接 $key"
+          gh workflow run pages.yml --repo "$GITHUB_REPOSITORY" --ref main -f source_run_id="$GITHUB_RUN_ID" -f handoff_id="$key"
+          website_run=""
+          for _ in $(seq 1 60); do
+            matches=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow pages.yml --branch main --event workflow_dispatch --limit 100 --json databaseId,displayTitle | jq -r --arg suffix "$title_suffix" '.[] | select(.displayTitle | endswith($suffix)) | .databaseId')
+            if [[ -n "$matches" ]]; then
+              [[ "$matches" =~ ^[0-9]+$ ]] || { echo "::error::網站交接識別碼不唯一"; exit 1; }
+              website_run="$matches"
+              break
+            fi
+            sleep 10
+          done
+          [[ -n "$website_run" ]] || { echo "::error::未找到本次網站部署"; exit 1; }
+          echo "run_id=$website_run" >> "$GITHUB_OUTPUT"
+          echo "網站部署：https://github.com/$GITHUB_REPOSITORY/actions/runs/$website_run" >> "$GITHUB_STEP_SUMMARY"
+          timeout 70m gh run watch "$website_run" --repo "$GITHUB_REPOSITORY" --interval 15 --exit-status
+          gh run view "$website_run" --repo "$GITHUB_REPOSITORY" --json jobs | jq -e 'any(.jobs[].steps[]; .name == "正式部署" and .conclusion == "success")' >/dev/null
+      - name: 獨立流程驗收結果（不以個別工作機紅叉判定）
+        if: ${{ !cancelled() }}
+        env:
+          FINAL_RESULT: ${{ job.status }}
+          WEB_RESULT: ${{ steps.website.outcome }}
+        run: |
+          if [[ "$FINAL_RESULT" != success ]]; then
+            echo '## 整套流程失敗：資料或網站驗收未通過' >> "$GITHUB_STEP_SUMMARY"
+          elif [[ "$WEB_RESULT" == success ]]; then
+            echo '## 整套流程成功：資料驗證、DB 發布及 02 網站部署均通過' >> "$GITHUB_STEP_SUMMARY"
+          elif [[ "$DB_ACTIVE" == false ]]; then
+            echo '## 本次無新資料：維持既有 DB 與網站，未重新部署' >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo '## 尚未確認整套流程成功' >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          echo '個別失敗工作機保留紅叉；以上以實際驗收為準。03 清理由 02 獨立啟動。' >> "$GITHUB_STEP_SUMMARY"
       - name: 接續成功後依要求啟動新版爬蟲
         if: ${{ env.FR_DB16_ONLY == '1' && inputs.crawl_after_recovery }}
         env:
