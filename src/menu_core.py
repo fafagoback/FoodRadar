@@ -28,6 +28,7 @@ import urllib.parse
 from datetime import datetime, timezone, timedelta
 from email.utils import parsedate_to_datetime
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from collections import deque
 import requests
 from snapshot_validation import validate_document
 from verified_prices import quote_from_native_item, reconcile_duplicate_skus
@@ -181,6 +182,11 @@ class AdaptiveRateLimiter:
         self.min_interval = min_interval
         self.max_interval = max_interval
         self.lock = threading.Lock()
+        self.condition = threading.Condition(self.lock)
+        self.pending = deque()
+        self.wait_seconds = 0.0
+        self.max_wait_seconds = 0.0
+        self.peak_waiters = 0
         self.last_request_time = 0.0
         self.pause_until = 0.0
         self.current_interval = min_interval
@@ -191,20 +197,36 @@ class AdaptiveRateLimiter:
         self.throttle_events = 0
 
     def wait(self):
-        """Serialize shared API starts; sleep only until the next safe slot."""
+        """FIFO admission: only the queue head may acquire the next API slot."""
+        started = time.monotonic()
+        ticket = object()
         jitter = random.uniform(0, self.max_interval - self.min_interval)
-        while True:
-            with self.lock:
-                now = time.monotonic()
-                earliest = max(self.pause_until,
-                               self.last_request_time + self.current_interval + jitter)
-                if earliest <= now:
-                    self.last_request_time = now
-                    self.total_requests += 1
-                    return
-                delay = earliest - now
-            # Let a concurrent 429 publish its cooldown while another thread waits.
-            time.sleep(delay)
+        with self.condition:
+            self.pending.append(ticket)
+            self.peak_waiters = max(self.peak_waiters, len(self.pending))
+            try:
+                while True:
+                    if self.pending[0] is not ticket:
+                        self.condition.wait()
+                        continue
+                    now = time.monotonic()
+                    earliest = max(self.pause_until,
+                                   self.last_request_time + self.current_interval + jitter)
+                    if earliest <= now:
+                        self.last_request_time = now
+                        self.total_requests += 1
+                        elapsed = now - started
+                        self.wait_seconds += elapsed
+                        self.max_wait_seconds = max(self.max_wait_seconds, elapsed)
+                        self.pending.popleft()
+                        self.condition.notify_all()
+                        return
+                    # Recheck after waking: concurrent 429 may extend cooldown.
+                    self.condition.wait(timeout=earliest - now)
+            finally:
+                if ticket in self.pending:
+                    self.pending.remove(ticket)
+                    self.condition.notify_all()
 
     def record_success(self):
         """Restore former fast pace only after stable successful responses."""
@@ -217,6 +239,7 @@ class AdaptiveRateLimiter:
                 self.current_interval = max(
                     self.min_interval, round(self.current_interval * 0.80, 3))
                 self.success_streak = 0
+                self.condition.notify_all()
                 print("API_RATE_RECOVERY=" + json.dumps(
                     {"interval_seconds": self.current_interval}), flush=True)
 
@@ -237,6 +260,7 @@ class AdaptiveRateLimiter:
             if retry_after is not None:
                 seconds = max(seconds, float(retry_after))
             self.pause_until = max(self.pause_until, now + seconds)
+            self.condition.notify_all()
             print(
                 "API_RATE_LIMIT=" + json.dumps({
                     "reason": reason,
@@ -252,14 +276,17 @@ class AdaptiveRateLimiter:
                 "successes": self.successful_requests,
                 "rate_limit_events": self.throttle_events,
                 "interval_seconds": self.current_interval,
+                "limiter_wait_seconds": round(self.wait_seconds, 3),
+                "limiter_max_wait_seconds": round(self.max_wait_seconds, 3),
+                "limiter_peak_waiters": self.peak_waiters,
                 "cooldown_remaining_seconds": round(
                     max(0.0, self.pause_until - time.monotonic()), 1),
             }
 
 
-# Restore pre-incident throughput when Uber is healthy, but always back off
-# after a *verified* HTTP/app-level 429 across all workers.
-global_limiter = AdaptiveRateLimiter(min_interval=0.18, max_interval=0.30)
+# Fixed 100 ms FIFO baseline, validated by the bounded 100-store FRT trial.
+# A verified HTTP/app-level 429 retains the shared adaptive cooldown/backoff.
+global_limiter = AdaptiveRateLimiter(min_interval=0.10, max_interval=0.10)
 
 ALL_DAYS_OF_WEEK = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
 
