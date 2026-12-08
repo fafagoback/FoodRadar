@@ -37,7 +37,7 @@ class IdleHelpers:
 
 from human_report import diagnostic, summary
 
-def execute(*,expected,threads,claim,pulse,process,publish,retry,stop_claim=lambda:False,batch_size=200,flush_seconds=45,allow_store_failures=False,assist_idle=False,pulse_interval=5.,rpc_grace_seconds=0.,rpc_retry_interval=5.,single_artifact=False):
+def execute(*,expected,threads,claim,pulse,process,publish,retry,stop_claim=lambda:False,batch_size=200,flush_seconds=45,allow_store_failures=False,assist_idle=False,pulse_interval=5.,rpc_grace_seconds=0.,rpc_retry_interval=5.,single_artifact=False,progress_pulse=None):
     active={};ready=[];published=failed=0;last_pulse=0.;last_flush=time.monotonic()
     status=None;upload=None;upload_rows=[];sequence=0;next_claim=0.0;empty_delay=0.25
     started=time.monotonic();idle=0.;claim_seconds=0.;peak_active=0
@@ -45,6 +45,8 @@ def execute(*,expected,threads,claim,pulse,process,publish,retry,stop_claim=lamb
     upload_failure_since=None;next_upload=0.
     retry_queue=deque();retry_failure_since=None;next_retry=0.
     sealed=False;empty_claim=False
+    # Diagnostic-only completion notices, piggybacked on the existing heartbeat.
+    progress_pending=deque();progress_batch=[]
     # Publish in a separate thread so it does not block the eight compute slots.
     with ThreadPoolExecutor(max_workers=threads) as workers,ThreadPoolExecutor(max_workers=1) as uploader:
         helpers=IdleHelpers(workers)
@@ -100,7 +102,10 @@ def execute(*,expected,threads,claim,pulse,process,publish,retry,stop_claim=lamb
                 except Exception as exc:
                     failed+=1;retry_queue.append((lease,exc))
                     diagnostic("POOL_TASK_RETRY="+json.dumps({"store":lease.get("sid"),"error":str(exc)[:300]}))
-                else:ready.append((lease,result))
+                else:
+                    ready.append((lease,result))
+                    if progress_pulse is not None:
+                        progress_pending.append(lease)
             # Retain bounded local results; immediately refill free compute slots.
             if not sealed and len(active)<threads and (single_artifact or len(ready)<batch_size*2) and not retry_queue and not stop_claim() and pulse_healthy and now>=next_claim:
                 # Freeze helper admission while reserving slots for real stores.
@@ -137,7 +142,16 @@ def execute(*,expected,threads,claim,pulse,process,publish,retry,stop_claim=lamb
             interval=pulse_interval if pulse_healthy else rpc_retry_interval
             if (status is None and pulse_healthy) or now-last_pulse>=interval or (single_artifact and not sealed and empty_claim and not active and not retry_queue and pulse_healthy):
                 try:
-                    fresh=pulse()
+                    if progress_pulse is None:
+                        fresh=pulse()
+                    else:
+                        # Keep a stable batch across transient RPC failures. No extra RPC,
+                        # no per-store wait, no change to claiming or final publication.
+                        if not progress_batch:
+                            for _ in range(min(256,len(progress_pending))):
+                                progress_batch.append(progress_pending.popleft())
+                        fresh=progress_pulse(progress_batch)
+                        progress_batch=[]
                 except RPCTransientError as exc:
                     last_pulse=time.monotonic()
                     if not rpc_grace_seconds or last_pulse-last_good_pulse>=rpc_grace_seconds:raise

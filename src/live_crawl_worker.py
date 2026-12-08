@@ -131,7 +131,9 @@ def run(config,index,discovery_file):
     try:
         report=execute(expected=len(ids),threads=MAX_WORKER_THREADS,claim=claim,pulse=lambda:queue.pulse(index,owner),process=process,publish=publish,
             retry=lambda lease,error:queue.retry_store(index,owner,lease["sid"],lease["token"],error),
-            stop_claim=lambda:global_limiter.snapshot()["cooldown_remaining_seconds"]>0,allow_store_failures=True,assist_idle=True,rpc_grace_seconds=240.,single_artifact=True)
+            stop_claim=lambda:global_limiter.snapshot()["cooldown_remaining_seconds"]>0,allow_store_failures=True,assist_idle=True,rpc_grace_seconds=240.,single_artifact=True,
+            progress_pulse=(lambda leases:queue.pulse(index,owner,local_done={l['sid']:l['token'] for l in leases}))
+            if os.getenv('FR_QUEUE_BACKEND')=='runner' else None)
         if os.getenv('FR_RUNNER_POOL_REPLACEMENT')=='1':queue._rpc_client.complete_worker()
         return report
     finally:

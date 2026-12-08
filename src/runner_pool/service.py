@@ -4,7 +4,7 @@ from pathlib import Path
 from .network import Peer
 from .runtime import artifact,context,publish_signal,recover_signal
 from .storage import Pool
-from human_report import diagnostic, enabled, pool_report, summary
+from human_report import diagnostic, enabled, pool_report, summary, processed_count
 
 def file_identity(path):
     with sqlite3.connect(f"file:{Path(path).resolve()}?mode=ro",uri=True) as db:
@@ -75,7 +75,7 @@ def run_replacement(phase,pool,prefix,run_id,attempt,workers,deadline_seconds):
                 pool.dispatch(0,uuid.uuid4().hex,"requeue_worker",{"worker":slot})
         else:
             pool.dispatch(0,uuid.uuid4().hex,"requeue",{})
-        baseline=pool.status();initial_done=baseline.get('completed',0)+baseline.get('failed',0)
+        baseline=pool.status();initial_done=processed_count(phase,baseline)
         c.start()
         diagnostic("RUNNER_POOL_READY="+json.dumps({"phase":phase,"tasks":total,"workers":workers,"reserved_generations":generations}), f"工作池已建立：共 {total:,} 家店，預計由 {workers} 台工作機處理。")
         while True:
@@ -107,7 +107,7 @@ def run_replacement(phase,pool,prefix,run_id,attempt,workers,deadline_seconds):
                 message=None
                 if enabled() and (last_report_at is None or now-last_report_at>=60):
                     message=pool_report(phase,status,total,len(snapshot["active"]),workers,now-start,initial_done,last_report_done,now-last_report_at if last_report_at is not None else None)
-                    last_report_at=now;last_report_done=status.get("completed",0)+status.get("failed",0)
+                    last_report_at=now;last_report_done=processed_count(phase,status)
                 diagnostic("RUNNER_POOL_REPLACEMENT_STATUS="+json.dumps({"status":status,**snapshot}),message)
             if final_saved and now-final_at>=120:
                 # All admitted workers can see the terminal state and any late

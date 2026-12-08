@@ -110,6 +110,16 @@ class Pool:
                 self.expire(now)
                 db.execute("UPDATE tasks SET expires=? WHERE worker=? AND status IN ('running','local_done') AND expires>? AND expires<? AND (? IS NULL OR owner=?)",
                            (now+self.lease,w,now,now+self.lease/2,owner,owner))
+                # Observational progress only: retain the same lease, owner, retry
+                # budget and final Artifact requirement. Stale/duplicate notices
+                # must never interrupt the heartbeat or revive completed tasks.
+                if self.phase=="crawl" and owner is not None:
+                    notices=a.get("observed_done",[])
+                    if isinstance(notices,list):
+                        for item in notices[:256]:
+                            if not isinstance(item,dict) or not isinstance(item.get("task_key"),str) or not isinstance(item.get("token"),str):continue
+                            db.execute("UPDATE tasks SET status='local_done' WHERE sid=? AND worker=? AND token=? AND owner=? AND status='running' AND expires>?",
+                                       (item["task_key"],w,item["token"].replace("-",""),owner,now))
             elif action=="retry":
                 w=int(a["worker"]);owner=a.get("owner")
                 if not admin and w!=peer:raise ValueError("worker mismatch")
