@@ -46,6 +46,10 @@ class PoolReporter:
         status,outcomes=self.pool.report_snapshot()
         message=pool_report(self.phase,status,self.total,active,self.workers,now-self.start,
                             self.initial_done,self.last_done,now-self.last_at,outcomes)
+        if self.phase=="crawl" and registry is not None:
+            from .telemetry import format_report
+            try:message+="\n"+format_report(registry.get("crawl_telemetry",[]),self.workers)
+            except Exception:pass
         if ending:message=f"【{ending}】\n"+message
         payload={"status":status}
         if registry is not None:payload.update(registry)

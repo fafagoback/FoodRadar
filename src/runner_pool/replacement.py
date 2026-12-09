@@ -40,6 +40,8 @@ class Registry:
         self.pool=pool;self.offline_seconds=offline_seconds;self.lock=threading.RLock()
         self.active={};self.highest={};self.proofs={};self.last={};self.finished=set()
         self.history=[];self.revoked=[];self.peak=0;self.draining=False
+        from .telemetry import Telemetry
+        self.telemetry=Telemetry()
     def begin_drain(self):
         with self.lock:self.draining=True
     def _revoke(self,slot,reason):
@@ -76,6 +78,12 @@ class Registry:
                 return {"slot":slot,"generation":generation,"admitted":True}
             if self.active.get(slot)!=physical:raise ValueError("not admitted or stale generation")
             self.last[physical]=time.monotonic()
+            if "crawl_telemetry" in a:
+                # Strip before the SQLite dispatch/reply journal. No new DB writes.
+                sample=a["crawl_telemetry"]
+                a={k:v for k,v in a.items() if k!="crawl_telemetry"}
+                if self.pool.phase=="crawl" and (op=="slot_done" or (op=="control" and a.get("action")=="pulse")):
+                    self.telemetry.observe(physical,sample)
             if op=="slot_done":
                 # A physical worker may finish once its own leases are durable.
                 # Coordinator publication still requires the global terminal state.
@@ -103,7 +111,7 @@ class Registry:
                 if slot not in self.finished and now-self.last[physical]>=self.offline_seconds:
                     self._revoke(slot,"heartbeat timeout")
     def snapshot(self):
-        with self.lock:return {"active":dict(self.active),"history":list(self.history),"revoked":list(self.revoked),"finished":sorted(self.finished),"peak_admitted":self.peak}
+        with self.lock:return {"active":dict(self.active),"history":list(self.history),"revoked":list(self.revoked),"finished":sorted(self.finished),"peak_admitted":self.peak,"crawl_telemetry":self.telemetry.snapshot(self.history,self.active,self.finished)}
 
 class Coordinator:
     def __init__(self,pool,phase,run,attempt):

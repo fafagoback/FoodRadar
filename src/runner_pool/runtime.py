@@ -55,6 +55,7 @@ class RunnerRpcClient:
         self.retry_seconds=self.http_seconds=0.
         self.token=None;self.token_until=0.;self.http=None
         self.local=None;self.node=None
+        self.crawl_telemetry=None
         self.wave_draining=False;self.replacement=None;self.peer=0;self.signal_uploaded=False;self.closed=False;self.pending={};self.connected=False;self.stop=threading.Event();self.signal_thread=None;self.rpc_ready=False
         atexit.register(self.close)
         local=os.getenv("FR_RUNNER_POOL_FILE")
@@ -156,6 +157,14 @@ class RunnerRpcClient:
                 rid,payload=previous
             else:
                 rid=uuid.uuid5(uuid.NAMESPACE_URL,f"{self.phase}:{self.run}:{self.attempt}:{self.peer}:{op}:{request}") if request else uuid.uuid4()
+                # Keep the original logical request signature and retransmission payload.
+                # Only existing replacement-mode heartbeat / completion messages carry metrics.
+                if self.replacement is not None and self.crawl_telemetry is not None and (op=="slot_done" or (op=="control" and payload.get("action")=="pulse")):
+                    try:
+                        from runner_pool.telemetry import worker_sample
+                        payload={**payload,"crawl_telemetry":worker_sample(self.crawl_telemetry())}
+                    except Exception:
+                        pass  # diagnostics never block a task
             self.calls+=1
             try:
                 if self.local is not None:

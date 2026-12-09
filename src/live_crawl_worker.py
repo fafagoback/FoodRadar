@@ -34,6 +34,8 @@ def run(config,index,discovery_file):
     artifact_wave=wave*1000+generation if os.getenv("FR_RUNNER_POOL_REPLACEMENT")=="1" else wave
     transport=TransportPool();ip=public_ip();last=time.monotonic()
     global_limiter.stop_on_access_rejection=True
+    if os.getenv('FR_QUEUE_BACKEND')=='runner':
+        queue._rpc_client.crawl_telemetry=global_limiter.snapshot
     previous_api={};previous_queue={}
     timing_lock=threading.Lock()
     totals={"compression_cpu_wall_sum_seconds":0.0,"artifact_upload_seconds":0.0,"claim_seconds":0.0,"artifact_uploads":0}

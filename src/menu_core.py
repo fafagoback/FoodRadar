@@ -195,15 +195,20 @@ class AdaptiveRateLimiter:
         self.total_requests = 0
         self.successful_requests = 0
         self.throttle_events = 0
+        self.access_403_events = 0
+        self.access_401_events = 0
+        self.cooldown_scheduled_seconds = 0.0
         self.stop_on_access_rejection = False
         self._access_stopped = threading.Event()
 
     def access_stopped(self):
         return self._access_stopped.is_set()
 
-    def reject_access(self):
-        if self.stop_on_access_rejection:
-            with self.condition:
+    def reject_access(self, code=None):
+        with self.condition:
+            if str(code) == "403": self.access_403_events += 1
+            if str(code) == "401": self.access_401_events += 1
+            if self.stop_on_access_rejection:
                 self._access_stopped.set()
                 self.condition.notify_all()
 
@@ -271,7 +276,9 @@ class AdaptiveRateLimiter:
             seconds = max(0.0, min(float(backoff_seconds), 120.0))
             if retry_after is not None:
                 seconds = max(seconds, float(retry_after))
-            self.pause_until = max(self.pause_until, now + seconds)
+            new_until = max(self.pause_until, now + seconds)
+            self.cooldown_scheduled_seconds += max(0.0, new_until - max(now, self.pause_until))
+            self.pause_until = new_until
             self.condition.notify_all()
             print(
                 "API_RATE_LIMIT=" + json.dumps({
@@ -291,6 +298,10 @@ class AdaptiveRateLimiter:
                 "requests": self.total_requests,
                 "successes": self.successful_requests,
                 "rate_limit_events": self.throttle_events,
+                "access_403_events": self.access_403_events,
+                "access_401_events": self.access_401_events,
+                "access_stopped": self.access_stopped(),
+                "cooldown_elapsed_seconds": round(max(0.0, self.cooldown_scheduled_seconds - max(0.0, self.pause_until - time.monotonic())), 3),
                 "interval_seconds": self.current_interval,
                 "limiter_wait_seconds": round(self.wait_seconds, 3),
                 "limiter_max_wait_seconds": round(self.max_wait_seconds, 3),
