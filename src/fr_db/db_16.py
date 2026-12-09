@@ -146,6 +146,11 @@ def merge_artifacts(directory, registry, working_file, plan, *, flush_every=250)
             cnt=by_batch[batch]
             batches.append([batch,when,cnt["stores"],cnt["products"],
                             cnt["fallback_stores"],cnt["fallback_products"]])
+        # Missing timestamps in older Raw must not inherit a different batch's time.
+        if plan.get("discovery_started_at"):
+            metadata["discovery_started_at"]=plan["discovery_started_at"]
+        elif plan.get("selected_batches"):
+            metadata.pop("discovery_started_at",None)
         metadata.update({
             "latest_batch":plan["batch_id"],
             "raw_source":"Raw/",

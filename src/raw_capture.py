@@ -235,7 +235,7 @@ def archive_and_upload(root: Path, config: dict, batch: str,
                        stores: list[dict], pages: int, complete: bool,
                        partial_replayable: bool = False, *,
                        prepared_archive=None, prepared_index=None,
-                       verified_responses=None) -> dict:
+                       verified_responses=None, discovery_started_at=None) -> dict:
     """Commit unmodified response bodies. Manifest is separate capture metadata."""
     from huggingface_hub import CommitOperationAdd, HfApi
 
@@ -284,6 +284,8 @@ def archive_and_upload(root: Path, config: dict, batch: str,
         "raw_content_digest": raw_content_digest,
         "captured_count": len(names),
     }
+    if discovery_started_at:
+        record["discovery_started_at"] = discovery_started_at
     if prepared_archive is None:
         archive_path = root.parent / "raw-capture.tar.gz"
         # Only lossless compression; original body bytes stay identical inside TAR.

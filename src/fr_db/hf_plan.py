@@ -149,6 +149,7 @@ def plan(mode, through_batch, target, rebuild=False):
     verified=[]
     weights,rosters={},{}
     direct_raw={}
+    discovery_starts={}
     legacy_batches=[]
     for batch in selected:
         path=f"Raw/{batch}/manifest.json"
@@ -179,6 +180,7 @@ def plan(mode, through_batch, target, rebuild=False):
                                "frames":frames_desc,"index":index_desc}
         else:
             legacy_batches.append(batch)
+        discovery_starts[batch]=manifest.get("discovery_started_at")
         tasks,_=manifest_tasks(manifest)
         rosters[batch]=set(tasks)
         verified.append(batch)
@@ -194,6 +196,7 @@ def plan(mode, through_batch, target, rebuild=False):
         raise ValueError("Invalid workflow identity")
     output = {"format":"frt-db-plan-v1", "source_run_id":run_id,"pool_run_id":pool_run,"pool_attempt":pool_attempt,
               "selected_batches":selected, "direct_raw":direct_raw, "legacy_batches":legacy_batches,
+              "discovery_started_at":discovery_starts.get(selected[-1]) if selected else (previous or {}).get("metadata",{}).get("discovery_started_at"),
               "previous":previous,
               "batch_id":selected[-1] if selected else (previous or {}).get("batch_id"),
               "repo":repo}

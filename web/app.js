@@ -238,6 +238,7 @@ async function loadDashboardData() {
     updateStatsUI({
       latest_batch: meta.latest_batch,
       latest_batch_formatted: meta.latest_processed_at || formatBatchDate(meta.latest_batch),
+      discovery_started_at: meta.discovery_started_at || null,
       active_products: Number(meta.published_searchable_products || meta.active_products || 0),
       current_verified_products: Number(meta.current_verified_products || 0),
       active_comparable_products: Number(meta.active_comparable_products || 0),
@@ -277,9 +278,21 @@ function formatDisplayBatchTime(value) {
   return `${parts.year}/${parts.month}/${parts.day} ${parts.hour}:${parts.minute}`;
 }
 
+function formatDiscoveryUpdateTime(value) {
+  if (!value || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(String(value))) return '更新時間尚未記錄';
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return '更新時間尚未記錄';
+  const formatter = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'Asia/Taipei', year: 'numeric', month: '2-digit', day: '2-digit',
+    hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23'
+  });
+  const parts = Object.fromEntries(formatter.formatToParts(date).map(({type, value}) => [type, value]));
+  return `更新至${parts.year}/${parts.month}/${parts.day} ${parts.hour}:${parts.minute}:${parts.second}`;
+}
+
 function updateStatsUI(stats) {
   APP_STATE.stats = stats;
-  document.getElementById('batch-time-text').textContent = formatDisplayBatchTime(stats.latest_batch_formatted || stats.latest_batch);
+  document.getElementById('batch-time-text').textContent = stats.intelligence_unavailable ? '資料載入失敗' : formatDiscoveryUpdateTime(stats.discovery_started_at);
   document.getElementById('stat-big-discounts').textContent = (stats.big_discounts_count ?? 0).toLocaleString();
   const coverage = document.getElementById('discounts-coverage');
   if (coverage) {

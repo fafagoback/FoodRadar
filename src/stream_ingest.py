@@ -560,15 +560,21 @@ def run(source_run_id=None):
             indexed={name:entry[4] for group in [*idx["stores"].values(),idx["non_db_responses"]] for name,entry in group.items()}
             if indexed!=response_checks:
                 raise ValueError("Existing HF Raw index member inventory differs")
+    # Capture the original discovery timestamp, not a later replay or DB time.
+    discovery_started_at = None
     # Report actual job times separately from capture/checkpoint durations.
     try:
         source_jobs=gh.pages("/actions/runs/" + source_run + "/jobs?filter=all", "jobs")
         discovery_jobs=[j for j in source_jobs if j.get("conclusion")=="success" and j.get("started_at") and j.get("completed_at") and j["name"].startswith(("統一探索設定範圍","全台掃描點位分工","店家探索工作機","全台店家去重"))]
         stamp=lambda value:datetime.fromisoformat(value.replace("Z","+00:00"))
         discovery_seconds=(max(stamp(j["completed_at"]) for j in discovery_jobs)-min(stamp(j["started_at"]) for j in discovery_jobs)).total_seconds() if discovery_jobs else None
+        prefix = "店家探索工作機" if config.get("project") == "frt" else "統一探索設定範圍"
+        starts = [stamp(j["started_at"]) for j in discovery_jobs if j["name"].startswith(prefix) and int(j.get("run_attempt") or 1) == attempt]
+        if starts:
+            discovery_started_at = min(starts).astimezone(TW).isoformat()
     except Exception:
         discovery_seconds=None
-    phase_metrics={"discovery_seconds":discovery_seconds,"artifact_download_seconds":round(download_seconds,3),"raw_stream_prepare_seconds":round(time.monotonic()-ingest_started,3)}
+    phase_metrics={"discovery_started_at":discovery_started_at,"discovery_seconds":discovery_seconds,"artifact_download_seconds":round(download_seconds,3),"raw_stream_prepare_seconds":round(time.monotonic()-ingest_started,3)}
     verified=merge_shards(config, parts, count=15, discovery_file=discovery_file, upload_raw=existing is None,
                  prepared_archive=archive_path, prepared_index=index_path, verified_checks=checks_by_worker,
                  batch_override=batch, expected_store_ids=ids, phase_metrics=phase_metrics)

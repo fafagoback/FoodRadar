@@ -746,7 +746,8 @@ def merge_shards(config: dict, input_dir: Path, count: int = 15,
                                               for name, digest in m["responses"].items()}}
         archive_and_upload(raw, config, batch, stores,
                            max(m["feed_pages"] for m in metadata),
-                           complete, partial_replayable=partial_replayable, **options)
+                           complete, partial_replayable=partial_replayable,
+                           discovery_started_at=(phase_metrics or {}).get("discovery_started_at"), **options)
         report["hf_archive_upload_verify_seconds"] = round(time.monotonic() - started, 2)
         print("FOODRADAR_HF_TOTAL_SECONDS=" + str(report["hf_archive_upload_verify_seconds"]), flush=True)
         (output / "shard-reconciliation.json").write_text(
