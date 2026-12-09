@@ -52,10 +52,21 @@ class PoolReporter:
             except Exception:pass
         if ending:message=f"【{ending}】\n"+message
         payload={"status":status}
-        if registry is not None:payload.update(registry)
+        if registry is not None:
+            if ending:
+                # Preserve the existing complete terminal machine record.
+                payload.update(registry)
+            else:
+                from .telemetry import abnormal_rows
+                payload.update(active_count=len(registry.get("active",{})),
+                               finished_count=len(registry.get("finished",[])),
+                               peak_admitted=registry.get("peak_admitted",0),
+                               revoked=registry.get("revoked",[]),
+                               crawl_telemetry=abnormal_rows(registry.get("crawl_telemetry",[])))
         if ending:payload["ending"]=ending
         if not enabled():print(message,flush=True)
-        diagnostic("RUNNER_POOL_REPLACEMENT_STATUS="+json.dumps(payload),message)
+        title=None if ending else message.split("\n",1)[0].split("｜",1)[0]
+        diagnostic("RUNNER_POOL_REPLACEMENT_STATUS="+json.dumps(payload),message,group=title)
         if ending:summary(message,force=True)
         self.last_at=now;self.last_done=processed_count(self.phase,status)
     def periodic(self,active,now,registry=None):

@@ -65,6 +65,11 @@ class Telemetry:
             rows.append(row)
         return rows
 
+def abnormal_rows(rows):
+    """Only workers with an error, limit, replacement or unknown state."""
+    return [r for r in rows if r["state"] not in ("正常", "已結束")
+            or any(r.get(k,0) for k in ("rate_limit_events","access_403_events","access_401_events"))]
+
 def format_report(rows,workers):
     reported=[r for r in rows if "requests" in r]
     affected=[r for r in reported if r["rate_limit_events"]]
@@ -75,7 +80,10 @@ def format_report(rows,workers):
     lines=[f"【爬蟲限流報告】本工作池累計（包含替補）｜目前有回報 {known}/{workers} 台",
            f"遭遇 429：{len(affected)} 台實體工作機／{len(rows)} 台曾連線｜累計 {sum(r['rate_limit_events'] for r in affected):,} 次（HTTP 或應用代碼）｜目前冷卻 {len(cool)} 台",
            f"遭遇 403：{sum(bool(r['access_403_events']) for r in denied)} 台／{sum(r['access_403_events'] for r in denied):,} 次｜401：{sum(r['access_401_events'] for r in denied):,} 次｜API 請求 {sum(r['requests'] for r in reported):,} 次"]
-    for r in rows:
+    lines.append(f"累計冷卻時間：{sum(r['cooldown_elapsed_seconds'] for r in reported):,.1f} 秒｜累計替補 {sum(r['generation']>1 for r in rows)} 台")
+    abnormal=abnormal_rows(rows)
+    if not abnormal:lines.append("異常工作機：無")
+    for r in abnormal:
         if "requests" not in r:
             lines.append(f"工作機 {label(r)}｜{r['state']}")
         else:

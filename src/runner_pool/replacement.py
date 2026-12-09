@@ -74,7 +74,10 @@ class Registry:
                 self.highest[slot]=generation;self.active[slot]=physical;self.last[physical]=time.monotonic()
                 self.history.append({"slot":slot,"generation":generation,"physical":physical,"rtt_ms":rtt})
                 self.peak=max(self.peak,len(self.active))
-                diagnostic("SLOT_ADMITTED="+json.dumps(self.history[-1]), f"第 {slot:02d} 號工作機"+("已成功替補" if generation>1 else "已連線")+"。")
+                # Normal initial admissions are reflected in the periodic totals.
+                # Replacement is exceptional and remains immediately visible.
+                if generation>1:
+                    diagnostic("SLOT_ADMITTED="+json.dumps(self.history[-1]), f"第 {slot:02d} 號工作機已成功替補。")
                 return {"slot":slot,"generation":generation,"admitted":True}
             if self.active.get(slot)!=physical:raise ValueError("not admitted or stale generation")
             self.last[physical]=time.monotonic()

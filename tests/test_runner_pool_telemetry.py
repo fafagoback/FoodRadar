@@ -21,6 +21,16 @@ class TelemetryTests(unittest.TestCase):
         self.assertEqual(t.snapshot(h,{3:18},set(),now=160)[1]["state"],"未知（心跳過期）")
         self.assertEqual(t.snapshot(h,{3:18},{3},now=160)[1]["state"],"已結束")
 
+    def test_normal_workers_are_aggregated(self):
+        t=Telemetry()
+        history=[{"slot":1,"generation":1,"physical":1},{"slot":2,"generation":1,"physical":2}]
+        t.observe(1,worker_sample({"requests":100}),now=100)
+        t.observe(2,worker_sample({"requests":200,"rate_limit_events":1}),now=100)
+        msg=format_report(t.snapshot(history,{1:1,2:2},set(),now=101),2)
+        self.assertIn("API 請求 300 次",msg)
+        self.assertNotIn("工作機 01（第1台）",msg)
+        self.assertIn("工作機 02（第1台）",msg)
+
     def test_bad_metrics_ignored(self):
         t=Telemetry()
         t.observe(1,{"requests":-1})
