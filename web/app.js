@@ -1019,7 +1019,19 @@ function initEventListeners() {
   });
 
   // A full-page refresh always opens the latest published immutable DB.
+  // Never leave an old batch timestamp visible during refresh or BFCache restore.
+  const clearUpdateTime = () => {
+    const el = document.getElementById('batch-time-text');
+    if (el) el.textContent = '讀取中…';
+  };
   document.getElementById('btn-refresh')?.addEventListener('click', () => {
+    clearUpdateTime();
+    window.location.reload();
+  });
+  window.addEventListener('pagehide', clearUpdateTime);
+  window.addEventListener('pageshow', event => {
+    if (!event.persisted) return;
+    clearUpdateTime();
     window.location.reload();
   });
 
