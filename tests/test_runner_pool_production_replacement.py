@@ -119,7 +119,22 @@ class PoolReportingPolicyTests(unittest.TestCase):
             self.assertTrue(r.due(1300))
             r.finish(0,False)
             self.assertIn("異常結束",log.call_args.args[1])
+            self.assertIsNone(log.call_args.kwargs["group"])
+            self.assertEqual(log.call_args_list[0].kwargs["group"],"【爬蟲工作池報告】已執行 00:10:00")
             summary.assert_called_once()
+
+    def test_actions_report_group_in_both_repositories(self):
+        from human_report import diagnostic
+        from contextlib import redirect_stdout
+        from io import StringIO
+        for repository in ("fafagoback/FoodRadar","fafagoback/FoodRadar-TW"):
+            out=StringIO()
+            with patch.dict(os.environ,{"GITHUB_REPOSITORY":repository}),redirect_stdout(out):
+                diagnostic("machine record","full report",group="periodic")
+                diagnostic("terminal record","final report")
+            self.assertEqual(out.getvalue().splitlines()[:4],
+                             ["::group::periodic","full report","machine record","::endgroup::"])
+            self.assertEqual(out.getvalue().splitlines()[4],"final report")
 
     def test_live_loop_has_no_periodic_checkpoint_and_reports_at_deadline(self):
         from runner_pool.service import run_replacement

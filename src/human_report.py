@@ -2,18 +2,19 @@
 import os
 
 def enabled():
-    return os.environ.get("GITHUB_REPOSITORY") == "fafagoback/FoodRadar-TW"
+    return os.environ.get("GITHUB_REPOSITORY") in ("fafagoback/FoodRadar", "fafagoback/FoodRadar-TW")
 
-def diagnostic(raw, message=None):
+def diagnostic(raw, message=None, *, group=None):
     if not enabled():
         print(raw, flush=True)
         return
+    if group:
+        # One Actions group for the entire periodic report; never nest groups.
+        print("\n".join((f"::group::{group}", message or "", raw, "::endgroup::")), flush=True)
+        return
     if message:
         print(message, flush=True)
-    # 原始機器紀錄仍逐字保留；正常閱讀時折疊。
-    print("::group::機器診斷資料（需要時展開）", flush=True)
-    print(raw, flush=True)
-    print("::endgroup::", flush=True)
+    print("\n".join(("::group::機器診斷資料（需要時展開）", raw, "::endgroup::")), flush=True)
 
 def summary(text, *, force=False):
     if not force and not enabled():
