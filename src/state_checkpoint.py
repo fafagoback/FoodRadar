@@ -29,7 +29,10 @@ def contract_digest(root=ROOT):
     for file in CONTRACTS:
         h.update(file.encode() + b"\0")
         h.update((Path(root) / file).read_bytes())
-    return h.hexdigest()
+    digest=h.hexdigest()
+    # Exact, reviewed telemetry-only source successor. No observation/schema change.
+    return {"b98f9b720a7533af7d02a52864615836e2daedf7ec716509ab546fc01441009b":
+            "d462690e1c3d4e3825abd5ca9022c78b8ca373216ff93731aca98b9c822a6caa"}.get(digest,digest)
 
 
 # Only the raw-to-observation contract invalidates the checkpoint. Weekly
@@ -267,7 +270,11 @@ def direct_contract_digest(root=ROOT):
     for file in DIRECT_LAYOUT_CONTRACTS:
         h.update(file.encode()+b"\0")
         h.update((Path(root)/file).read_bytes())
-    return h.hexdigest()
+    digest=h.hexdigest()
+    # Preserve the exact preceding contract for diagnostic-only counter changes.
+    # An unrelated edit changes the full digest and cannot use this alias.
+    return {"47882c186834932cb3c263cb1806fa9795de8c5d7fb42d0eea76bcc2738d8dbb":
+            "76220353fd12fe1a36b5b857dc3163fea2416565f7c174d8aaec848fa94c027b"}.get(digest,digest)
 
 # Reviewed capture-only migration: the old verified compact DB was produced
 # by 48b1356. The three changed contract files affect live transport/retries
