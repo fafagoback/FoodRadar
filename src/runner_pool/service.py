@@ -96,7 +96,7 @@ def run_replacement(phase,pool,prefix,run_id,attempt,workers,deadline_seconds):
     if not 1<=workers<=15 or generations<1:raise ValueError("Invalid replacement layout")
     c=None;start=time.monotonic()
     total=sum(pool.status().values());last_jobs=0;final_saved=False
-    final_at=None;draining=False
+    final_at=None;draining=False;handoff_saved=False
     reporter=PoolReporter(phase,pool,total,workers,start)
     try:
         c=Coordinator(pool,phase,run_id,attempt)
@@ -128,6 +128,7 @@ def run_replacement(phase,pool,prefix,run_id,attempt,workers,deadline_seconds):
                 if set(snapshot["active"])<=set(snapshot["finished"]) and not c.registry.terminal():
                     save(pool,prefix,"checkpoint-000001")
                     diagnostic("RUNNER_POOL_DRAIN_SAVED","本輪成果已保存，剩餘店家交由下一輪處理。")
+                    handoff_saved=True
                     return
             terminal=not any(status.get(k,0) for k in ("pending","retry","running","local_done"))
             if terminal and not final_saved:
@@ -166,13 +167,13 @@ def run_replacement(phase,pool,prefix,run_id,attempt,workers,deadline_seconds):
                 return
             if now-start>=deadline_seconds:
                 if final_saved:return
-                if not draining:mark_wave_stop(prefix,"drain")
+                if not draining and deadline_seconds>1800:mark_wave_stop(prefix,"drain")
                 if c.registry.terminal():continue
                 save(pool,prefix,"checkpoint-000001")
                 raise TimeoutError("Runner pool deadline reached; snapshot retained")
             time.sleep(1)
     finally:
-        normal=final_saved and sys.exc_info()[0] is None
+        normal=(final_saved or handoff_saved) and sys.exc_info()[0] is None
         try:
             if c is not None:c.close()
         finally:

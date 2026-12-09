@@ -68,6 +68,17 @@ jobs:
             n=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$prefix-$label" --jq '[.artifacts[] | select(.expired == false)] | length' 2>/dev/null || echo 0)
             if [[ "$n" =~ ^[1-9][0-9]*$ ]]; then count=1; break; fi
           done
+          if [[ "$count" == 0 ]]; then
+            if [[ "$PHASE" == crawl ]]; then
+              coordinator="爬蟲 工作池中央伺服器 00"
+              if [[ "$FR_CRAWL_WAVE" == 1 ]]; then coordinator="接手 $coordinator"; elif [[ "$FR_CRAWL_WAVE" -gt 1 ]]; then coordinator="接手${FR_CRAWL_WAVE} $coordinator"; fi
+            else
+              coordinator="DB 工作池中央伺服器 00"
+              if [[ "$FR_DB_WAVE" -gt 0 ]]; then coordinator="接手 $coordinator"; fi
+            fi
+            status=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" --jq '.jobs[] | select(.name == "'"$coordinator"'") | .status' 2>/dev/null || true)
+            if [[ "$status" == completed ]]; then count=1; fi
+          fi
           if [[ "$count" =~ ^[1-9][0-9]*$ ]]; then
             echo "active=false" >> "$GITHUB_OUTPUT"
             echo "工作池已清空或本輪已開始交接，無須再補機。" >> "$GITHUB_STEP_SUMMARY"
@@ -100,6 +111,17 @@ jobs:
             n=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$prefix-$label" --jq '[.artifacts[] | select(.expired == false)] | length' 2>/dev/null || echo 0)
             if [[ "$n" =~ ^[1-9][0-9]*$ ]]; then count=1; break; fi
           done
+          if [[ "$count" == 0 ]]; then
+            if [[ "$PHASE" == crawl ]]; then
+              coordinator="爬蟲 工作池中央伺服器 00"
+              if [[ "$FR_CRAWL_WAVE" == 1 ]]; then coordinator="接手 $coordinator"; elif [[ "$FR_CRAWL_WAVE" -gt 1 ]]; then coordinator="接手${FR_CRAWL_WAVE} $coordinator"; fi
+            else
+              coordinator="DB 工作池中央伺服器 00"
+              if [[ "$FR_DB_WAVE" -gt 0 ]]; then coordinator="接手 $coordinator"; fi
+            fi
+            status=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" --jq '.jobs[] | select(.name == "'"$coordinator"'") | .status' 2>/dev/null || true)
+            if [[ "$status" == completed ]]; then count=1; fi
+          fi
           if [[ "$count" =~ ^[1-9][0-9]*$ ]]; then echo "retry=false" >> "$GITHUB_OUTPUT"; else echo "retry=true" >> "$GITHUB_OUTPUT"; fi
   attempt_2:
     name: 第 2 台
@@ -140,6 +162,17 @@ jobs:
             n=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$prefix-$label" --jq '[.artifacts[] | select(.expired == false)] | length' 2>/dev/null || echo 0)
             if [[ "$n" =~ ^[1-9][0-9]*$ ]]; then count=1; break; fi
           done
+          if [[ "$count" == 0 ]]; then
+            if [[ "$PHASE" == crawl ]]; then
+              coordinator="爬蟲 工作池中央伺服器 00"
+              if [[ "$FR_CRAWL_WAVE" == 1 ]]; then coordinator="接手 $coordinator"; elif [[ "$FR_CRAWL_WAVE" -gt 1 ]]; then coordinator="接手${FR_CRAWL_WAVE} $coordinator"; fi
+            else
+              coordinator="DB 工作池中央伺服器 00"
+              if [[ "$FR_DB_WAVE" -gt 0 ]]; then coordinator="接手 $coordinator"; fi
+            fi
+            status=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" --jq '.jobs[] | select(.name == "'"$coordinator"'") | .status' 2>/dev/null || true)
+            if [[ "$status" == completed ]]; then count=1; fi
+          fi
           if [[ "$count" =~ ^[1-9][0-9]*$ ]]; then
             echo "active=false" >> "$GITHUB_OUTPUT"
             echo "工作池已清空或本輪已開始交接，無須再補機。" >> "$GITHUB_STEP_SUMMARY"
@@ -172,6 +205,17 @@ jobs:
             n=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$prefix-$label" --jq '[.artifacts[] | select(.expired == false)] | length' 2>/dev/null || echo 0)
             if [[ "$n" =~ ^[1-9][0-9]*$ ]]; then count=1; break; fi
           done
+          if [[ "$count" == 0 ]]; then
+            if [[ "$PHASE" == crawl ]]; then
+              coordinator="爬蟲 工作池中央伺服器 00"
+              if [[ "$FR_CRAWL_WAVE" == 1 ]]; then coordinator="接手 $coordinator"; elif [[ "$FR_CRAWL_WAVE" -gt 1 ]]; then coordinator="接手${FR_CRAWL_WAVE} $coordinator"; fi
+            else
+              coordinator="DB 工作池中央伺服器 00"
+              if [[ "$FR_DB_WAVE" -gt 0 ]]; then coordinator="接手 $coordinator"; fi
+            fi
+            status=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" --jq '.jobs[] | select(.name == "'"$coordinator"'") | .status' 2>/dev/null || true)
+            if [[ "$status" == completed ]]; then count=1; fi
+          fi
           if [[ "$count" =~ ^[1-9][0-9]*$ ]]; then echo "retry=false" >> "$GITHUB_OUTPUT"; else echo "retry=true" >> "$GITHUB_OUTPUT"; fi
   attempt_3:
     name: 第 3 台
@@ -212,6 +256,17 @@ jobs:
             n=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$prefix-$label" --jq '[.artifacts[] | select(.expired == false)] | length' 2>/dev/null || echo 0)
             if [[ "$n" =~ ^[1-9][0-9]*$ ]]; then count=1; break; fi
           done
+          if [[ "$count" == 0 ]]; then
+            if [[ "$PHASE" == crawl ]]; then
+              coordinator="爬蟲 工作池中央伺服器 00"
+              if [[ "$FR_CRAWL_WAVE" == 1 ]]; then coordinator="接手 $coordinator"; elif [[ "$FR_CRAWL_WAVE" -gt 1 ]]; then coordinator="接手${FR_CRAWL_WAVE} $coordinator"; fi
+            else
+              coordinator="DB 工作池中央伺服器 00"
+              if [[ "$FR_DB_WAVE" -gt 0 ]]; then coordinator="接手 $coordinator"; fi
+            fi
+            status=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" --jq '.jobs[] | select(.name == "'"$coordinator"'") | .status' 2>/dev/null || true)
+            if [[ "$status" == completed ]]; then count=1; fi
+          fi
           if [[ "$count" =~ ^[1-9][0-9]*$ ]]; then
             echo "active=false" >> "$GITHUB_OUTPUT"
             echo "工作池已清空或本輪已開始交接，無須再補機。" >> "$GITHUB_STEP_SUMMARY"
@@ -244,6 +299,17 @@ jobs:
             n=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$prefix-$label" --jq '[.artifacts[] | select(.expired == false)] | length' 2>/dev/null || echo 0)
             if [[ "$n" =~ ^[1-9][0-9]*$ ]]; then count=1; break; fi
           done
+          if [[ "$count" == 0 ]]; then
+            if [[ "$PHASE" == crawl ]]; then
+              coordinator="爬蟲 工作池中央伺服器 00"
+              if [[ "$FR_CRAWL_WAVE" == 1 ]]; then coordinator="接手 $coordinator"; elif [[ "$FR_CRAWL_WAVE" -gt 1 ]]; then coordinator="接手${FR_CRAWL_WAVE} $coordinator"; fi
+            else
+              coordinator="DB 工作池中央伺服器 00"
+              if [[ "$FR_DB_WAVE" -gt 0 ]]; then coordinator="接手 $coordinator"; fi
+            fi
+            status=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" --jq '.jobs[] | select(.name == "'"$coordinator"'") | .status' 2>/dev/null || true)
+            if [[ "$status" == completed ]]; then count=1; fi
+          fi
           if [[ "$count" =~ ^[1-9][0-9]*$ ]]; then echo "retry=false" >> "$GITHUB_OUTPUT"; else echo "retry=true" >> "$GITHUB_OUTPUT"; fi
   attempt_4:
     name: 第 4 台
@@ -284,6 +350,17 @@ jobs:
             n=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$prefix-$label" --jq '[.artifacts[] | select(.expired == false)] | length' 2>/dev/null || echo 0)
             if [[ "$n" =~ ^[1-9][0-9]*$ ]]; then count=1; break; fi
           done
+          if [[ "$count" == 0 ]]; then
+            if [[ "$PHASE" == crawl ]]; then
+              coordinator="爬蟲 工作池中央伺服器 00"
+              if [[ "$FR_CRAWL_WAVE" == 1 ]]; then coordinator="接手 $coordinator"; elif [[ "$FR_CRAWL_WAVE" -gt 1 ]]; then coordinator="接手${FR_CRAWL_WAVE} $coordinator"; fi
+            else
+              coordinator="DB 工作池中央伺服器 00"
+              if [[ "$FR_DB_WAVE" -gt 0 ]]; then coordinator="接手 $coordinator"; fi
+            fi
+            status=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" --jq '.jobs[] | select(.name == "'"$coordinator"'") | .status' 2>/dev/null || true)
+            if [[ "$status" == completed ]]; then count=1; fi
+          fi
           if [[ "$count" =~ ^[1-9][0-9]*$ ]]; then
             echo "active=false" >> "$GITHUB_OUTPUT"
             echo "工作池已清空或本輪已開始交接，無須再補機。" >> "$GITHUB_STEP_SUMMARY"
@@ -316,6 +393,17 @@ jobs:
             n=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$prefix-$label" --jq '[.artifacts[] | select(.expired == false)] | length' 2>/dev/null || echo 0)
             if [[ "$n" =~ ^[1-9][0-9]*$ ]]; then count=1; break; fi
           done
+          if [[ "$count" == 0 ]]; then
+            if [[ "$PHASE" == crawl ]]; then
+              coordinator="爬蟲 工作池中央伺服器 00"
+              if [[ "$FR_CRAWL_WAVE" == 1 ]]; then coordinator="接手 $coordinator"; elif [[ "$FR_CRAWL_WAVE" -gt 1 ]]; then coordinator="接手${FR_CRAWL_WAVE} $coordinator"; fi
+            else
+              coordinator="DB 工作池中央伺服器 00"
+              if [[ "$FR_DB_WAVE" -gt 0 ]]; then coordinator="接手 $coordinator"; fi
+            fi
+            status=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" --jq '.jobs[] | select(.name == "'"$coordinator"'") | .status' 2>/dev/null || true)
+            if [[ "$status" == completed ]]; then count=1; fi
+          fi
           if [[ "$count" =~ ^[1-9][0-9]*$ ]]; then echo "retry=false" >> "$GITHUB_OUTPUT"; else echo "retry=true" >> "$GITHUB_OUTPUT"; fi
   attempt_5:
     name: 第 5 台
@@ -356,6 +444,17 @@ jobs:
             n=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$prefix-$label" --jq '[.artifacts[] | select(.expired == false)] | length' 2>/dev/null || echo 0)
             if [[ "$n" =~ ^[1-9][0-9]*$ ]]; then count=1; break; fi
           done
+          if [[ "$count" == 0 ]]; then
+            if [[ "$PHASE" == crawl ]]; then
+              coordinator="爬蟲 工作池中央伺服器 00"
+              if [[ "$FR_CRAWL_WAVE" == 1 ]]; then coordinator="接手 $coordinator"; elif [[ "$FR_CRAWL_WAVE" -gt 1 ]]; then coordinator="接手${FR_CRAWL_WAVE} $coordinator"; fi
+            else
+              coordinator="DB 工作池中央伺服器 00"
+              if [[ "$FR_DB_WAVE" -gt 0 ]]; then coordinator="接手 $coordinator"; fi
+            fi
+            status=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" --jq '.jobs[] | select(.name == "'"$coordinator"'") | .status' 2>/dev/null || true)
+            if [[ "$status" == completed ]]; then count=1; fi
+          fi
           if [[ "$count" =~ ^[1-9][0-9]*$ ]]; then
             echo "active=false" >> "$GITHUB_OUTPUT"
             echo "工作池已清空或本輪已開始交接，無須再補機。" >> "$GITHUB_STEP_SUMMARY"
@@ -388,6 +487,17 @@ jobs:
             n=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$prefix-$label" --jq '[.artifacts[] | select(.expired == false)] | length' 2>/dev/null || echo 0)
             if [[ "$n" =~ ^[1-9][0-9]*$ ]]; then count=1; break; fi
           done
+          if [[ "$count" == 0 ]]; then
+            if [[ "$PHASE" == crawl ]]; then
+              coordinator="爬蟲 工作池中央伺服器 00"
+              if [[ "$FR_CRAWL_WAVE" == 1 ]]; then coordinator="接手 $coordinator"; elif [[ "$FR_CRAWL_WAVE" -gt 1 ]]; then coordinator="接手${FR_CRAWL_WAVE} $coordinator"; fi
+            else
+              coordinator="DB 工作池中央伺服器 00"
+              if [[ "$FR_DB_WAVE" -gt 0 ]]; then coordinator="接手 $coordinator"; fi
+            fi
+            status=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" --jq '.jobs[] | select(.name == "'"$coordinator"'") | .status' 2>/dev/null || true)
+            if [[ "$status" == completed ]]; then count=1; fi
+          fi
           if [[ "$count" =~ ^[1-9][0-9]*$ ]]; then echo "retry=false" >> "$GITHUB_OUTPUT"; else echo "retry=true" >> "$GITHUB_OUTPUT"; fi
   attempt_6:
     name: 第 6 台
@@ -428,6 +538,17 @@ jobs:
             n=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$prefix-$label" --jq '[.artifacts[] | select(.expired == false)] | length' 2>/dev/null || echo 0)
             if [[ "$n" =~ ^[1-9][0-9]*$ ]]; then count=1; break; fi
           done
+          if [[ "$count" == 0 ]]; then
+            if [[ "$PHASE" == crawl ]]; then
+              coordinator="爬蟲 工作池中央伺服器 00"
+              if [[ "$FR_CRAWL_WAVE" == 1 ]]; then coordinator="接手 $coordinator"; elif [[ "$FR_CRAWL_WAVE" -gt 1 ]]; then coordinator="接手${FR_CRAWL_WAVE} $coordinator"; fi
+            else
+              coordinator="DB 工作池中央伺服器 00"
+              if [[ "$FR_DB_WAVE" -gt 0 ]]; then coordinator="接手 $coordinator"; fi
+            fi
+            status=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" --jq '.jobs[] | select(.name == "'"$coordinator"'") | .status' 2>/dev/null || true)
+            if [[ "$status" == completed ]]; then count=1; fi
+          fi
           if [[ "$count" =~ ^[1-9][0-9]*$ ]]; then
             echo "active=false" >> "$GITHUB_OUTPUT"
             echo "工作池已清空或本輪已開始交接，無須再補機。" >> "$GITHUB_STEP_SUMMARY"
@@ -460,6 +581,17 @@ jobs:
             n=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$prefix-$label" --jq '[.artifacts[] | select(.expired == false)] | length' 2>/dev/null || echo 0)
             if [[ "$n" =~ ^[1-9][0-9]*$ ]]; then count=1; break; fi
           done
+          if [[ "$count" == 0 ]]; then
+            if [[ "$PHASE" == crawl ]]; then
+              coordinator="爬蟲 工作池中央伺服器 00"
+              if [[ "$FR_CRAWL_WAVE" == 1 ]]; then coordinator="接手 $coordinator"; elif [[ "$FR_CRAWL_WAVE" -gt 1 ]]; then coordinator="接手${FR_CRAWL_WAVE} $coordinator"; fi
+            else
+              coordinator="DB 工作池中央伺服器 00"
+              if [[ "$FR_DB_WAVE" -gt 0 ]]; then coordinator="接手 $coordinator"; fi
+            fi
+            status=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" --jq '.jobs[] | select(.name == "'"$coordinator"'") | .status' 2>/dev/null || true)
+            if [[ "$status" == completed ]]; then count=1; fi
+          fi
           if [[ "$count" =~ ^[1-9][0-9]*$ ]]; then echo "retry=false" >> "$GITHUB_OUTPUT"; else echo "retry=true" >> "$GITHUB_OUTPUT"; fi
   attempt_7:
     name: 第 7 台
@@ -500,6 +632,17 @@ jobs:
             n=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$prefix-$label" --jq '[.artifacts[] | select(.expired == false)] | length' 2>/dev/null || echo 0)
             if [[ "$n" =~ ^[1-9][0-9]*$ ]]; then count=1; break; fi
           done
+          if [[ "$count" == 0 ]]; then
+            if [[ "$PHASE" == crawl ]]; then
+              coordinator="爬蟲 工作池中央伺服器 00"
+              if [[ "$FR_CRAWL_WAVE" == 1 ]]; then coordinator="接手 $coordinator"; elif [[ "$FR_CRAWL_WAVE" -gt 1 ]]; then coordinator="接手${FR_CRAWL_WAVE} $coordinator"; fi
+            else
+              coordinator="DB 工作池中央伺服器 00"
+              if [[ "$FR_DB_WAVE" -gt 0 ]]; then coordinator="接手 $coordinator"; fi
+            fi
+            status=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" --jq '.jobs[] | select(.name == "'"$coordinator"'") | .status' 2>/dev/null || true)
+            if [[ "$status" == completed ]]; then count=1; fi
+          fi
           if [[ "$count" =~ ^[1-9][0-9]*$ ]]; then
             echo "active=false" >> "$GITHUB_OUTPUT"
             echo "工作池已清空或本輪已開始交接，無須再補機。" >> "$GITHUB_STEP_SUMMARY"
@@ -532,6 +675,17 @@ jobs:
             n=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$prefix-$label" --jq '[.artifacts[] | select(.expired == false)] | length' 2>/dev/null || echo 0)
             if [[ "$n" =~ ^[1-9][0-9]*$ ]]; then count=1; break; fi
           done
+          if [[ "$count" == 0 ]]; then
+            if [[ "$PHASE" == crawl ]]; then
+              coordinator="爬蟲 工作池中央伺服器 00"
+              if [[ "$FR_CRAWL_WAVE" == 1 ]]; then coordinator="接手 $coordinator"; elif [[ "$FR_CRAWL_WAVE" -gt 1 ]]; then coordinator="接手${FR_CRAWL_WAVE} $coordinator"; fi
+            else
+              coordinator="DB 工作池中央伺服器 00"
+              if [[ "$FR_DB_WAVE" -gt 0 ]]; then coordinator="接手 $coordinator"; fi
+            fi
+            status=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" --jq '.jobs[] | select(.name == "'"$coordinator"'") | .status' 2>/dev/null || true)
+            if [[ "$status" == completed ]]; then count=1; fi
+          fi
           if [[ "$count" =~ ^[1-9][0-9]*$ ]]; then echo "retry=false" >> "$GITHUB_OUTPUT"; else echo "retry=true" >> "$GITHUB_OUTPUT"; fi
   attempt_8:
     name: 第 8 台
@@ -572,6 +726,17 @@ jobs:
             n=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$prefix-$label" --jq '[.artifacts[] | select(.expired == false)] | length' 2>/dev/null || echo 0)
             if [[ "$n" =~ ^[1-9][0-9]*$ ]]; then count=1; break; fi
           done
+          if [[ "$count" == 0 ]]; then
+            if [[ "$PHASE" == crawl ]]; then
+              coordinator="爬蟲 工作池中央伺服器 00"
+              if [[ "$FR_CRAWL_WAVE" == 1 ]]; then coordinator="接手 $coordinator"; elif [[ "$FR_CRAWL_WAVE" -gt 1 ]]; then coordinator="接手${FR_CRAWL_WAVE} $coordinator"; fi
+            else
+              coordinator="DB 工作池中央伺服器 00"
+              if [[ "$FR_DB_WAVE" -gt 0 ]]; then coordinator="接手 $coordinator"; fi
+            fi
+            status=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" --jq '.jobs[] | select(.name == "'"$coordinator"'") | .status' 2>/dev/null || true)
+            if [[ "$status" == completed ]]; then count=1; fi
+          fi
           if [[ "$count" =~ ^[1-9][0-9]*$ ]]; then
             echo "active=false" >> "$GITHUB_OUTPUT"
             echo "工作池已清空或本輪已開始交接，無須再補機。" >> "$GITHUB_STEP_SUMMARY"
@@ -604,6 +769,17 @@ jobs:
             n=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$prefix-$label" --jq '[.artifacts[] | select(.expired == false)] | length' 2>/dev/null || echo 0)
             if [[ "$n" =~ ^[1-9][0-9]*$ ]]; then count=1; break; fi
           done
+          if [[ "$count" == 0 ]]; then
+            if [[ "$PHASE" == crawl ]]; then
+              coordinator="爬蟲 工作池中央伺服器 00"
+              if [[ "$FR_CRAWL_WAVE" == 1 ]]; then coordinator="接手 $coordinator"; elif [[ "$FR_CRAWL_WAVE" -gt 1 ]]; then coordinator="接手${FR_CRAWL_WAVE} $coordinator"; fi
+            else
+              coordinator="DB 工作池中央伺服器 00"
+              if [[ "$FR_DB_WAVE" -gt 0 ]]; then coordinator="接手 $coordinator"; fi
+            fi
+            status=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" --jq '.jobs[] | select(.name == "'"$coordinator"'") | .status' 2>/dev/null || true)
+            if [[ "$status" == completed ]]; then count=1; fi
+          fi
           if [[ "$count" =~ ^[1-9][0-9]*$ ]]; then echo "retry=false" >> "$GITHUB_OUTPUT"; else echo "retry=true" >> "$GITHUB_OUTPUT"; fi
   attempt_9:
     name: 第 9 台
@@ -644,6 +820,17 @@ jobs:
             n=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$prefix-$label" --jq '[.artifacts[] | select(.expired == false)] | length' 2>/dev/null || echo 0)
             if [[ "$n" =~ ^[1-9][0-9]*$ ]]; then count=1; break; fi
           done
+          if [[ "$count" == 0 ]]; then
+            if [[ "$PHASE" == crawl ]]; then
+              coordinator="爬蟲 工作池中央伺服器 00"
+              if [[ "$FR_CRAWL_WAVE" == 1 ]]; then coordinator="接手 $coordinator"; elif [[ "$FR_CRAWL_WAVE" -gt 1 ]]; then coordinator="接手${FR_CRAWL_WAVE} $coordinator"; fi
+            else
+              coordinator="DB 工作池中央伺服器 00"
+              if [[ "$FR_DB_WAVE" -gt 0 ]]; then coordinator="接手 $coordinator"; fi
+            fi
+            status=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" --jq '.jobs[] | select(.name == "'"$coordinator"'") | .status' 2>/dev/null || true)
+            if [[ "$status" == completed ]]; then count=1; fi
+          fi
           if [[ "$count" =~ ^[1-9][0-9]*$ ]]; then
             echo "active=false" >> "$GITHUB_OUTPUT"
             echo "工作池已清空或本輪已開始交接，無須再補機。" >> "$GITHUB_STEP_SUMMARY"
@@ -676,6 +863,17 @@ jobs:
             n=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$prefix-$label" --jq '[.artifacts[] | select(.expired == false)] | length' 2>/dev/null || echo 0)
             if [[ "$n" =~ ^[1-9][0-9]*$ ]]; then count=1; break; fi
           done
+          if [[ "$count" == 0 ]]; then
+            if [[ "$PHASE" == crawl ]]; then
+              coordinator="爬蟲 工作池中央伺服器 00"
+              if [[ "$FR_CRAWL_WAVE" == 1 ]]; then coordinator="接手 $coordinator"; elif [[ "$FR_CRAWL_WAVE" -gt 1 ]]; then coordinator="接手${FR_CRAWL_WAVE} $coordinator"; fi
+            else
+              coordinator="DB 工作池中央伺服器 00"
+              if [[ "$FR_DB_WAVE" -gt 0 ]]; then coordinator="接手 $coordinator"; fi
+            fi
+            status=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" --jq '.jobs[] | select(.name == "'"$coordinator"'") | .status' 2>/dev/null || true)
+            if [[ "$status" == completed ]]; then count=1; fi
+          fi
           if [[ "$count" =~ ^[1-9][0-9]*$ ]]; then echo "retry=false" >> "$GITHUB_OUTPUT"; else echo "retry=true" >> "$GITHUB_OUTPUT"; fi
   attempt_10:
     name: 第 10 台
@@ -716,6 +914,17 @@ jobs:
             n=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$prefix-$label" --jq '[.artifacts[] | select(.expired == false)] | length' 2>/dev/null || echo 0)
             if [[ "$n" =~ ^[1-9][0-9]*$ ]]; then count=1; break; fi
           done
+          if [[ "$count" == 0 ]]; then
+            if [[ "$PHASE" == crawl ]]; then
+              coordinator="爬蟲 工作池中央伺服器 00"
+              if [[ "$FR_CRAWL_WAVE" == 1 ]]; then coordinator="接手 $coordinator"; elif [[ "$FR_CRAWL_WAVE" -gt 1 ]]; then coordinator="接手${FR_CRAWL_WAVE} $coordinator"; fi
+            else
+              coordinator="DB 工作池中央伺服器 00"
+              if [[ "$FR_DB_WAVE" -gt 0 ]]; then coordinator="接手 $coordinator"; fi
+            fi
+            status=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" --jq '.jobs[] | select(.name == "'"$coordinator"'") | .status' 2>/dev/null || true)
+            if [[ "$status" == completed ]]; then count=1; fi
+          fi
           if [[ "$count" =~ ^[1-9][0-9]*$ ]]; then
             echo "active=false" >> "$GITHUB_OUTPUT"
             echo "工作池已清空或本輪已開始交接，無須再補機。" >> "$GITHUB_STEP_SUMMARY"
@@ -748,6 +957,17 @@ jobs:
             n=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$prefix-$label" --jq '[.artifacts[] | select(.expired == false)] | length' 2>/dev/null || echo 0)
             if [[ "$n" =~ ^[1-9][0-9]*$ ]]; then count=1; break; fi
           done
+          if [[ "$count" == 0 ]]; then
+            if [[ "$PHASE" == crawl ]]; then
+              coordinator="爬蟲 工作池中央伺服器 00"
+              if [[ "$FR_CRAWL_WAVE" == 1 ]]; then coordinator="接手 $coordinator"; elif [[ "$FR_CRAWL_WAVE" -gt 1 ]]; then coordinator="接手${FR_CRAWL_WAVE} $coordinator"; fi
+            else
+              coordinator="DB 工作池中央伺服器 00"
+              if [[ "$FR_DB_WAVE" -gt 0 ]]; then coordinator="接手 $coordinator"; fi
+            fi
+            status=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" --jq '.jobs[] | select(.name == "'"$coordinator"'") | .status' 2>/dev/null || true)
+            if [[ "$status" == completed ]]; then count=1; fi
+          fi
           if [[ "$count" =~ ^[1-9][0-9]*$ ]]; then echo "retry=false" >> "$GITHUB_OUTPUT"; else echo "retry=true" >> "$GITHUB_OUTPUT"; fi
   attempt_11:
     name: 第 11 台
@@ -788,6 +1008,17 @@ jobs:
             n=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$prefix-$label" --jq '[.artifacts[] | select(.expired == false)] | length' 2>/dev/null || echo 0)
             if [[ "$n" =~ ^[1-9][0-9]*$ ]]; then count=1; break; fi
           done
+          if [[ "$count" == 0 ]]; then
+            if [[ "$PHASE" == crawl ]]; then
+              coordinator="爬蟲 工作池中央伺服器 00"
+              if [[ "$FR_CRAWL_WAVE" == 1 ]]; then coordinator="接手 $coordinator"; elif [[ "$FR_CRAWL_WAVE" -gt 1 ]]; then coordinator="接手${FR_CRAWL_WAVE} $coordinator"; fi
+            else
+              coordinator="DB 工作池中央伺服器 00"
+              if [[ "$FR_DB_WAVE" -gt 0 ]]; then coordinator="接手 $coordinator"; fi
+            fi
+            status=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" --jq '.jobs[] | select(.name == "'"$coordinator"'") | .status' 2>/dev/null || true)
+            if [[ "$status" == completed ]]; then count=1; fi
+          fi
           if [[ "$count" =~ ^[1-9][0-9]*$ ]]; then
             echo "active=false" >> "$GITHUB_OUTPUT"
             echo "工作池已清空或本輪已開始交接，無須再補機。" >> "$GITHUB_STEP_SUMMARY"
@@ -820,6 +1051,17 @@ jobs:
             n=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$prefix-$label" --jq '[.artifacts[] | select(.expired == false)] | length' 2>/dev/null || echo 0)
             if [[ "$n" =~ ^[1-9][0-9]*$ ]]; then count=1; break; fi
           done
+          if [[ "$count" == 0 ]]; then
+            if [[ "$PHASE" == crawl ]]; then
+              coordinator="爬蟲 工作池中央伺服器 00"
+              if [[ "$FR_CRAWL_WAVE" == 1 ]]; then coordinator="接手 $coordinator"; elif [[ "$FR_CRAWL_WAVE" -gt 1 ]]; then coordinator="接手${FR_CRAWL_WAVE} $coordinator"; fi
+            else
+              coordinator="DB 工作池中央伺服器 00"
+              if [[ "$FR_DB_WAVE" -gt 0 ]]; then coordinator="接手 $coordinator"; fi
+            fi
+            status=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" --jq '.jobs[] | select(.name == "'"$coordinator"'") | .status' 2>/dev/null || true)
+            if [[ "$status" == completed ]]; then count=1; fi
+          fi
           if [[ "$count" =~ ^[1-9][0-9]*$ ]]; then echo "retry=false" >> "$GITHUB_OUTPUT"; else echo "retry=true" >> "$GITHUB_OUTPUT"; fi
   attempt_12:
     name: 第 12 台
@@ -860,6 +1102,17 @@ jobs:
             n=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$prefix-$label" --jq '[.artifacts[] | select(.expired == false)] | length' 2>/dev/null || echo 0)
             if [[ "$n" =~ ^[1-9][0-9]*$ ]]; then count=1; break; fi
           done
+          if [[ "$count" == 0 ]]; then
+            if [[ "$PHASE" == crawl ]]; then
+              coordinator="爬蟲 工作池中央伺服器 00"
+              if [[ "$FR_CRAWL_WAVE" == 1 ]]; then coordinator="接手 $coordinator"; elif [[ "$FR_CRAWL_WAVE" -gt 1 ]]; then coordinator="接手${FR_CRAWL_WAVE} $coordinator"; fi
+            else
+              coordinator="DB 工作池中央伺服器 00"
+              if [[ "$FR_DB_WAVE" -gt 0 ]]; then coordinator="接手 $coordinator"; fi
+            fi
+            status=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" --jq '.jobs[] | select(.name == "'"$coordinator"'") | .status' 2>/dev/null || true)
+            if [[ "$status" == completed ]]; then count=1; fi
+          fi
           if [[ "$count" =~ ^[1-9][0-9]*$ ]]; then
             echo "active=false" >> "$GITHUB_OUTPUT"
             echo "工作池已清空或本輪已開始交接，無須再補機。" >> "$GITHUB_STEP_SUMMARY"
@@ -892,6 +1145,17 @@ jobs:
             n=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$prefix-$label" --jq '[.artifacts[] | select(.expired == false)] | length' 2>/dev/null || echo 0)
             if [[ "$n" =~ ^[1-9][0-9]*$ ]]; then count=1; break; fi
           done
+          if [[ "$count" == 0 ]]; then
+            if [[ "$PHASE" == crawl ]]; then
+              coordinator="爬蟲 工作池中央伺服器 00"
+              if [[ "$FR_CRAWL_WAVE" == 1 ]]; then coordinator="接手 $coordinator"; elif [[ "$FR_CRAWL_WAVE" -gt 1 ]]; then coordinator="接手${FR_CRAWL_WAVE} $coordinator"; fi
+            else
+              coordinator="DB 工作池中央伺服器 00"
+              if [[ "$FR_DB_WAVE" -gt 0 ]]; then coordinator="接手 $coordinator"; fi
+            fi
+            status=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" --jq '.jobs[] | select(.name == "'"$coordinator"'") | .status' 2>/dev/null || true)
+            if [[ "$status" == completed ]]; then count=1; fi
+          fi
           if [[ "$count" =~ ^[1-9][0-9]*$ ]]; then echo "retry=false" >> "$GITHUB_OUTPUT"; else echo "retry=true" >> "$GITHUB_OUTPUT"; fi
   attempt_13:
     name: 第 13 台
@@ -932,6 +1196,17 @@ jobs:
             n=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$prefix-$label" --jq '[.artifacts[] | select(.expired == false)] | length' 2>/dev/null || echo 0)
             if [[ "$n" =~ ^[1-9][0-9]*$ ]]; then count=1; break; fi
           done
+          if [[ "$count" == 0 ]]; then
+            if [[ "$PHASE" == crawl ]]; then
+              coordinator="爬蟲 工作池中央伺服器 00"
+              if [[ "$FR_CRAWL_WAVE" == 1 ]]; then coordinator="接手 $coordinator"; elif [[ "$FR_CRAWL_WAVE" -gt 1 ]]; then coordinator="接手${FR_CRAWL_WAVE} $coordinator"; fi
+            else
+              coordinator="DB 工作池中央伺服器 00"
+              if [[ "$FR_DB_WAVE" -gt 0 ]]; then coordinator="接手 $coordinator"; fi
+            fi
+            status=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" --jq '.jobs[] | select(.name == "'"$coordinator"'") | .status' 2>/dev/null || true)
+            if [[ "$status" == completed ]]; then count=1; fi
+          fi
           if [[ "$count" =~ ^[1-9][0-9]*$ ]]; then
             echo "active=false" >> "$GITHUB_OUTPUT"
             echo "工作池已清空或本輪已開始交接，無須再補機。" >> "$GITHUB_STEP_SUMMARY"
@@ -964,6 +1239,17 @@ jobs:
             n=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$prefix-$label" --jq '[.artifacts[] | select(.expired == false)] | length' 2>/dev/null || echo 0)
             if [[ "$n" =~ ^[1-9][0-9]*$ ]]; then count=1; break; fi
           done
+          if [[ "$count" == 0 ]]; then
+            if [[ "$PHASE" == crawl ]]; then
+              coordinator="爬蟲 工作池中央伺服器 00"
+              if [[ "$FR_CRAWL_WAVE" == 1 ]]; then coordinator="接手 $coordinator"; elif [[ "$FR_CRAWL_WAVE" -gt 1 ]]; then coordinator="接手${FR_CRAWL_WAVE} $coordinator"; fi
+            else
+              coordinator="DB 工作池中央伺服器 00"
+              if [[ "$FR_DB_WAVE" -gt 0 ]]; then coordinator="接手 $coordinator"; fi
+            fi
+            status=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" --jq '.jobs[] | select(.name == "'"$coordinator"'") | .status' 2>/dev/null || true)
+            if [[ "$status" == completed ]]; then count=1; fi
+          fi
           if [[ "$count" =~ ^[1-9][0-9]*$ ]]; then echo "retry=false" >> "$GITHUB_OUTPUT"; else echo "retry=true" >> "$GITHUB_OUTPUT"; fi
   attempt_14:
     name: 第 14 台
@@ -1004,6 +1290,17 @@ jobs:
             n=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$prefix-$label" --jq '[.artifacts[] | select(.expired == false)] | length' 2>/dev/null || echo 0)
             if [[ "$n" =~ ^[1-9][0-9]*$ ]]; then count=1; break; fi
           done
+          if [[ "$count" == 0 ]]; then
+            if [[ "$PHASE" == crawl ]]; then
+              coordinator="爬蟲 工作池中央伺服器 00"
+              if [[ "$FR_CRAWL_WAVE" == 1 ]]; then coordinator="接手 $coordinator"; elif [[ "$FR_CRAWL_WAVE" -gt 1 ]]; then coordinator="接手${FR_CRAWL_WAVE} $coordinator"; fi
+            else
+              coordinator="DB 工作池中央伺服器 00"
+              if [[ "$FR_DB_WAVE" -gt 0 ]]; then coordinator="接手 $coordinator"; fi
+            fi
+            status=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" --jq '.jobs[] | select(.name == "'"$coordinator"'") | .status' 2>/dev/null || true)
+            if [[ "$status" == completed ]]; then count=1; fi
+          fi
           if [[ "$count" =~ ^[1-9][0-9]*$ ]]; then
             echo "active=false" >> "$GITHUB_OUTPUT"
             echo "工作池已清空或本輪已開始交接，無須再補機。" >> "$GITHUB_STEP_SUMMARY"
@@ -1036,6 +1333,17 @@ jobs:
             n=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$prefix-$label" --jq '[.artifacts[] | select(.expired == false)] | length' 2>/dev/null || echo 0)
             if [[ "$n" =~ ^[1-9][0-9]*$ ]]; then count=1; break; fi
           done
+          if [[ "$count" == 0 ]]; then
+            if [[ "$PHASE" == crawl ]]; then
+              coordinator="爬蟲 工作池中央伺服器 00"
+              if [[ "$FR_CRAWL_WAVE" == 1 ]]; then coordinator="接手 $coordinator"; elif [[ "$FR_CRAWL_WAVE" -gt 1 ]]; then coordinator="接手${FR_CRAWL_WAVE} $coordinator"; fi
+            else
+              coordinator="DB 工作池中央伺服器 00"
+              if [[ "$FR_DB_WAVE" -gt 0 ]]; then coordinator="接手 $coordinator"; fi
+            fi
+            status=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" --jq '.jobs[] | select(.name == "'"$coordinator"'") | .status' 2>/dev/null || true)
+            if [[ "$status" == completed ]]; then count=1; fi
+          fi
           if [[ "$count" =~ ^[1-9][0-9]*$ ]]; then echo "retry=false" >> "$GITHUB_OUTPUT"; else echo "retry=true" >> "$GITHUB_OUTPUT"; fi
   attempt_15:
     name: 第 15 台
@@ -1076,6 +1384,17 @@ jobs:
             n=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$prefix-$label" --jq '[.artifacts[] | select(.expired == false)] | length' 2>/dev/null || echo 0)
             if [[ "$n" =~ ^[1-9][0-9]*$ ]]; then count=1; break; fi
           done
+          if [[ "$count" == 0 ]]; then
+            if [[ "$PHASE" == crawl ]]; then
+              coordinator="爬蟲 工作池中央伺服器 00"
+              if [[ "$FR_CRAWL_WAVE" == 1 ]]; then coordinator="接手 $coordinator"; elif [[ "$FR_CRAWL_WAVE" -gt 1 ]]; then coordinator="接手${FR_CRAWL_WAVE} $coordinator"; fi
+            else
+              coordinator="DB 工作池中央伺服器 00"
+              if [[ "$FR_DB_WAVE" -gt 0 ]]; then coordinator="接手 $coordinator"; fi
+            fi
+            status=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" --jq '.jobs[] | select(.name == "'"$coordinator"'") | .status' 2>/dev/null || true)
+            if [[ "$status" == completed ]]; then count=1; fi
+          fi
           if [[ "$count" =~ ^[1-9][0-9]*$ ]]; then
             echo "active=false" >> "$GITHUB_OUTPUT"
             echo "工作池已清空或本輪已開始交接，無須再補機。" >> "$GITHUB_STEP_SUMMARY"
@@ -1108,6 +1427,17 @@ jobs:
             n=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$prefix-$label" --jq '[.artifacts[] | select(.expired == false)] | length' 2>/dev/null || echo 0)
             if [[ "$n" =~ ^[1-9][0-9]*$ ]]; then count=1; break; fi
           done
+          if [[ "$count" == 0 ]]; then
+            if [[ "$PHASE" == crawl ]]; then
+              coordinator="爬蟲 工作池中央伺服器 00"
+              if [[ "$FR_CRAWL_WAVE" == 1 ]]; then coordinator="接手 $coordinator"; elif [[ "$FR_CRAWL_WAVE" -gt 1 ]]; then coordinator="接手${FR_CRAWL_WAVE} $coordinator"; fi
+            else
+              coordinator="DB 工作池中央伺服器 00"
+              if [[ "$FR_DB_WAVE" -gt 0 ]]; then coordinator="接手 $coordinator"; fi
+            fi
+            status=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" --jq '.jobs[] | select(.name == "'"$coordinator"'") | .status' 2>/dev/null || true)
+            if [[ "$status" == completed ]]; then count=1; fi
+          fi
           if [[ "$count" =~ ^[1-9][0-9]*$ ]]; then echo "retry=false" >> "$GITHUB_OUTPUT"; else echo "retry=true" >> "$GITHUB_OUTPUT"; fi
   attempt_16:
     name: 第 16 台
@@ -1148,6 +1478,17 @@ jobs:
             n=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$prefix-$label" --jq '[.artifacts[] | select(.expired == false)] | length' 2>/dev/null || echo 0)
             if [[ "$n" =~ ^[1-9][0-9]*$ ]]; then count=1; break; fi
           done
+          if [[ "$count" == 0 ]]; then
+            if [[ "$PHASE" == crawl ]]; then
+              coordinator="爬蟲 工作池中央伺服器 00"
+              if [[ "$FR_CRAWL_WAVE" == 1 ]]; then coordinator="接手 $coordinator"; elif [[ "$FR_CRAWL_WAVE" -gt 1 ]]; then coordinator="接手${FR_CRAWL_WAVE} $coordinator"; fi
+            else
+              coordinator="DB 工作池中央伺服器 00"
+              if [[ "$FR_DB_WAVE" -gt 0 ]]; then coordinator="接手 $coordinator"; fi
+            fi
+            status=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" --jq '.jobs[] | select(.name == "'"$coordinator"'") | .status' 2>/dev/null || true)
+            if [[ "$status" == completed ]]; then count=1; fi
+          fi
           if [[ "$count" =~ ^[1-9][0-9]*$ ]]; then
             echo "active=false" >> "$GITHUB_OUTPUT"
             echo "工作池已清空或本輪已開始交接，無須再補機。" >> "$GITHUB_STEP_SUMMARY"
@@ -1180,4 +1521,15 @@ jobs:
             n=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$prefix-$label" --jq '[.artifacts[] | select(.expired == false)] | length' 2>/dev/null || echo 0)
             if [[ "$n" =~ ^[1-9][0-9]*$ ]]; then count=1; break; fi
           done
+          if [[ "$count" == 0 ]]; then
+            if [[ "$PHASE" == crawl ]]; then
+              coordinator="爬蟲 工作池中央伺服器 00"
+              if [[ "$FR_CRAWL_WAVE" == 1 ]]; then coordinator="接手 $coordinator"; elif [[ "$FR_CRAWL_WAVE" -gt 1 ]]; then coordinator="接手${FR_CRAWL_WAVE} $coordinator"; fi
+            else
+              coordinator="DB 工作池中央伺服器 00"
+              if [[ "$FR_DB_WAVE" -gt 0 ]]; then coordinator="接手 $coordinator"; fi
+            fi
+            status=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" --jq '.jobs[] | select(.name == "'"$coordinator"'") | .status' 2>/dev/null || true)
+            if [[ "$status" == completed ]]; then count=1; fi
+          fi
           if [[ "$count" =~ ^[1-9][0-9]*$ ]]; then echo "retry=false" >> "$GITHUB_OUTPUT"; else echo "retry=true" >> "$GITHUB_OUTPUT"; fi

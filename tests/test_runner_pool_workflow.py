@@ -42,6 +42,16 @@ class RunnerPoolWorkflowTests(unittest.TestCase):
             self.assertEqual(j["crawl_recovery_workers"]["strategy"]["max-parallel"],"15")
             self.assertIn("crawl_recovery_workers",j["ingest"]["needs"])
             self.assertIn("crawl_recovery_coordinator",j["ingest"]["needs"])
+            for wave in (2,3):
+                plan=j[f"crawl_recovery_plan_{wave}"]
+                coordinator=j[f"crawl_recovery_coordinator_{wave}"]
+                workers=j[f"crawl_recovery_workers_{wave}"]
+                self.assertIn(f"--wave {wave-1}",str(plan["steps"]))
+                self.assertIn(f"-w{wave}-seed",str(plan["steps"]))
+                self.assertEqual(coordinator["env"]["FR_CRAWL_WAVE"],str(wave))
+                self.assertEqual(workers["with"]["wave"],str(wave))
+                self.assertIn(f"crawl_recovery_workers_{wave}",j["ingest"]["needs"])
+                self.assertIn(f"crawl_recovery_coordinator_{wave}",j["ingest"]["needs"])
         reusable=root/".github/workflows/pool-worker.yml"
         if not reusable.exists():reusable=root/"frt/.upstream-workflows/pool-worker.yml"
         chain=yaml.load(reusable.read_text(),Loader=yaml.BaseLoader)

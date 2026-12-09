@@ -51,7 +51,7 @@ def replacement_counts(jobs):
     """Count only real replacement jobs; never count skipped candidates."""
     slots = {}
     for job in jobs:
-        match = re.fullmatch(r"(接手\s+)?爬蟲工作機\s+(\d+)\s*/\s*第\s*(\d+)\s*台", job.get("name", ""))
+        match = re.fullmatch(r"(接手(?:[2-9][0-9]*)?\s+)?爬蟲工作機\s+(\d+)\s*/\s*第\s*(\d+)\s*台", job.get("name", ""))
         if not match:
             continue
         recovery, slot, generation = match.groups()
@@ -59,7 +59,7 @@ def replacement_counts(jobs):
         steps = job.get("steps") or []
         ran = any(s.get("name") == "動態工作機（失敗即紅叉）" and
                   s.get("conclusion") == "success" for s in steps)
-        slots.setdefault((bool(recovery), slot), []).append((generation, job.get("conclusion"), ran))
+        slots.setdefault((recovery or "", slot), []).append((generation, job.get("conclusion"), ran))
     failed = recovered = 0
     for attempts in slots.values():
         failed += sum(status == "failure" for _, status, _ in attempts)
