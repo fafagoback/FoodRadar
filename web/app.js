@@ -284,10 +284,10 @@ function formatDiscoveryUpdateTime(value) {
   if (Number.isNaN(date.getTime())) return '更新時間尚未記錄';
   const formatter = new Intl.DateTimeFormat('en-US', {
     timeZone: 'Asia/Taipei', year: 'numeric', month: '2-digit', day: '2-digit',
-    hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23'
+    hour: '2-digit', minute: '2-digit', hourCycle: 'h23'
   });
   const parts = Object.fromEntries(formatter.formatToParts(date).map(({type, value}) => [type, value]));
-  return `更新至${parts.year}/${parts.month}/${parts.day} ${parts.hour}:${parts.minute}:${parts.second}`;
+  return `更新至${parts.year}/${parts.month}/${parts.day} ${parts.hour}:${parts.minute}`;
 }
 
 function updateStatsUI(stats) {
