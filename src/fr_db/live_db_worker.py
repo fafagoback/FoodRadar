@@ -91,6 +91,7 @@ def run(index,plan):
         return len(records)
     report=execute(expected=plan["stores"],threads=8,claim=claim,pulse=lambda:pool.pulse(index),process=process,publish=publish,
         retry=lambda lease,error:pool.retry_store(index,lease["sid"],lease["lease_token"],error),pulse_interval=30.,rpc_grace_seconds=240.,single_artifact=True,
+        retire_worker=lambda:bool(getattr(getattr(pool,'_rpc_client',None),'wave_draining',False)),
         progress_pulse=(lambda leases:pool.pulse(index,local_done=leases)) if os.getenv("FR_QUEUE_BACKEND")=="runner" else None)
 
     if os.getenv("FR_RUNNER_POOL_REPLACEMENT")=="1":pool._rpc_client.complete_worker()

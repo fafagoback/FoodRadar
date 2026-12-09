@@ -999,8 +999,8 @@ def _item_ids(native):
 class FifoRateLimiterTests(unittest.TestCase):
     def test_production_baseline(self):
         from menu_core import global_limiter
-        self.assertEqual(global_limiter.min_interval, 0.10)
-        self.assertEqual(global_limiter.max_interval, 0.10)
+        self.assertEqual(global_limiter.min_interval, 0.18)
+        self.assertEqual(global_limiter.max_interval, 0.30)
 
     def test_fifo_admission_and_spacing(self):
         import time

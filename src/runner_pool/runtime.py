@@ -55,7 +55,7 @@ class RunnerRpcClient:
         self.retry_seconds=self.http_seconds=0.
         self.token=None;self.token_until=0.;self.http=None
         self.local=None;self.node=None
-        self.replacement=None;self.peer=0;self.signal_uploaded=False;self.closed=False;self.pending={};self.connected=False;self.stop=threading.Event();self.signal_thread=None;self.rpc_ready=False
+        self.wave_draining=False;self.replacement=None;self.peer=0;self.signal_uploaded=False;self.closed=False;self.pending={};self.connected=False;self.stop=threading.Event();self.signal_thread=None;self.rpc_ready=False
         atexit.register(self.close)
         local=os.getenv("FR_RUNNER_POOL_FILE")
         if local:
@@ -168,6 +168,7 @@ class RunnerRpcClient:
                         print("RUNNER_POOL_ROUTE_READY="+json.dumps({"peer":self.peer,"direct":self.node.direct_live(0),"relay_received":self.node.relay_received}),flush=True)
                     result=self.node.call(op,payload,rid=rid.bytes,timeout=15 if self.replacement is not None else 30)
                     self.rpc_ready=True
+                    if isinstance(result,dict) and result.get('wave_draining'):self.wave_draining=True
                     self.pending.pop(signature,None)
                     return result
                 finally:self.retry_seconds+=max(0,self.node.retries-before)*.25

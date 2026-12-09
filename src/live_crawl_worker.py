@@ -137,7 +137,7 @@ def run(config,index,discovery_file):
             retry=lambda lease,error:queue.release_store(index,owner,lease["sid"],lease["token"]) if global_limiter.access_stopped() is True and os.getenv("FR_QUEUE_BACKEND")=="runner" else queue.retry_store(index,owner,lease["sid"],lease["token"],error),
             stop_claim=lambda:global_limiter.snapshot()["cooldown_remaining_seconds"]>0,
             cooldown_remaining=lambda:global_limiter.cooldown_remaining(),allow_store_failures=True,assist_idle=True,rpc_grace_seconds=240.,single_artifact=True,
-            retire_worker=lambda:global_limiter.access_stopped() is True,
+            retire_worker=lambda:global_limiter.access_stopped() is True or bool(getattr(getattr(queue,'_rpc_client',None),'wave_draining',False)),
             progress_pulse=(lambda leases:queue.pulse(index,owner,local_done={l['sid']:l['token'] for l in leases},outcomes={l['sid']:l.get('crawl_success') for l in leases}))
             if os.getenv('FR_QUEUE_BACKEND')=='runner' else None)
         if global_limiter.access_stopped() is True:

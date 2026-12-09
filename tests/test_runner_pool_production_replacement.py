@@ -32,6 +32,25 @@ class ProductionReplacementTests(unittest.TestCase):
                     self.assertTrue(r.terminal())
                     self.assertEqual(r.dispatch(physical_id(2,1),uuid.uuid4().hex,"slot_probe",{"nonce":uuid.uuid4().hex}),{"terminal":True})
                 finally:p.db.close()
+    def test_drain_fences_new_claims_but_allows_completion(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p=Pool(Path(tmp)/"pool.sqlite","123",1,"crawl")
+            try:
+                p.dispatch(0,"seed","seed",{"rows":[{"sid":"a"},{"sid":"b"}],"epoch":"e","source_sha":"s"})
+                r=Registry(p);peer=physical_id(1,1)
+                proofs=[r.dispatch(peer,uuid.uuid4().hex,"slot_probe",{"nonce":uuid.uuid4().hex})["proof"] for _ in range(3)]
+                r.dispatch(peer,"confirm","slot_confirm",{"proofs":proofs,"rtt_ms":1})
+                row=r.dispatch(peer,"claim","claim",{"worker":1})["claimed"]
+                r.begin_drain()
+                self.assertTrue(r.dispatch(peer,"pulse","control",{"worker":1,"action":"pulse"})["wave_draining"])
+                self.assertIsNone(r.dispatch(peer,"another","claim",{"worker":1})["claimed"])
+                self.assertEqual(r.dispatch(peer,"exchange","exchange",{"worker":1,"slots":8})["claimed"],[])
+                self.assertTrue(r.dispatch(physical_id(2,1),"probe","slot_probe",{})["terminal"])
+                r.dispatch(peer,"done","finish",{"worker":1,"store_uuid":row["task_key"],"token":row["lease_token"],"result":{"artifact":"committed"}})
+                r.dispatch(peer,"worker-done","slot_done",{})
+                self.assertEqual(p.status(),{"completed":1,"pending":1})
+            finally:p.db.close()
+
     def test_job_status_ignores_other_stage(self):
         from types import SimpleNamespace
         stdout="爬蟲工作機 1 / 第 1 台\tcompleted\tfailure\n爬蟲工作機 1 / 第 2 台\tin_progress\t\nDB 工作機 1 / 第 1 台\tcompleted\tsuccess\n"

@@ -11,15 +11,20 @@ from oidc_rpc import RPCTransientError
 SLOTS=15
 
 def pool_empty(prefix):
+    # Both markers prohibit new admission; only empty means all tasks are done.
     with tempfile.TemporaryDirectory() as tmp:
-        try:return bool(artifact("recover",prefix+"-empty",tmp))
+        try:return any(bool(artifact("recover",prefix+"-"+label,tmp)) for label in ("empty","drain"))
         except (RuntimeError,OSError,subprocess.TimeoutExpired):return False
 
 def mark_empty(prefix):
+    mark_wave_stop(prefix,"empty")
+
+def mark_wave_stop(prefix,label):
+    if label not in ("empty","drain"):raise ValueError("Invalid wave marker")
     with tempfile.TemporaryDirectory() as tmp:
-        Path(tmp,"empty.json").write_text("{}")
-        result=artifact("upload",prefix+"-empty",tmp)
-        if not result or not result.get("id"):raise RuntimeError("Empty pool marker not durable")
+        Path(tmp,label+".json").write_text("{}")
+        result=artifact("upload",prefix+"-"+label,tmp)
+        if not result or not result.get("id"):raise RuntimeError("Pool stop marker not durable")
 
 def physical_id(slot,generation):
     if not 1<=slot<=SLOTS or generation<1:raise ValueError("invalid worker identity")
@@ -34,7 +39,9 @@ class Registry:
     def __init__(self,pool,offline_seconds=60):
         self.pool=pool;self.offline_seconds=offline_seconds;self.lock=threading.RLock()
         self.active={};self.highest={};self.proofs={};self.last={};self.finished=set()
-        self.history=[];self.revoked=[];self.peak=0
+        self.history=[];self.revoked=[];self.peak=0;self.draining=False
+    def begin_drain(self):
+        with self.lock:self.draining=True
     def _revoke(self,slot,reason):
         physical=self.active.pop(slot)
         result=self.pool.dispatch(0,uuid.uuid4().hex,"requeue_worker",{"worker":slot})
@@ -42,7 +49,7 @@ class Registry:
     def dispatch(self,physical,rid,op,a):
         slot,generation=identity(physical)
         with self.lock:
-            if op in ("slot_probe","slot_confirm") and self.terminal():return {"terminal":True}
+            if op in ("slot_probe","slot_confirm") and (self.draining or self.terminal()):return {"terminal":True}
             if op=="slot_probe":
                 if generation<self.highest.get(slot,0):raise ValueError("stale generation")
                 nonce=a["nonce"]
@@ -77,7 +84,11 @@ class Registry:
                 self.finished.add(slot)
                 return {"done":True}
             if slot in self.finished:raise ValueError("slot already finished")
-            return self.pool.dispatch(slot,rid,op,a)
+            if self.draining and op=="claim":return {"claimed":None,"drained":False,"wave_draining":True}
+            if self.draining and op=="exchange":a={**a,"slots":0}
+            result=self.pool.dispatch(slot,rid,op,a)
+            if self.draining and isinstance(result,dict):result={**result,"wave_draining":True}
+            return result
     def terminal(self):
         state=self.pool.status()
         return not any(state.get(k,0) for k in ("pending","retry","running","local_done"))

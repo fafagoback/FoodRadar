@@ -300,9 +300,8 @@ class AdaptiveRateLimiter:
             }
 
 
-# Fixed 100 ms FIFO baseline, validated by the bounded 100-store FRT trial.
-# A verified HTTP/app-level 429 retains the shared adaptive cooldown/backoff.
-global_limiter = AdaptiveRateLimiter(min_interval=0.10, max_interval=0.10)
+# Restore the pre-100ms production interval; keep FIFO and shared 429 cooldown.
+global_limiter = AdaptiveRateLimiter(min_interval=0.18, max_interval=0.30)
 
 ALL_DAYS_OF_WEEK = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
 
