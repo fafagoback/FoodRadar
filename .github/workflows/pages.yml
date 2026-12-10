@@ -17,6 +17,7 @@ on:
       - 'web/**'
       - 'scripts/configure_sqlite_site.py'
       - 'scripts/build_sqlite_site_version.py'
+      - 'scripts/build_static_ui.mjs'
 permissions:
   contents: read
   actions: write
@@ -51,7 +52,7 @@ jobs:
           key: ${{ runner.os }}-${{ runner.arch }}-fr-web-node22-vfs0812-esbuild0270-codecs1
       - name: 編譯網站所需 SQLite WASM
         run: |
-          npm install --no-save --ignore-scripts sql.js-httpvfs@0.8.12 esbuild@0.27.0 fzstd@0.1.1 @msgpack/msgpack@3.1.3
+          npm install --no-save --ignore-scripts sql.js-httpvfs@0.8.12 esbuild@0.27.0 fzstd@0.1.1 @msgpack/msgpack@3.1.3 tailwindcss@3.4.17 lucide@0.468.0 lucide-static@0.468.0
           mkdir -p web/vendor
           npx esbuild web/relational-v6-vfs-entry.js --bundle --format=esm --platform=browser --outfile=web/vendor/relational-vfs.mjs --minify
           printf 'export {decompress} from "fzstd"; export {decode} from "@msgpack/msgpack";\n' > web/.catalog-codecs-entry.mjs
@@ -72,6 +73,8 @@ jobs:
         run: python scripts/pages_release.py --source-report data/publication/published.json
         env:
           FR_PUBLICATION_SOURCE: ${{ inputs.source_run_id }}
+      - name: 預先編譯固定介面 CSS 及圖示
+        run: node scripts/build_static_ui.mjs web
       - name: 配置 Pages
         uses: actions/configure-pages@v5
       - name: 上傳僅有網頁、程式、SQLite WASM 的 Pages
