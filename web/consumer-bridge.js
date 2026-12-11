@@ -1,6 +1,6 @@
 // Run SQLite workers on the FR origin; consumers never download a duplicate database.
 import {metadata,consumerStores,consumerMenu,consumerPriceIndex} from './sqlite-catalog.js';
-const allowedOrigin='https://hub-google.github.io';
+const allowedOrigin='https://lab-google.github.io';
 const protocol='fr-catalog-v1';
 function checkedLocation(value){
   if(!value||!value.enabled)return null;
