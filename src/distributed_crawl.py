@@ -25,6 +25,7 @@ from feed_core import scan_single_point, extract_stores_from_feed
 from discovery_coverage import get_points,validate_points,merge_store_points,COUNTIES,clean,discovery_scope
 from menu_core import canonical_store_uuid, global_limiter
 from raw_capture import archive_and_upload, fetch_store_raw
+from catalog_complete import PARTIAL_CATALOG_REASONS
 from release_policy import failure_budget_allows
 from worker_threads import MAX_WORKER_THREADS, run_fixed
 from crawl_batches import plan_batches, MAX_BATCHES, MAX_PARALLEL
@@ -453,7 +454,7 @@ def _validate_references(store: dict, paths: set[str]):
         if not (store.get("catalog_complete") is False and store.get("catalog_partial") is True
                 and store.get("catalog_responses") and store.get("catalog_unique_skus", 0) > 0
                 and store.get("catalog_partial_reasons")
-                and set(store["catalog_partial_reasons"]) <= {"deep_offset_boundary", "parent_sku_union", "whole_store_sku_union"}):
+                and set(store["catalog_partial_reasons"]) <= PARTIAL_CATALOG_REASONS):
             raise ValueError(f"Store catalog not verified: {store.get('store_uuid')}")
     pages = store.get("catalog_responses") or []
     if not isinstance(pages, list):

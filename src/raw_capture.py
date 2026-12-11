@@ -26,7 +26,7 @@ from menu_core import attach_delivery_location, normalize_store_uuid, global_lim
 from promo_api_recheck import QUARANTINE_STATUSES
 from catalog_complete import (
     capture_catalog, merge_catalog_pages,
-    EmptyCatalogPagesError,
+    EmptyCatalogPagesError, NativeMetadataUnavailable, _AccessRejected, PARTIAL_CATALOG_REASONS,
 )
 
 TW = timezone(timedelta(hours=8))
@@ -167,21 +167,28 @@ def fetch_store_raw(store: dict, root: Path, max_retries: int = 5, session_facto
                                 global_limiter.trigger_backoff(30, "Store metadata refresh HTTP 429",
                                     retry_after=response_retry_after(renewed))
                                 raise RuntimeError("Native metadata refresh HTTP 429")
-                            if renewed.status_code in (401,403):global_limiter.reject_access(renewed.status_code)
+                            if renewed.status_code in (401,403):
+                                global_limiter.reject_access(renewed.status_code)
+                                raise _AccessRejected(f"Native metadata refresh HTTP {renewed.status_code}: access rejected")
                             if renewed.status_code != 200:
-                                raise RuntimeError(f"Native metadata refresh HTTP {renewed.status_code}")
-                            document = renewed.json()
+                                raise NativeMetadataUnavailable(f"Native metadata refresh HTTP {renewed.status_code}")
+                            try:
+                                document = renewed.json()
+                            except ValueError as exc:
+                                raise NativeMetadataUnavailable("Invalid native metadata refresh JSON") from exc
                             current = document.get("data") if isinstance(document, dict) else None
                             if (isinstance(document, dict) and document.get("status") == "failure"
                                     and isinstance(current, dict) and str(current.get("code")) == "429"):
                                 global_limiter.trigger_backoff(30, "Store metadata refresh application 429")
                                 raise RuntimeError("Native metadata refresh application 429")
-                            if isinstance(current,dict) and document.get("status")=="failure" and str(current.get("code")) in ("401","403"):global_limiter.reject_access(current.get("code"))
+                            if isinstance(current,dict) and document.get("status")=="failure" and str(current.get("code")) in ("401","403"):
+                                global_limiter.reject_access(current.get("code"))
+                                raise _AccessRejected(f"Native metadata refresh application {current.get('code')}: access rejected")
                             if (not isinstance(current, dict) or document.get("status") == "failure"
                                     or not (current.get("title") or current.get("catalogSectionsMap"))):
-                                raise RuntimeError("Invalid native metadata refresh")
+                                raise NativeMetadataUnavailable("Invalid native metadata refresh")
                             if current.get("storeUuid") not in (None, uuid):
-                                raise RuntimeError("Native metadata refresh store identity mismatch")
+                                raise NativeMetadataUnavailable("Native metadata refresh store identity mismatch")
                             global_limiter.record_success()
                             return current
 
@@ -514,7 +521,7 @@ def documents_from_hf_raw(archive, manifest: dict, *,
             if store.get("catalog_responses") and store.get("catalog_complete") is not True:
                 if not (store.get("catalog_complete") is False and store.get("catalog_partial") is True
                         and store.get("catalog_partial_reasons")
-                        and set(store["catalog_partial_reasons"]) <= {"deep_offset_boundary", "parent_sku_union", "whole_store_sku_union"}
+                        and set(store["catalog_partial_reasons"]) <= PARTIAL_CATALOG_REASONS
                         and not store.get("inactive")):
                     raise ValueError("Refusing to replay incomplete catalog capture")
             recheck = store.get("promo_recheck") or {}

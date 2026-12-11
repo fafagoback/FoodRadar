@@ -12,6 +12,10 @@ from menu_core import global_limiter, response_retry_after
 
 CATALOG_API = "https://www.ubereats.com/api/getCatalogPresentationV2"
 DEEP_OFFSET_BOUNDARY = 1000
+PARTIAL_CATALOG_REASONS = frozenset({
+    "deep_offset_boundary", "parent_sku_union", "whole_store_sku_union",
+    "metadata_refresh_unavailable", "metadata_roster_union", "metadata_roster_incomplete",
+})
 
 
 def is_recoverable_catalog_failure(error):
@@ -32,7 +36,10 @@ def is_recoverable_catalog_failure(error):
 def _section_ids(data):
     ids = []
     seen = set()
-    for entries in (data.get("aisles") or {}).values():
+    aisles = data.get("aisles") or {}
+    if not isinstance(aisles, dict):
+        return ids
+    for entries in aisles.values():
         if not isinstance(entries, list):
             continue
         for entry in entries:
@@ -72,6 +79,10 @@ def _item_count(entries):
 
 class _DeepOffsetRejected(ValueError):
     """Uber returned a verified application-level 500 for a deep page."""
+
+
+class NativeMetadataUnavailable(ValueError):
+    """A non-authoritative metadata refresh; keep prior valid evidence."""
 
 
 class _AccessRejected(RuntimeError):
@@ -429,37 +440,66 @@ def capture_catalog(session, store_uuid, base_data, root, headers, capture_respo
                     f"Catalog {section_uuid}/{subsection_uuid} stalled: {offset} -> {nxt}")
             offset = nxt
 
-    # One additional native metadata read per store at most, shared by all
-    # section threads. It cannot invent child IDs or replace the first body.
+    # Keep every valid same-store metadata snapshot. Refresh only when a
+    # deep partition needs more evidence; share the three-attempt budget.
     metadata_lock = threading.Lock()
     refreshed = []
     refresh_attempts = 0
+
+    def metadata_children_union(section_uuid):
+        with metadata_lock:
+            return list(dict.fromkeys(
+                child for native in [base_data, *refreshed]
+                for child in _subsections_for(native, section_uuid)))
 
     def extra_children(section_uuid):
         nonlocal refresh_attempts
         if refresh_native_metadata is None:
             return []
         with metadata_lock:
-            for native in refreshed:
-                children = _subsections_for(native, section_uuid)
-                if children:
-                    return children
-            # The upstream metadata can be incomplete or change temporarily.
-            # Retry only that metadata, never the already captured parent pages.
+            def known_children():
+                return list(dict.fromkeys(
+                    child for native in refreshed
+                    for child in _subsections_for(native, section_uuid)))
+            children = known_children()
+            if children:
+                return children
             while refresh_attempts < 3:
                 refresh_attempts += 1
-                native = refresh_native_metadata()
-                if (not isinstance(native, dict)
-                        or set(_section_ids(native)) != set(section_uuids)
-                        or (native.get("catalogSectionPagingInfo") or {}).get("hasMore") is True):
+                try:
+                    native = refresh_native_metadata()
+                except (NativeMetadataUnavailable, requests.RequestException):
+                    if not use_probe_first:
+                        raise
                     continue
+                except _AccessRejected:
+                    access_rejected.set()
+                    raise
+                if (not isinstance(native, dict)
+                        or native.get("storeUuid") not in (None, store_uuid)
+                        or not isinstance(native.get("aisles") or {}, dict)
+                        or not isinstance(native.get("sections") or [], list)
+                        or not isinstance(native.get("catalogSectionPagingInfo") or {}, dict)):
+                    if use_probe_first:
+                        continue
+                    raise ValueError("Invalid native metadata refresh")
+                changed = set(_section_ids(native)) != set(section_uuids)
+                incomplete = (native.get("catalogSectionPagingInfo") or {}).get("hasMore") is True
+                if not use_probe_first and (changed or incomplete):
+                    continue
+                if changed:
+                    partial_reasons.add("metadata_roster_union")
+                if incomplete:
+                    partial_reasons.add("metadata_roster_incomplete")
                 refreshed.append(native)
-                children = _subsections_for(native, section_uuid)
+                children = known_children()
                 if children:
                     return children
             if not refreshed:
-                raise RuntimeError("Refreshed native category roster changed; refusing mixed capture")
-            return []
+                if not use_probe_first:
+                    raise RuntimeError("Refreshed native category roster changed; refusing mixed capture")
+                partial_reasons.add("metadata_refresh_unavailable")
+            return known_children()
 
     def probe_leaf_boundary(section_index, section_uuid, subsection_uuid, base_records, base_bodies):
         """Uber allows offset <= 1000 (inclusive); probe 1000 once on leaves before failing."""
@@ -562,7 +602,7 @@ def capture_catalog(session, store_uuid, base_data, root, headers, capture_respo
             stop_before_offset=1000)
         if terminal:
             return records, bodies, "section" if subsection_uuid is None else "subsection", 0
-        metadata_children = _subsections_for(base_data, current_uuid)
+        metadata_children = metadata_children_union(current_uuid) if use_probe_first else _subsections_for(base_data, current_uuid)
         item_children = _native_subsections_from_catalog(bodies, current_uuid)
         children = list(dict.fromkeys(metadata_children + item_children))
         source = ("getStoreV1_plus_catalog_native_item_subsections"
@@ -728,7 +768,7 @@ def capture_catalog(session, store_uuid, base_data, root, headers, capture_respo
         whole = _fetch_catalog_page(
             session, 0, None, None, DEEP_OFFSET_BOUNDARY, 0, False)
 
-        def scan(index, section, child, probe):
+        def scan(index, section, child, probe, allow_partial=False):
             records, bodies = [], []
             offset, page, collection = 0, 0, False
             while True:
@@ -752,7 +792,13 @@ def capture_catalog(session, store_uuid, base_data, root, headers, capture_respo
                         raise ValueError("Collection paging exceeds verified boundary")
                     boundary_record, boundary_body, boundary_data, _ = probe
                     if boundary_record["item_count"] != 0:
-                        raise ValueError("Nonempty catalog boundary cannot terminate scan")
+                        if not allow_partial:
+                            raise ValueError("Nonempty catalog boundary cannot terminate scan")
+                        if offset < DEEP_OFFSET_BOUNDARY:
+                            records.append(boundary_record)
+                            bodies.append(boundary_body)
+                        partial_reasons.add("deep_offset_boundary")
+                        return records, bodies
                     # The normal page chain reached the limit, and the original
                     # direct offset=1000 response was empty. Never request >1000.
                     if offset < DEEP_OFFSET_BOUNDARY:
@@ -792,16 +838,65 @@ def capture_catalog(session, store_uuid, base_data, root, headers, capture_respo
                 "terminal_has_more": bounded,
             })
 
-        if whole[0]["item_count"] == 0:
-            records, bodies = scan(0, None, None, whole)
-            add(0, None, records, bodies, "whole_store", 0)
-        else:
-            if paging.get("hasMore") is True or not section_uuids:
-                raise ValueError("Whole-store boundary nonempty; native category roster unavailable or incomplete")
-            pairs = list(enumerate(section_uuids))
+        # Drain newly observed native scopes once, including children of
+        # roots that were already scanned before a metadata refresh.
+        processed_roots = set()
+        processed_children = set()
+        next_index = 0
+
+        def add_roots(roots):
+            nonlocal next_index
+            pairs = [(next_index + i, section) for i, section in enumerate(roots)]
+            next_index += len(pairs)
             for (index, section), (records, bodies, mode, children) in zip(
                     pairs, assisted_map(walk, pairs)):
                 add(index, section, records, bodies, mode, children)
+                processed_roots.add(section)
+
+        def drain_metadata_union():
+            nonlocal next_index
+            while True:
+                with metadata_lock:
+                    snapshots = list(refreshed)
+                if not snapshots:
+                    return
+                roots = list(dict.fromkeys(
+                    section for native in [base_data, *snapshots]
+                    for section in _section_ids(native)))
+                pending = [section for section in roots if section not in processed_roots]
+                if pending:
+                    add_roots(pending)
+                    continue
+                fetched_children = {r["subsection_uuid"] for r in responses if r.get("subsection_uuid")}
+                parents = list(dict.fromkeys(roots + sorted(fetched_children)))
+                todo = {}
+                for parent in parents:
+                    original = set(_subsections_for(base_data, parent))
+                    for native in snapshots:
+                        for child in _subsections_for(native, parent):
+                            if child not in original and child not in fetched_children and child not in processed_children:
+                                todo.setdefault(child, parent)
+                if not todo:
+                    return
+                for child, parent in todo.items():
+                    processed_children.add(child)
+                    records, bodies, mode, children = verified_partition(next_index, parent, child, frozenset({parent}))
+                    add(next_index, child, records, bodies, mode, children)
+                    next_index += 1
+
+        if whole[0]["item_count"] == 0:
+            records, bodies = scan(0, None, None, whole)
+            add(0, None, records, bodies, "whole_store", 0)
+        elif paging.get("hasMore") is True or not section_uuids:
+            partial_reasons.add("metadata_roster_incomplete")
+            records, bodies = scan(0, None, None, whole, allow_partial=True)
+            add(0, None, records, bodies, "partial_whole_store_roster_fallback", 0)
+            if not _catalog_skus([whole[1]]) <= unique:
+                partial_reasons.add("whole_store_sku_union")
+                add(0, None, [whole[0]], [whole[1]], "partial_whole_store_union", 0)
+        else:
+            add_roots(section_uuids)
+            drain_metadata_union()
             missing = _catalog_skus([whole[1]]) - unique
             if missing:
                 # V1's aisle roster sometimes misses native children. A whole-
@@ -823,11 +918,13 @@ def capture_catalog(session, store_uuid, base_data, root, headers, capture_respo
                         child = item.get("subsectionUuid") or group.get("subsectionUuid") or standard.get("subsectionUuid")
                         if isinstance(child, str) and child and child not in section_uuids:
                             recovery.setdefault(child, set()).add(sku)
-                for i, (child, skus) in enumerate(recovery.items(), len(pairs)):
+                for i, (child, skus) in enumerate(recovery.items(), next_index):
                     if skus <= unique:
                         continue
                     records, bodies, mode, children = verified_partition(i, None, child)
                     add(i, child, records, bodies, mode, children)
+                    next_index = max(next_index, i + 1)
+                drain_metadata_union()
                 if not missing <= unique:
                     partial_reasons.add("whole_store_sku_union")
                     add(0, None, [whole[0]], [whole[1]], "partial_whole_store_union", 0)
@@ -839,6 +936,8 @@ def capture_catalog(session, store_uuid, base_data, root, headers, capture_respo
         # HTTP evidence in Raw; only send product-bearing captures to ETL
         # when at least one V2 product exists.
         if not unique:
+            if partial_reasons:
+                raise ValueError("Partial catalog has no verified product SKUs")
             responses = []
         print("CATALOG_BOUNDARY_FIRST=" + json.dumps({
             "store_uuid": store_uuid, "whole_probe_items": whole[0]["item_count"],
