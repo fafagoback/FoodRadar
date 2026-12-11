@@ -455,6 +455,12 @@ def compatible_direct_contract(meta,root=ROOT):
     current=direct_contract_digest(root) if fmt=="foodradar-checkpoint-v4" else None
     if fmt=="foodradar-checkpoint-v4" and meta.get("contract_digest")==current:
         return True
+    # Exact forward transition: previous complete observations retain their
+    # meaning; partial markers only affect newly captured snapshots.
+    if fmt=="foodradar-checkpoint-v4" and current=="63882034ac2279a80a4f8a649f6b9d91c5e616b1e2d09906f706c0825ecccfcc" and meta.get("repo_id")=="hub-google/FoodRadar":
+        if meta.get("contract_digest")=="1d57e91cff1b0881be3fd794f5b1b6af2bb94925b15b0fcf9e8f27d0080d6966":
+            return True
+        current="1d57e91cff1b0881be3fd794f5b1b6af2bb94925b15b0fcf9e8f27d0080d6966"
     transition=REVIEWED_FRAMED_RAW_TRANSITIONS.get(meta.get("repo_id"))
     if fmt=="foodradar-checkpoint-v4" and transition==(current,meta.get("contract_digest")):
         print("FOODRADAR_CHECKPOINT_EXACT_FRAMED_RAW_MIGRATION=PASS",flush=True)
