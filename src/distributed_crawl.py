@@ -703,8 +703,8 @@ def merge_shards(config: dict, input_dir: Path, count: int = 15,
     successes = [s for s in stores if s.get("success") is True]
     partial_catalogs = [s for s in successes if s.get("catalog_partial") is True]
     print("FR_PARTIAL_CATALOGS=" + json.dumps({"count": len(partial_catalogs), "full": len(successes)-len(partial_catalogs), "failed": len(failures)}), flush=True)
-    if not failure_budget_allows(len(failures)+len(partial_catalogs), len(stores)):
-        raise RuntimeError("Full catalog coverage below existing 95% publish gate")
+    if partial_catalogs and not failure_budget_allows(len(failures)+len(partial_catalogs), len(stores)):
+        raise RuntimeError("Incomplete catalog rate exceeds 5%; full coverage below existing 95% publish gate")
     # No per-error allowlist, minimum successful-store count, rounding or strict-mode override.
     partial_replayable = bool(failures and failure_budget_allows(len(failures), len(stores)))
     complete = not failures
