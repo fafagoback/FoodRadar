@@ -450,7 +450,11 @@ def _validate_references(store: dict, paths: set[str]):
     if store.get("inactive"):
         return
     if store.get("catalog_complete") is not True:
-        raise ValueError(f"Store catalog not verified: {store.get('store_uuid')}")
+        if not (store.get("catalog_complete") is False and store.get("catalog_partial") is True
+                and store.get("catalog_responses") and store.get("catalog_unique_skus", 0) > 0
+                and store.get("catalog_partial_reasons")
+                and set(store["catalog_partial_reasons"]) <= {"deep_offset_boundary", "parent_sku_union", "whole_store_sku_union"}):
+            raise ValueError(f"Store catalog not verified: {store.get('store_uuid')}")
     pages = store.get("catalog_responses") or []
     if not isinstance(pages, list):
         raise ValueError("Catalog page list is invalid")
@@ -697,6 +701,10 @@ def merge_shards(config: dict, input_dir: Path, count: int = 15,
               else [all_captured[sid] for sid in sorted(all_captured)])
     failures = [s for s in stores if s.get("success") is not True]
     successes = [s for s in stores if s.get("success") is True]
+    partial_catalogs = [s for s in successes if s.get("catalog_partial") is True]
+    print("FR_PARTIAL_CATALOGS=" + json.dumps({"count": len(partial_catalogs), "full": len(successes)-len(partial_catalogs), "failed": len(failures)}), flush=True)
+    if not failure_budget_allows(len(failures)+len(partial_catalogs), len(stores)):
+        raise RuntimeError("Full catalog coverage below existing 95% publish gate")
     # No per-error allowlist, minimum successful-store count, rounding or strict-mode override.
     partial_replayable = bool(failures and failure_budget_allows(len(failures), len(stores)))
     complete = not failures

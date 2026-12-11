@@ -211,6 +211,7 @@ def capture_catalog(session, store_uuid, base_data, root, headers, capture_respo
                         or section_indices is None or len(section_indices)!=1):
         raise ValueError("Invalid native subsection path")
     deferred = None
+    partial_reasons = set()
     paging = base_data.get("catalogSectionPagingInfo") or {}
     use_probe_first = (probe_first and section_indices is None and not target_path
                        and defer_children is None and promote_store is None)
@@ -320,6 +321,8 @@ def capture_catalog(session, store_uuid, base_data, root, headers, capture_respo
                 if (offset >= 1000 and isinstance(failure, dict)
                         and body.get("status") == "failure"
                         and str(failure.get("code") or "") == "500"):
+                    if use_probe_first and section_uuid is None and subsection_uuid is None and attempt < 3:
+                        raise ValueError("Catalog initial boundary application 500")
                     raise _DeepOffsetRejected(
                         f"Catalog {section_uuid}/{subsection_uuid} "
                         f"offset {offset}: native code 500")
@@ -331,10 +334,14 @@ def capture_catalog(session, store_uuid, base_data, root, headers, capture_respo
                         and body.get("status") == "failure"
                         and isinstance(failure, dict)
                         and "catalog" not in failure
-                        and str(failure.get("code") or "") in ("403", "500", "502", "503")):
+                        and str(failure.get("code") or "") == "500"):
                     raise _DeepOffsetRejected(
                         f"Catalog {section_uuid}/{subsection_uuid} "
                         f"offset {offset}: native code {failure.get('code')} (deep-page failure)")
+                if (isinstance(body, dict) and body.get("status") == "failure"
+                        and isinstance(failure, dict)
+                        and str(failure.get("code") or "") in ("502", "503")):
+                    raise ValueError(f"Catalog application {failure.get('code')}")
                 data, entries = _catalog_entries(body)
                 global_limiter.record_success()
                 n = _item_count(entries)
@@ -482,7 +489,9 @@ def capture_catalog(session, store_uuid, base_data, root, headers, capture_respo
                         "offset": DEEP_OFFSET_BOUNDARY,
                         "items": record["item_count"],
                     }), flush=True)
-                    future.set_result(([*base_records, record], [*base_bodies, body]))
+                    future.set_result(([*base_records, record], [*base_bodies, body], True))
+                elif use_probe_first:
+                    future.set_result(([*base_records, record], [*base_bodies, body], False))
                 else:
                     future.set_result(None)
             except BaseException as exc:
@@ -572,12 +581,22 @@ def capture_catalog(session, store_uuid, base_data, root, headers, capture_respo
                         section_index, parent_uuid, subsection_uuid, records, bodies)
                 except _AccessRejected:
                     raise
-                except (_DeepOffsetRejected, RuntimeError):
+                except _DeepOffsetRejected:
+                    boundary = None
+                except RuntimeError:
+                    if use_probe_first:
+                        raise
                     boundary = None
             if boundary is not None:
-                leaf_records, leaf_bodies = boundary
+                leaf_records, leaf_bodies, terminal_boundary = boundary
+                if not terminal_boundary:
+                    partial_reasons.add("deep_offset_boundary")
+                    return leaf_records, leaf_bodies, "partial_boundary_1000", 0
                 mode = "section_boundary_1000" if subsection_uuid is None else "subsection_boundary_1000"
                 return leaf_records, leaf_bodies, mode, 0
+            if use_probe_first and records and _catalog_skus(bodies):
+                partial_reasons.add("deep_offset_boundary")
+                return records, bodies, "partial_before_boundary", 0
             raise RuntimeError(
                 f"Catalog {current_uuid} reached deep-offset boundary; "
                 "native subsection UUIDs unavailable, refusing partial menu")
@@ -608,9 +627,13 @@ def capture_catalog(session, store_uuid, base_data, root, headers, capture_respo
         child_skus = _catalog_skus(child_bodies)
         missing = parent_skus - child_skus
         if missing:
-            raise RuntimeError(
-                f"Subsections for {current_uuid} omitted {len(missing)} "
-                f"previously seen native parent SKUs; refusing partial menu")
+            if not use_probe_first:
+                raise RuntimeError(
+                    f"Subsections for {current_uuid} omitted {len(missing)} "
+                    f"previously seen native parent SKUs; refusing partial menu")
+            partial_reasons.add("parent_sku_union")
+            child_records = records + child_records
+            child_bodies = bodies + child_bodies
         if not child_records:
             raise RuntimeError(f"Catalog {current_uuid} has no verified child pages")
         print("CATALOG_SUBSECTION_RECOVERY=" + json.dumps({
@@ -758,11 +781,12 @@ def capture_catalog(session, store_uuid, base_data, root, headers, capture_respo
                     seen_paths.add(record["path"])
                     responses.append(record)
             bounded = any(r.get("boundary_empty") for r in records)
+            partial_scope = mode.startswith("partial_") or bool(partial_reasons)
             reports.append({
                 "section_uuid": section, "pages": len(records),
                 "item_occurrences": sum(r["item_count"] for r in records),
                 "unique_skus": len(skus), "mode": mode, "subsections": children,
-                "coverage_evidence": ("empty_boundary_bounded_scan" if bounded else
+                "coverage_evidence": ("partial_observed_skus" if partial_scope else "empty_boundary_bounded_scan" if bounded else
                                       "observed_parent_subset_and_terminal_children" if children else
                                       "terminal_pagination"),
                 "terminal_has_more": bounded,
@@ -805,7 +829,8 @@ def capture_catalog(session, store_uuid, base_data, root, headers, capture_respo
                     records, bodies, mode, children = verified_partition(i, None, child)
                     add(i, child, records, bodies, mode, children)
                 if not missing <= unique:
-                    raise RuntimeError("Native categories omitted whole-store boundary probe SKUs")
+                    partial_reasons.add("whole_store_sku_union")
+                    add(0, None, [whole[0]], [whole[1]], "partial_whole_store_union", 0)
                 print("CATALOG_BOUNDARY_NATIVE_RECOVERY=" + json.dumps({
                     "store_uuid": store_uuid, "recovered_skus": len(missing),
                     "candidate_children": len(recovery),
@@ -821,7 +846,8 @@ def capture_catalog(session, store_uuid, base_data, root, headers, capture_respo
             "unique_skus": len(unique), "probes": 1,
         }), flush=True)
         return {
-            "catalog_responses": responses, "catalog_complete": True,
+            "catalog_responses": responses, "catalog_complete": not partial_reasons,
+            **({"catalog_partial": True, "catalog_partial_reasons": sorted(partial_reasons)} if partial_reasons else {}),
             "catalog_section_count": len(reports),
             "catalog_sections_finished": len(reports),
             "catalog_section_reports": reports,

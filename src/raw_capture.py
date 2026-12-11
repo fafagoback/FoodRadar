@@ -88,6 +88,7 @@ def fetch_store_raw(store: dict, root: Path, max_retries: int = 5, session_facto
     result = {"store_uuid": uuid, "store_url": store["store_url"], "success": False}
     try:
         for attempt in range(1, max_retries + 1):
+            result['metadata_attempts'] = attempt
             catalog_started = False
             try:
                 global_limiter.wait()
@@ -421,6 +422,8 @@ def _decode_verified_store(store, canonical_id, batch, body, pages):
         doc=convert_api_data_to_schema(native,store["store_url"])
     doc.update(store_uuid=canonical_id,store_id=hashlib.md5(store["store_url"].encode()).hexdigest(),
                captured_at=store["captured_at"],batch_id=batch)
+    if store.get("catalog_partial") is True:
+        doc["catalog_partial"] = True
     validate_document(doc)
     return doc
 
@@ -509,7 +512,11 @@ def documents_from_hf_raw(archive, manifest: dict, *,
                 repaired_url_id_mismatches += 1
             raw = store["response_path"]
             if store.get("catalog_responses") and store.get("catalog_complete") is not True:
-                raise ValueError("Refusing to replay incomplete catalog capture")
+                if not (store.get("catalog_complete") is False and store.get("catalog_partial") is True
+                        and store.get("catalog_partial_reasons")
+                        and set(store["catalog_partial_reasons"]) <= {"deep_offset_boundary", "parent_sku_union", "whole_store_sku_union"}
+                        and not store.get("inactive")):
+                    raise ValueError("Refusing to replay incomplete catalog capture")
             recheck = store.get("promo_recheck") or {}
             if recheck:
                 if recheck.get("status") not in ("MATCHED", *QUARANTINE_STATUSES):

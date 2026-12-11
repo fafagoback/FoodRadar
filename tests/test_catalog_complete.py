@@ -967,22 +967,26 @@ class BoundaryFirstRouting(unittest.TestCase):
         boundary=self.page(["missing"],True,1060)
         boundary.obj["data"]["catalog"][0]["payload"]["standardItemsPayload"]["catalogItems"][0]["subsectionUuid"]="b"
         boundary.content=json.dumps(boundary.obj).encode()
-        with self.assertRaisesRegex(RuntimeError,"omitted whole-store boundary probe SKUs"):
-            self.capture(base,{
-                (None,None,1000):boundary,
-                ("p",None,0):self.page(["different"]),
-                (None,"b",0):self.page(["other"]),
-            })
+        result,calls=self.capture(base,{
+            (None,None,1000):boundary,
+            ("p",None,0):self.page(["different"]),
+            (None,"b",0):self.page(["other"]),
+        })
+        self.assertFalse(result["catalog_complete"])
+        self.assertTrue(result["catalog_partial"])
+        self.assertEqual(result["catalog_unique_skus"],3)
 
     def test_nonempty_boundary_not_in_child_results_fails(self):
         base = {"aisles":{"store":[{"catalogSectionUUID":"p"}]},
                 "sections":[{"uuid":"p","subsectionUuids":["a"]}]}
-        with self.assertRaisesRegex(RuntimeError, "omitted whole-store boundary probe SKUs"):
-            self.capture(base, {
-                (None,None,1000):self.page(["missing"],True,1060),
-                ("p",None,0):self.page(["different"],True,1020),
-                (None,"a",0):self.page(["different"]),
-            })
+        result,calls=self.capture(base, {
+            (None,None,1000):self.page(["missing"],True,1060),
+            ("p",None,0):self.page(["different"],True,1020),
+            (None,"a",0):self.page(["different"]),
+        })
+        self.assertFalse(result["catalog_complete"])
+        self.assertTrue(result["catalog_partial"])
+        self.assertEqual(result["catalog_unique_skus"],2)
 
 
 def _item_ids(native):

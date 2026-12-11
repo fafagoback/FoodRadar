@@ -55,6 +55,8 @@ def run(config,index,discovery_file):
             result=fetch_store_raw(discovered[sid],raw,session_factory=transport.session,
                                    catalog_options={"grouped_catalog": config.get("catalog_grouping",False) is True,
                                                     "helper_submit": helper_submit})
+            if result.get('success') is not True or result.get('error') or result.get('catalog_partial') is True or (result.get('metadata_attempts') or 0) > 1:
+                print('FR_STORE_CAPTURE='+json.dumps({'store_uuid':sid,'name':discovered[sid].get('name',''),'store_url':discovered[sid].get('store_url',''),'error':result.get('error'),'metadata_attempts':result.get('metadata_attempts'),'catalog_partial':result.get('catalog_partial',False),'catalog_partial_reasons':result.get('catalog_partial_reasons',[]),'success':result.get('success') is True},ensure_ascii=False),flush=True)
             # HTTP retry budget is exhausted inside fetch_store_raw. Preserve
             # the actual failure and HTTP bodies rather than re-crawling it.
             if result.get("success") is not True:

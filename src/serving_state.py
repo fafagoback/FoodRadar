@@ -454,7 +454,8 @@ def apply_snapshot(conn: sqlite3.Connection, docs: Iterable[dict[str, Any]], bat
         reconcile_duplicate_skus(doc)
         # Delivery availability cannot erase an existing open-hours menu.
         catalog_seen = int(menu_catalog_valid(doc, batch_id))
-        conn.execute("INSERT OR REPLACE INTO snapshot_seen_stores VALUES(?,?)", (sid, catalog_seen))
+        # Partial catalogs give positive item evidence, never disappearance evidence.
+        conn.execute("INSERT OR REPLACE INTO snapshot_seen_stores VALUES(?,?)", (sid, 0 if doc.get("catalog_partial") is True else catalog_seen))
         if not catalog_seen:
             counts["skipped_closed_stores"] += 1
             continue
