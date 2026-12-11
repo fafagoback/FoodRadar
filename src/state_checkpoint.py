@@ -457,6 +457,12 @@ def compatible_direct_contract(meta,root=ROOT):
         return True
     # Exact forward transition: previous complete observations retain their
     # meaning; partial markers only affect newly captured snapshots.
+    # Metadata union changes only future capture coverage; verified historical
+    # observations and the persisted layout remain unchanged.
+    if fmt=="foodradar-checkpoint-v4" and current=="3b42cee43bdd32bb1bc17bec051861010aea7fe153a1e2b8e68b615ab3ebd404" and meta.get("repo_id")=="hub-google/FoodRadar":
+        if meta.get("contract_digest")=="63882034ac2279a80a4f8a649f6b9d91c5e616b1e2d09906f706c0825ecccfcc":
+            return True
+        current="63882034ac2279a80a4f8a649f6b9d91c5e616b1e2d09906f706c0825ecccfcc"
     if fmt=="foodradar-checkpoint-v4" and current=="63882034ac2279a80a4f8a649f6b9d91c5e616b1e2d09906f706c0825ecccfcc" and meta.get("repo_id")=="hub-google/FoodRadar":
         if meta.get("contract_digest")=="1d57e91cff1b0881be3fd794f5b1b6af2bb94925b15b0fcf9e8f27d0080d6966":
             return True
