@@ -51,6 +51,15 @@ class ProductionReplacementTests(unittest.TestCase):
                 self.assertEqual(p.status(),{"completed":1,"pending":1})
             finally:p.db.close()
 
+    def test_startup_handoff_counts_distinct_failed_slots_before_admission(self):
+        from runner_pool.service import startup_failed_slots
+        rows={(1,1):("completed","failure"),(1,2):("completed","failure"),
+              (2,1):("completed","timed_out"),(3,1):("completed","failure"),
+              (4,1):("in_progress",""),(5,1):("completed","success")}
+        self.assertEqual(startup_failed_slots(rows,{"active":{},"history":[]}),{1,2,3})
+        self.assertEqual(startup_failed_slots(rows,{"active":{4:4},"history":[]}),set())
+        self.assertEqual(startup_failed_slots(rows,{"active":{},"history":[{"slot":4}]}),set())
+
     def test_job_status_ignores_other_stage(self):
         from types import SimpleNamespace
         stdout="爬蟲工作機 1 / 第 1 台\tcompleted\tfailure\n爬蟲工作機 1 / 第 2 台\tin_progress\t\nDB 工作機 1 / 第 1 台\tcompleted\tsuccess\n"
