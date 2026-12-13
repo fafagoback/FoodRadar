@@ -105,6 +105,14 @@ def replacement_jobs(prefix):
         if m:rows[(int(m[1]),int(m[2]))]=(fields[1],fields[2] if len(fields)>2 else "")
     return rows
 
+def startup_failed_slots(rows, snapshot):
+    """Distinct logical slots that failed before any worker was admitted."""
+    if snapshot.get("history") or snapshot.get("active"):
+        return set()
+    return {slot for (slot, generation), (status, conclusion) in rows.items()
+            if status == "completed" and conclusion in ("failure", "timed_out")}
+
+
 def run_replacement(phase,pool,prefix,run_id,attempt,workers,deadline_seconds):
     from .replacement import Coordinator,mark_empty,mark_wave_stop,identity as physical_identity
     generations=int(os.environ["FR_RUNNER_POOL_GENERATIONS"])
@@ -160,6 +168,22 @@ def run_replacement(phase,pool,prefix,run_id,attempt,workers,deadline_seconds):
                     _,gen=physical_identity(physical)
                     if rows.get((slot,gen),("", ""))[0]=="completed":
                         c.registry.retire(slot,gen,"worker job terminated")
+                # A DB wave with several distinct failed slots and no admitted
+                # worker is likely a coordinator-wide connectivity failure.
+                # Stop admission, persist the existing pool, and let the workflow
+                # start its fresh coordinator/recovery wave. Never spend all
+                # replacement generations on one unreachable server.
+                if phase=="db" and not final_saved and not draining and not c.registry.terminal():
+                    with c.registry.lock:
+                        failed_slots=startup_failed_slots(rows,c.registry.snapshot())
+                        if len(failed_slots)>=min(3,workers):
+                            c.registry.begin_drain()
+                            draining=True
+                    if draining:
+                        mark_wave_stop(prefix,"drain")
+                        diagnostic("RUNNER_POOL_STARTUP_HANDOFF="+json.dumps({"failed_slots":sorted(failed_slots)}),
+                                   "多個 DB 工作槽啟動失敗且尚未有工作機連線，停止本輪補機並保存工作池，交由新中央伺服器接手。")
+                        continue
                 if len(rows)==workers*generations and all(v[0]=="completed" for v in rows.values()):
                     # A last submission can commit while GitHub job status is queried.
                     # Recheck before treating exhausted jobs as an incomplete pool.
