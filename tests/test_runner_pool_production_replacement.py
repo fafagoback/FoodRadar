@@ -84,6 +84,7 @@ class ProductionReplacementTests(unittest.TestCase):
         pool.report_snapshot.return_value=({"pending":53732},{"success":0,"failed_capture":0,"unknown":0})
         coordinator=Mock()
         coordinator.registry.snapshot.return_value={"active":{},"history":[],"finished":[]}
+        coordinator.registry.lock=__import__("threading").RLock()
         coordinator.registry.terminal.return_value=False
         rows={(slot,1):("completed","failure") for slot in range(1,16)}
         env={"GITHUB_REPOSITORY":"fafagoback/FoodRadar-TW","GITHUB_RUN_ATTEMPT":"1",

@@ -188,7 +188,8 @@ def run_replacement(phase,pool,prefix,run_id,attempt,workers,deadline_seconds):
                         c.registry.retire(slot,gen,"worker job terminated")
                 # Startup-wide infrastructure failure: freeze admission,
                 # preserve SQLite state, and use the existing recovery wave.
-                if not final_saved and not draining and not c.registry.terminal():
+                frt_crawl=phase=="crawl" and os.environ.get("GITHUB_REPOSITORY")=="fafagoback/FoodRadar-TW"
+                if (phase=="db" or frt_crawl) and not final_saved and not draining and not c.registry.terminal():
                     with c.registry.lock:
                         failed_slots=startup_handoff_slots(
                             phase,rows,c.registry.snapshot(),workers,
