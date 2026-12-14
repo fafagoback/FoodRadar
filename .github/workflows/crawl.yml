@@ -115,14 +115,15 @@ jobs:
         uses: actions/checkout@v4
         with:
           fetch-depth: 1
-      - name: 準備程式執行環境
-        uses: actions/setup-python@v5
+      - name: 預先準備爬蟲及 Artifact 共用套件包
+        uses: ./.github/actions/fr-runtime
         with:
-          python-version: '3.11'
-          cache: pip
-          cache-dependency-path: requirements.txt
-      - name: 安裝程式所需套件
-        run: pip install -r requirements.txt
+          profile: crawl
+      - name: 使用已安裝的共用執行環境
+        uses: ./.github/actions/fr-runtime
+        with:
+          profile: db
+          artifact-tools: 'false'
       - name: 檢查同一 RUN 是否已有完整探索成果
         id: existing
         env:
@@ -203,16 +204,15 @@ jobs:
       FR_RUNNER_POOL_DIRECT_ONLY: '1'
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - name: 使用已安裝的共用執行環境
+        uses: ./.github/actions/fr-runtime
         with:
-          python-version: '3.11'
-      - run: pip install -r requirements-crawl.txt
+          profile: crawl
+          artifact-tools: 'true'
       - uses: actions/download-artifact@v4
         with:
           name: fr-runner-pool-crawl-a${{ github.run_attempt }}-w0-seed
           path: data
-      - name: 準備端點及備份 Artifact 傳輸
-        run: npm install --prefix .github/actions/fr-dynamic-crawl --no-save --ignore-scripts @actions/artifact@2.3.2
       - name: 執行本機 SQLite 動態工作池
         uses: ./.github/actions/fr-dynamic-crawl
         with:
@@ -252,12 +252,11 @@ jobs:
     steps:
       - name: 取得程式碼
         uses: actions/checkout@v4
-      - name: 準備 Python 執行環境
-        uses: actions/setup-python@v5
+      - name: 使用已安裝的共用執行環境
+        uses: ./.github/actions/fr-runtime
         with:
-          python-version: '3.11'
-      - name: 安裝所需套件
-        run: pip install -r requirements-crawl.txt
+          profile: crawl
+          artifact-tools: 'false'
       - name: 取得第一階段最後可用快照
         run: python scripts/load_runner_pool.py --phase crawl --output data/pool.sqlite --wave 0
       - name: 核對已上傳成果並安全重分配未完成店家
@@ -296,18 +295,15 @@ jobs:
     steps:
       - name: 取得程式碼
         uses: actions/checkout@v4
-      - name: 準備 Python 執行環境
-        uses: actions/setup-python@v5
+      - name: 使用已安裝的共用執行環境
+        uses: ./.github/actions/fr-runtime
         with:
-          python-version: '3.11'
-      - name: 安裝所需套件
-        run: pip install -r requirements-crawl.txt
+          profile: crawl
+          artifact-tools: 'true'
       - name: 取得本 Run 最新可復原工作池快照
         env:
           GH_TOKEN: ${{ github.token }}
         run: python scripts/load_runner_pool.py --phase crawl --output data/pool.sqlite --wave 1
-      - name: 準備端點及備份 Artifact 傳輸
-        run: npm install --prefix .github/actions/fr-dynamic-crawl --no-save --ignore-scripts @actions/artifact@2.3.2
       - name: 執行本機 SQLite 動態工作池
         uses: ./.github/actions/fr-dynamic-crawl
         with:
@@ -358,14 +354,11 @@ jobs:
         uses: actions/checkout@v4
         with:
           fetch-depth: 1
-      - name: 準備程式執行環境
-        uses: actions/setup-python@v5
+      - name: 使用已安裝的共用執行環境
+        uses: ./.github/actions/fr-runtime
         with:
-          python-version: '3.11'
-          cache: pip
-          cache-dependency-path: requirements.txt
-      - name: 安裝程式所需套件
-        run: pip install -r requirements.txt
+          profile: db
+          artifact-tools: 'false'
       - name: 接續優先使用來源 RUN 已生成的 RAW
         id: original_raw
         env:
@@ -528,10 +521,15 @@ jobs:
           test -n "$SOURCE_RUN" && test -n "$BATCH"
           echo "source_run_id=$SOURCE_RUN" >> "$GITHUB_OUTPUT"
           echo "batch_id=$BATCH" >> "$GITHUB_OUTPUT"
-      - uses: actions/setup-python@v5
+      - name: 預先準備爬蟲及 Artifact 共用套件包
+        uses: ./.github/actions/fr-runtime
         with:
-          python-version: '3.11'
-      - run: pip install -r requirements.txt
+          profile: crawl
+      - name: 使用已安裝的共用執行環境
+        uses: ./.github/actions/fr-runtime
+        with:
+          profile: db
+          artifact-tools: 'false'
       - uses: actions/download-artifact@v4
         if: ${{ needs.ingest.result == 'success' }}
         with:
@@ -600,10 +598,11 @@ jobs:
       BATCH: ${{ matrix.batch }}
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - name: 使用已安裝的共用執行環境
+        uses: ./.github/actions/fr-runtime
         with:
-          python-version: '3.11'
-      - run: python3 -m pip install -r requirements.txt
+          profile: db
+          artifact-tools: 'false'
       - uses: actions/download-artifact@v4
         with:
           name: frt-db-stage-plan
@@ -637,10 +636,11 @@ jobs:
       FR_RUNNER_POOL_CREATE: '1'
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - name: 使用已安裝的共用執行環境
+        uses: ./.github/actions/fr-runtime
         with:
-          python-version: '3.11'
-      - run: python3 -m pip install -r requirements.txt
+          profile: db
+          artifact-tools: 'false'
       - uses: actions/download-artifact@v4
         with:
           name: frt-db-stage-plan
@@ -713,16 +713,15 @@ jobs:
       FR_RUNNER_POOL_DIRECT_ONLY: '1'
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - name: 使用已安裝的共用執行環境
+        uses: ./.github/actions/fr-runtime
         with:
-          python-version: '3.11'
-      - run: pip install -r requirements-crawl.txt
+          profile: crawl
+          artifact-tools: 'true'
       - uses: actions/download-artifact@v4
         with:
           name: fr-runner-pool-db-a${{ github.run_attempt }}-w0-seed
           path: data
-      - name: 準備端點及備份 Artifact 傳輸
-        run: npm install --prefix .github/actions/fr-dynamic-crawl --no-save --ignore-scripts @actions/artifact@2.3.2
       - name: 執行本機 SQLite 動態工作池
         uses: ./.github/actions/fr-dynamic-crawl
         with:
@@ -764,10 +763,11 @@ jobs:
       FR_RUNNER_POOL_FILE: data/pool.sqlite
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - name: 使用已安裝的共用執行環境
+        uses: ./.github/actions/fr-runtime
         with:
-          python-version: '3.11'
-      - run: python3 -m pip install -r requirements.txt
+          profile: db
+          artifact-tools: 'false'
       - uses: actions/download-artifact@v4
         with:
           name: frt-db-seeded-plan
@@ -810,16 +810,15 @@ jobs:
       FR_RUNNER_POOL_DIRECT_ONLY: '1'
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - name: 使用已安裝的共用執行環境
+        uses: ./.github/actions/fr-runtime
         with:
-          python-version: '3.11'
-      - run: pip install -r requirements-crawl.txt
+          profile: crawl
+          artifact-tools: 'true'
       - uses: actions/download-artifact@v4
         with:
           name: fr-runner-pool-db-a${{ github.run_attempt }}-w2-seed
           path: data
-      - name: 準備端點及備份 Artifact 傳輸
-        run: npm install --prefix .github/actions/fr-dynamic-crawl --no-save --ignore-scripts @actions/artifact@2.3.2
       - name: 執行本機 SQLite 動態工作池
         uses: ./.github/actions/fr-dynamic-crawl
         with:

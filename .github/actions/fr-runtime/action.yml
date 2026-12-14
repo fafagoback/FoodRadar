@@ -1,0 +1,106 @@
+name: 共用已安裝執行環境
+description: Cache installed Python virtual environments and Node Artifact dependencies, not downloaded wheel archives.
+inputs:
+  profile:
+    description: crawl or db
+    required: true
+  artifact-tools:
+    description: Restore or build the Node Artifact helper dependencies
+    default: 'true'
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-python@v5
+      with:
+        python-version: '3.11'
+    - name: 計算執行環境版本
+      id: runtime
+      shell: bash
+      env:
+        PROFILE: ${{ inputs.profile }}
+        DEFINITION: ${{ hashFiles('.github/actions/fr-runtime/action.yml') }}
+      run: |
+        set -euo pipefail
+        case "$PROFILE" in
+          crawl) requirements=requirements-crawl.txt ;;
+          db) requirements=requirements.txt ;;
+          *) echo "Invalid runtime profile" >&2; exit 1 ;;
+        esac
+        python_version=$(python -c 'import sys; print(".".join(map(str,sys.version_info[:3])))')
+        . /etc/os-release
+        platform="${RUNNER_OS}-${RUNNER_ARCH}-${ID}-${VERSION_ID}"
+        req_hash=$(sha256sum "$requirements" | cut -d' ' -f1)
+        echo "requirements=$requirements" >> "$GITHUB_OUTPUT"
+        echo "venv=$RUNNER_TEMP/fr-runtime-$PROFILE" >> "$GITHUB_OUTPUT"
+        echo "python_key=fr-installed-python-v1-$platform-$python_version-$PROFILE-$req_hash-$DEFINITION" >> "$GITHUB_OUTPUT"
+        echo "node_key=fr-installed-node-v1-$platform-$(node --version)-artifact-2.3.2-$DEFINITION" >> "$GITHUB_OUTPUT"
+    - name: 還原已安裝 Python 環境
+      id: python_cache
+      uses: actions/cache/restore@v4
+      with:
+        path: ${{ steps.runtime.outputs.venv }}
+        key: ${{ steps.runtime.outputs.python_key }}
+    - name: 僅在快取缺失時建置 Python 環境
+      id: python_build
+      shell: bash
+      env:
+        VENV: ${{ steps.runtime.outputs.venv }}
+        REQUIREMENTS: ${{ steps.runtime.outputs.requirements }}
+        PROFILE: ${{ inputs.profile }}
+        CACHE_HIT: ${{ steps.python_cache.outputs.cache-hit }}
+      run: |
+        set -euo pipefail
+        verify() {
+          "$VENV/bin/python" -c 'import requests,huggingface_hub,shapely,zstandard,cryptography' &&
+          { [[ "$PROFILE" == crawl ]] || "$VENV/bin/python" -c 'import pyarrow,duckdb,msgpack,curl_cffi,bs4,indexed_gzip'; }
+        }
+        if [[ "$CACHE_HIT" == true ]] && verify; then
+          echo "FR_RUNTIME_PYTHON=HIT"
+        else
+          rm -rf -- "$VENV"
+          python -m venv "$VENV"
+          "$VENV/bin/python" -m pip install --disable-pip-version-check --no-compile -r "$REQUIREMENTS"
+          verify
+          echo "FR_RUNTIME_PYTHON=BUILD"
+          echo "built=true" >> "$GITHUB_OUTPUT"
+        fi
+        echo "$VENV/bin" >> "$GITHUB_PATH"
+    - name: 保存已安裝 Python 環境
+      if: ${{ steps.python_cache.outputs.cache-hit != 'true' && steps.python_build.outputs.built == 'true' }}
+      uses: actions/cache/save@v4
+      continue-on-error: true
+      with:
+        path: ${{ steps.runtime.outputs.venv }}
+        key: ${{ steps.runtime.outputs.python_key }}
+    - name: 還原已安裝 Artifact 上傳套件
+      if: ${{ inputs.artifact-tools == 'true' }}
+      id: node_cache
+      uses: actions/cache/restore@v4
+      with:
+        path: .github/actions/fr-dynamic-crawl/node_modules
+        key: ${{ steps.runtime.outputs.node_key }}
+    - name: 僅在快取缺失時建置 Artifact 上傳套件
+      if: ${{ inputs.artifact-tools == 'true' }}
+      id: node_build
+      shell: bash
+      env:
+        CACHE_HIT: ${{ steps.node_cache.outputs.cache-hit }}
+      run: |
+        set -euo pipefail
+        verify() { node -e "const a=require('./.github/actions/fr-dynamic-crawl/node_modules/@actions/artifact'); if(typeof a.DefaultArtifactClient!=='function') process.exit(1)"; }
+        if [[ "$CACHE_HIT" == true ]] && verify; then
+          echo "FR_RUNTIME_NODE=HIT"
+        else
+          rm -rf -- .github/actions/fr-dynamic-crawl/node_modules
+          npm install --prefix .github/actions/fr-dynamic-crawl --no-save --ignore-scripts @actions/artifact@2.3.2
+          verify
+          echo "FR_RUNTIME_NODE=BUILD"
+          echo "built=true" >> "$GITHUB_OUTPUT"
+        fi
+    - name: 保存已安裝 Artifact 上傳套件
+      if: ${{ inputs.artifact-tools == 'true' && steps.node_cache.outputs.cache-hit != 'true' && steps.node_build.outputs.built == 'true' }}
+      uses: actions/cache/save@v4
+      continue-on-error: true
+      with:
+        path: .github/actions/fr-dynamic-crawl/node_modules
+        key: ${{ steps.runtime.outputs.node_key }}

@@ -20,22 +20,10 @@ inputs:
 runs:
   using: composite
   steps:
-    - name: 安裝 Python
-      uses: actions/setup-python@v5
+    - name: 使用已安裝的共用執行環境
+      uses: ./.github/actions/fr-runtime
       with:
-        python-version: '3.11'
-    - name: 安裝原有階段套件
-      shell: bash
-      env:
-        PHASE: ${{ inputs.phase }}
-      run: |
-        if [[ "$PHASE" == crawl ]]; then
-          python -m pip install -r requirements-crawl.txt
-        elif [[ "$PHASE" == db ]]; then
-          python -m pip install -r requirements.txt
-        else
-          exit 1
-        fi
+        profile: ${{ inputs.phase }}
     - name: 下載精簡工作機請求清單
       if: ${{ inputs.phase == 'crawl' }}
       uses: actions/download-artifact@v4
@@ -93,9 +81,6 @@ runs:
         pattern: frt-hf-index-*
         path: data/db-inputs/legacy
         merge-multiple: false
-    - name: 準備 Artifact 上傳器
-      shell: bash
-      run: npm install --prefix .github/actions/fr-dynamic-crawl --no-save --ignore-scripts @actions/artifact@2.3.2
     - name: 單店動態領取、處理、持久化成果
       env:
         FOODRADAR_CATALOG_429_RETRIES: '5'
