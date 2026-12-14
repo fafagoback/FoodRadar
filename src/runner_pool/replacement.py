@@ -215,7 +215,7 @@ class Worker:
         proofs=[];rtts=[]
         for i in range(3):
             nonce=uuid.uuid4().hex;before=time.monotonic()
-            reply=self.node.call("slot_probe",{"nonce":nonce},timeout=15 if i==0 else 6)
+            reply=self.node.call("slot_probe",{"nonce":nonce},timeout=20 if i==0 else 6)
             if reply.get("terminal"):return False
             if reply["nonce"]!=nonce or not self.node.direct_live(0):raise ValueError("not direct")
             proofs.append(reply["proof"]);rtts.append((time.monotonic()-before)*1000)
