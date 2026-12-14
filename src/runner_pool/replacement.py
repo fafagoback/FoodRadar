@@ -40,7 +40,16 @@ class Registry:
         self.pool=pool;self.offline_seconds=offline_seconds;self.lock=threading.RLock()
         self.active={};self.highest={};self.proofs={};self.last={};self.finished=set()
         self.history=[];self.revoked=[];self.peak=0;self.draining=False
+        # Keep cooldown and hard stop in the existing SQLite checkpoint, so a
+        # coordinator recovery wave cannot discard upstream rate restrictions.
         self.rate_states={}
+        if pool.phase=="crawl":
+            with pool.lock:
+                row=pool.db.execute("SELECT value FROM meta WHERE key='crawl_rate_states'").fetchone()
+                if row:
+                    for slot,state in json.loads(row[0]).items():
+                        remaining=max(0.,state.pop("until_wall")-time.time())
+                        self.rate_states[int(slot)]={**state,"until":time.monotonic()+remaining}
         from .telemetry import Telemetry
         self.telemetry=Telemetry()
     def begin_drain(self):
@@ -105,6 +114,11 @@ class Registry:
                            "legacy_throttles":max(prior.get("legacy_throttles",0),count),
                            "blocked":bool(prior.get("blocked") or blocked)}
                     self.rate_states[slot]=prior
+                    with self.pool.lock:
+                        saved={str(k):{**{n:v for n,v in st.items() if n!="until"},
+                                      "until_wall":time.time()+max(0.,st["until"]-time.monotonic())}
+                               for k,st in self.rate_states.items()}
+                        self.pool.db.execute("INSERT OR REPLACE INTO meta(key,value) VALUES('crawl_rate_states',?)",(json.dumps(saved),))
                 if not prior:return {}
                 return {**{k:v for k,v in prior.items() if k!="until"},
                         "remaining_seconds":max(0.,prior["until"]-now)}

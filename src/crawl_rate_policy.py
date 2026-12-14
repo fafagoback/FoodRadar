@@ -24,6 +24,10 @@ class TieredRatePolicy:
         self.legacy = (limiter.min_interval, limiter.max_interval)
         self.local = threading.local()
         self.original_snapshot = limiter.snapshot
+        self.hard_stopped = limiter.access_stopped
+        self.recycle = threading.Event()
+        self.recycle_enabled = config.get("restart_on_rate_drop") is True and publish is not None
+        self.start_at_legacy = config.get("start_at_legacy") is True
         self.publish = publish
         self.epoch = 0
         self.stage = 0
@@ -31,7 +35,9 @@ class TieredRatePolicy:
         inherited = inherited or {}
         with limiter.condition:
             # Unknown previous physical-worker state is never reset to 11.
-            self.stage = int(inherited.get("stage", 2 if replacement else 0))
+            self.stage = int(inherited.get("stage", 2 if replacement or self.start_at_legacy else 0))
+            if self.start_at_legacy:
+                self.stage = 2
             if self.stage not in (0, 1, 2):
                 raise ValueError("Invalid inherited rate stage")
             if replacement and self.stage == 0:
@@ -46,6 +52,7 @@ class TieredRatePolicy:
                 limiter.cooldown_scheduled_seconds += wait
             if inherited.get("blocked"):
                 limiter._access_stopped.set()
+        limiter.access_stopped = lambda: self.hard_stopped() or self.recycle.is_set()
         limiter.wait = self.wait
         limiter.record_success = self.record_success
         limiter.trigger_backoff = self.trigger_backoff
@@ -117,7 +124,7 @@ class TieredRatePolicy:
         return {"stage": self.stage, "interval_seconds": l.current_interval,
                 "remaining_seconds": max(0., l.pause_until-time.monotonic()),
                 "legacy_throttles": self.legacy_throttles,
-                "blocked": l.access_stopped()}
+                "blocked": self.hard_stopped()}
 
     def state(self):
         with self.limiter.condition:
@@ -141,19 +148,22 @@ class TieredRatePolicy:
                     self.legacy_throttles += 1
                     l.current_interval = min(2., max(.65, round(l.current_interval*1.6,3)))
             seconds = max(self.minimum_cooldown, min(120., max(0., float(backoff_seconds))),
+                          min(480., 120. * 2**(min(self.legacy_throttles, 3)-1)) if self.legacy_throttles else 0.,
                           float(retry_after or 0), float(getattr(self.local, "retry_after", None) or 0))
             new_until = max(l.pause_until, now + seconds)
             l.cooldown_scheduled_seconds += max(0., new_until - max(now, l.pause_until))
             l.pause_until = new_until
             if self.legacy_throttles >= 3:
                 l._access_stopped.set()
+            elif distinct and self.recycle_enabled and not self.hard_stopped():
+                self.recycle.set()
             state = self._state_locked()
             l.condition.notify_all()
             print("API_RATE_LIMIT=" + json.dumps({
                 "reason": reason, "cooldown_seconds": seconds,
                 "interval_seconds": l.current_interval, "throttle_events": l.throttle_events,
                 "distinct_episode": distinct, "rate_stage": self.stage+1,
-                "blocked": state["blocked"]}), flush=True)
+                "blocked": state["blocked"], "restart_requested": self.should_recycle()}), flush=True)
         # Never hold the admission lock while performing a coordinator RPC.
         if self.publish is not None:
             try:
@@ -161,13 +171,18 @@ class TieredRatePolicy:
             except Exception as exc:
                 print("API_RATE_STATE_PUBLISH_FAILED=" + type(exc).__name__, flush=True)
 
+    def should_recycle(self):
+        return self.recycle.is_set() and not self.hard_stopped()
+
     def snapshot(self):
         result = self.original_snapshot()
         with self.limiter.condition:
             result.update(rate_stage=self.stage+1, rate_policy="tiered",
                           target_req_s=self.rates[self.stage] if self.stage<2 else
                           round(1/(self.limiter.current_interval+(self.limiter.max_interval-self.limiter.min_interval)/2),3),
-                          legacy_throttles=self.legacy_throttles)
+                          legacy_throttles=self.legacy_throttles,
+                          restart_requested=self.should_recycle(),
+                          hard_access_stopped=self.hard_stopped())
         return result
 
 

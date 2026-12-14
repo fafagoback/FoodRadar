@@ -34,6 +34,7 @@ def run(config,index,discovery_file):
     artifact_wave=wave*1000+generation if os.getenv("FR_RUNNER_POOL_REPLACEMENT")=="1" else wave
     transport=TransportPool();ip=public_ip();last=time.monotonic()
     global_limiter.stop_on_access_rejection=True
+    policy=None
     rate_config=config.get("crawl_rate")
     if config.get("project")=="frt" and rate_config:
         from crawl_rate_policy import install
@@ -67,6 +68,11 @@ def run(config,index,discovery_file):
                                                     "helper_submit": helper_submit})
             if result.get('success') is not True or result.get('error') or result.get('catalog_partial') is True or (result.get('metadata_attempts') or 0) > 1:
                 print('FR_STORE_CAPTURE='+json.dumps({'store_uuid':sid,'name':discovered[sid].get('name',''),'store_url':discovered[sid].get('store_url',''),'error':result.get('error'),'metadata_attempts':result.get('metadata_attempts'),'catalog_partial':result.get('catalog_partial',False),'catalog_partial_reasons':result.get('catalog_partial_reasons',[]),'success':result.get('success') is True},ensure_ascii=False),flush=True)
+            # A planned worker recycle must not turn interrupted catalog data
+            # into a completed store or consume its retry budget.
+            if policy is not None and global_limiter.access_stopped() is True and (
+                    result.get("success") is not True or result.get("catalog_partial") is True):
+                raise RuntimeError("worker interrupted before complete store")
             # HTTP retry budget is exhausted inside fetch_store_raw. Preserve
             # the actual failure and HTTP bodies rather than re-crawling it.
             if result.get("success") is not True:
@@ -154,8 +160,27 @@ def run(config,index,discovery_file):
             retire_worker=lambda:global_limiter.access_stopped() is True or bool(getattr(getattr(queue,'_rpc_client',None),'wave_draining',False)),
             progress_pulse=(lambda leases:queue.pulse(index,owner,local_done={l['sid']:l['token'] for l in leases},outcomes={l['sid']:l.get('crawl_success') for l in leases}))
             if os.getenv('FR_QUEUE_BACKEND')=='runner' else None)
+        if policy is not None and policy.should_recycle():
+            # execute() has drained all tasks, released interrupted leases and
+            # durably confirmed the final artifact. Persist the last cooldown
+            # (including late responses) before requesting a fresh process.
+            from human_report import diagnostic
+            try:
+                policy.publish(policy.state())
+            except Exception:
+                # Fail closed: if the coordinator cannot acknowledge the rate
+                # state, do not let the successor start before the old deadline.
+                while global_limiter.cooldown_remaining()>0:
+                    time.sleep(min(5.,global_limiter.cooldown_remaining()))
+                raise
+            queue._rpc_client.complete_worker()
+            diagnostic("WORKER_RATE_RECYCLE","已保存成果及降速冷卻狀態；結束本工作機，由替補機接續，冷卻期限不重置。")
+            raise RuntimeError("Planned worker recycle after rate reduction; cooldown retained")
         if global_limiter.access_stopped() is True:
             from human_report import diagnostic
+            if policy is not None:
+                if policy.publish is not None:
+                    policy.publish(policy.state())
             diagnostic("WORKER_ACCESS_STOPPED","上游拒絕存取；已停止此機 API 請求，保留已完成成果並釋出未完成任務。")
         if os.getenv('FR_RUNNER_POOL_REPLACEMENT')=='1':queue._rpc_client.complete_worker()
         return report

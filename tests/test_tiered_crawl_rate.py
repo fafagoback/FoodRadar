@@ -8,9 +8,9 @@ from crawl_rate_policy import install
 CFG={"initial_req_s":11,"fallback_req_s":8,"cooldown_seconds":75}
 
 class TieredRateTests(unittest.TestCase):
-    def setup_policy(self,**kwargs):
+    def setup_policy(self,config=None,**kwargs):
         l=AdaptiveRateLimiter()
-        p=install(l,CFG,**kwargs)
+        p=install(l,config or CFG,**kwargs)
         return l,p
     def test_rate_stages_cooldown_and_no_recovery(self):
         l,p=self.setup_policy()
@@ -70,6 +70,33 @@ class TieredRateTests(unittest.TestCase):
             p.remember_response(Response())
             l.trigger_backoff(15)
             self.assertEqual(l.pause_until,280)
+    def test_recycle_preserves_cooldown_and_stops_admission(self):
+        states=[]
+        cfg={**CFG,"restart_on_rate_drop":True,"start_at_legacy":True}
+        l,p=self.setup_policy(config=cfg,publish=states.append)
+        self.assertEqual(p.stage,2)
+        l.wait()
+        l.trigger_backoff(15,retry_after=180)
+        self.assertTrue(p.should_recycle())
+        self.assertTrue(l.access_stopped())
+        self.assertFalse(p.state()["blocked"])
+        self.assertGreater(states[-1]["remaining_seconds"],179)
+        with self.assertRaises(RuntimeError):l.wait()
+        successor,q=self.setup_policy(config=cfg,publish=states.append,inherited=p.state(),replacement=True)
+        self.assertFalse(q.should_recycle())
+        self.assertFalse(successor.access_stopped())
+        self.assertGreater(successor.cooldown_remaining(),179)
+        self.assertEqual(successor.current_interval,.65)
+        self.assertEqual(q.legacy_throttles,1)
+
+    def test_hard_stop_never_requests_recycle(self):
+        cfg={**CFG,"restart_on_rate_drop":True,"start_at_legacy":True}
+        l,p=self.setup_policy(config=cfg,publish=lambda state:None,
+                              inherited={"stage":2,"legacy_throttles":2,"interval_seconds":1.04})
+        l.trigger_backoff(15)
+        self.assertTrue(p.state()["blocked"])
+        self.assertFalse(p.should_recycle())
+
     def test_other_limiter_unchanged(self):
         l,p=self.setup_policy()
         original=AdaptiveRateLimiter()
@@ -111,6 +138,10 @@ class TieredRateTests(unittest.TestCase):
                 third=admit(1,3)
                 self.assertTrue(call(third,"crawl_rate_state",{})["blocked"])
                 self.assertEqual(call(two,"crawl_rate_state",{}),{})
+                fresh=Registry(pool)
+                self.assertTrue(fresh.rate_states[1]["blocked"])
+                self.assertGreater(fresh.rate_states[1]["until"]-__import__("time").monotonic(),119)
+                self.assertNotIn(2,fresh.rate_states)
             finally:
                 pool.db.close()
 
