@@ -52,10 +52,21 @@ class TieredRateTests(unittest.TestCase):
         self.assertGreater(l.cooldown_remaining(),149)
         l,p=self.setup_policy(replacement=True)
         self.assertEqual(p.stage,2)
-        self.assertGreater(l.cooldown_remaining(),74)
+        self.assertEqual(l.cooldown_remaining(),0)
         l,p=self.setup_policy(inherited={"stage":2,"blocked":True},replacement=True)
         self.assertTrue(l.access_stopped())
         with self.assertRaises(RuntimeError):l.wait()
+    def test_equal_initial_rate_skips_duplicate_stage(self):
+        l,p=self.setup_policy(config={**CFG,"initial_req_s":8})
+        self.assertEqual(p.stage,1)
+        self.assertEqual(l.current_interval,.125)
+        l.trigger_backoff(15)
+        self.assertEqual(p.stage,2)
+        self.assertEqual(l.current_interval,.18)
+    def test_replacement_only_waits_remaining_cooldown(self):
+        l,p=self.setup_policy(inherited={"stage":1,"remaining_seconds":5},replacement=True)
+        self.assertGreater(l.cooldown_remaining(),4)
+        self.assertLessEqual(l.cooldown_remaining(),5)
     def test_persistent_final_stage_stops(self):
         l,p=self.setup_policy(inherited={"stage":2})
         for epoch in range(3):
