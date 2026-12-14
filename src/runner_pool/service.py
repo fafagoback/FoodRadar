@@ -113,6 +113,24 @@ def startup_failed_slots(rows, snapshot):
             if status == "completed" and conclusion in ("failure", "timed_out")}
 
 
+def startup_handoff_slots(phase, rows, snapshot, workers, *, frt=False):
+    """Only pre-admission startup failures trigger early coordinator handoff.
+
+    Preserve the existing DB threshold. For FRT crawl, require all logical
+    slots' first physical workers to fail and no worker ever admitted in
+    this wave. API throttling occurs after admission and cannot trigger it.
+    """
+    if phase == "db":
+        failed = startup_failed_slots(rows, snapshot)
+        return failed if len(failed) >= min(3, workers) else set()
+    if phase != "crawl" or not frt:
+        return set()
+    first = {(slot, gen): result for (slot, gen), result in rows.items()
+             if gen == 1 and 1 <= slot <= workers}
+    failed = startup_failed_slots(first, snapshot)
+    return failed if failed == set(range(1, workers+1)) else set()
+
+
 def run_replacement(phase,pool,prefix,run_id,attempt,workers,deadline_seconds):
     from .replacement import Coordinator,mark_empty,mark_wave_stop,identity as physical_identity
     generations=int(os.environ["FR_RUNNER_POOL_GENERATIONS"])
@@ -168,21 +186,20 @@ def run_replacement(phase,pool,prefix,run_id,attempt,workers,deadline_seconds):
                     _,gen=physical_identity(physical)
                     if rows.get((slot,gen),("", ""))[0]=="completed":
                         c.registry.retire(slot,gen,"worker job terminated")
-                # A DB wave with several distinct failed slots and no admitted
-                # worker is likely a coordinator-wide connectivity failure.
-                # Stop admission, persist the existing pool, and let the workflow
-                # start its fresh coordinator/recovery wave. Never spend all
-                # replacement generations on one unreachable server.
-                if phase=="db" and not final_saved and not draining and not c.registry.terminal():
+                # Startup-wide infrastructure failure: freeze admission,
+                # preserve SQLite state, and use the existing recovery wave.
+                if not final_saved and not draining and not c.registry.terminal():
                     with c.registry.lock:
-                        failed_slots=startup_failed_slots(rows,c.registry.snapshot())
-                        if len(failed_slots)>=min(3,workers):
+                        failed_slots=startup_handoff_slots(
+                            phase,rows,c.registry.snapshot(),workers,
+                            frt=os.environ.get("GITHUB_REPOSITORY")=="fafagoback/FoodRadar-TW")
+                        if failed_slots:
                             c.registry.begin_drain()
                             draining=True
                     if draining:
                         mark_wave_stop(prefix,"drain")
-                        diagnostic("RUNNER_POOL_STARTUP_HANDOFF="+json.dumps({"failed_slots":sorted(failed_slots)}),
-                                   "多個 DB 工作槽啟動失敗且尚未有工作機連線，停止本輪補機並保存工作池，交由新中央伺服器接手。")
+                        diagnostic("RUNNER_POOL_STARTUP_HANDOFF="+json.dumps({"phase":phase,"failed_slots":sorted(failed_slots)}),
+                                   "工作池啟動失敗且尚未有工作機連線，停止本輪補機並保存工作池，交由新中央伺服器接手。")
                         continue
                 if len(rows)==workers*generations and all(v[0]=="completed" for v in rows.values()):
                     # A last submission can commit while GitHub job status is queried.
