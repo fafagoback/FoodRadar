@@ -84,6 +84,61 @@ class LiveArtifactTest(unittest.TestCase):
             self.assertEqual(call.call_count,1)
             task=next(saved.rglob("task.json"))
             self.assertFalse(json.loads(task.read_text())["store"]["success"])
+    def test_rate_recycle_commits_complete_and_releases_interrupted_store(self):
+        from menu_core import AdaptiveRateLimiter
+        from types import SimpleNamespace
+        run="100";sha="a"*40;epoch="abcdef0123456789"
+        other="ffffffff-ffff-4fff-8fff-ffffffffffff"
+        ids=[SID,other]
+        env={"GITHUB_RUN_ID":run,"GITHUB_SHA":sha,"GITHUB_RUN_ATTEMPT":"1",
+             "FR_CRAWL_WAVE":"0","FR_RUNNER_POOL_GENERATION":"1",
+             "FR_QUEUE_BACKEND":"runner","FR_RUNNER_POOL_REPLACEMENT":"1"}
+        with tempfile.TemporaryDirectory() as tmp,patch.dict(os.environ,env):
+            root=Path(tmp);saved=root/"saved";saved.mkdir()
+            pool=FixturePool(ids,run,sha,epoch)
+            states=[];done=[]
+            def post(op,args):
+                self.assertEqual(op,"crawl_rate_state")
+                if args:states.append(dict(args["state"]))
+                return {}
+            def complete_worker():
+                self.assertEqual(set(pool.done),{SID})
+                self.assertEqual(pool.pending,[other])
+                self.assertFalse(pool.running)
+                self.assertGreater(states[-1]["remaining_seconds"],100)
+                done.append(True)
+            pool._rpc_client=SimpleNamespace(replacement=True,post=post,complete_worker=complete_worker,wave_draining=False)
+            pool.pulse=lambda *args,**kwargs:pool.status()
+            def release(index,owner,sid,token):
+                with pool.lock:
+                    lease=pool.running.pop(sid)
+                    self.assertEqual(lease["token"],token)
+                    pool.pending.append(sid)
+            pool.release_store=release
+            limiter=AdaptiveRateLimiter()
+            fetched=threading.Event()
+            def fetch(item,raw,**kw):
+                sid=item["store_uuid"]
+                if sid==SID:
+                    path=raw/"stores/a.body";path.parent.mkdir(parents=True);path.write_bytes(b'{"data":{"title":"fixture"}}')
+                    fetched.set()
+                    return {"store_uuid":sid,"store_url":"https://www.ubereats.com/tw/store/a/"+sid,"success":True,"response_path":"stores/a.body","catalog_complete":True,"catalog_section_count":0,"catalog_sections_finished":0,"catalog_responses":[]}
+                self.assertTrue(fetched.wait(2))
+                limiter.trigger_backoff(15,retry_after=180)
+                return {"store_uuid":sid,"success":False,"error":"HTTP 429"}
+            def store_artifact(op,name,target):
+                shutil.copytree(target,saved/name);return {"id":1}
+            cfg={"project":"frt","crawl_rate":{"initial_req_s":11,"fallback_req_s":8,"cooldown_seconds":75,
+                    "start_at_legacy":True,"restart_on_rate_drop":True}}
+            shared={"stores":[{"store_uuid":sid} for sid in ids],"source_sha":sha}
+            with patch.object(crawl,"ROOT",root),patch.object(crawl,"shared_identity",return_value=(shared,epoch,ids)),patch.object(crawl,"runtime_queue",return_value=pool),patch.object(crawl,"public_ip",return_value="fixture"),patch.object(crawl,"fetch_store_raw",side_effect=fetch),patch.object(crawl,"artifact",side_effect=store_artifact),patch.object(crawl,"global_limiter",limiter):
+                with self.assertRaisesRegex(RuntimeError,"Planned worker recycle"):
+                    crawl.run(cfg,0,root/"roster.json")
+            self.assertEqual(done,[True])
+            self.assertEqual(len(list(saved.rglob("task.json"))),1)
+            self.assertEqual(states[-1]["stage"],2)
+            self.assertFalse(states[-1]["blocked"])
+
     def test_crawl_checkpoint_to_local_db_to_merge(self):
         run=os.environ.get("GITHUB_RUN_ID","100")
         sha=os.environ.get("GITHUB_SHA","a"*40);epoch="abcdef0123456789"
