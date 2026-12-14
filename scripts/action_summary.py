@@ -57,9 +57,12 @@ def replacement_counts(jobs):
         recovery, slot, generation = match.groups()
         slot, generation = int(slot), int(generation)
         steps = job.get("steps") or []
-        ran = any(s.get("name") == "動態工作機（失敗即紅叉）" and
+        ran = any(s.get("name") in ("動態工作機（失敗即紅叉）", "動態工作機（失敗時自動替補）") and
                   s.get("conclusion") == "success" for s in steps)
-        slots.setdefault((recovery or "", slot), []).append((generation, job.get("conclusion"), ran))
+        conclusion = job.get("conclusion")
+        if conclusion == "success" and any(s.get("conclusion") == "failure" for s in steps):
+            conclusion = "failure"
+        slots.setdefault((recovery or "", slot), []).append((generation, conclusion, ran))
     failed = recovered = 0
     for attempts in slots.values():
         failed += sum(status == "failure" for _, status, _ in attempts)
@@ -170,7 +173,7 @@ def main(kind):
         ingest = os.environ.get("INGEST_RESULT")
         m = read("action-reports/metrics/shard-reconciliation.json")
         add("分工抓取", crawl_result(shard, ingest, m))
-        add("工作機原始狀態（含替補前失敗）", result(shard))
+        add("工作機分工最終狀態", result(ingest) if os.environ.get("GITHUB_REPOSITORY") == "fafagoback/FoodRadar-TW" else result(shard))
         counts = crawl_job_counts() if os.environ.get("GH_TOKEN") else None
         if counts is not None:
             failed, recovered = counts
@@ -247,7 +250,10 @@ def main(kind):
             "未完成可確認的資料更新")
         add("網站部署結果", "等待 DB16 驗證及網站 02 部署" if raw_only else
             "尚待網站部署" if succeeded else "本次無法宣稱網站部署成功")
-        messages.append("原始工作機紅叉保留；最終流程以 Raw、DB 發布及網站驗收為準。")
+        if os.environ.get("GITHUB_REPOSITORY") == "fafagoback/FoodRadar-TW":
+            messages.append("個別工作機失敗僅記錄及自動替補；01 成功以 DB 正式發布與 02 成功觸發為準。")
+        else:
+            messages.append("原始工作機紅叉保留；最終流程以 Raw、DB 發布及網站驗收為準。")
     elif kind == "pages":
         deploy = os.environ.get("DEPLOY_RESULT")
         add("資料更新確認", "使用既有已驗證資料" if os.environ.get("GATE_RESULT") == "skipped"
