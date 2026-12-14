@@ -113,18 +113,12 @@ def startup_failed_slots(rows, snapshot):
             if status == "completed" and conclusion in ("failure", "timed_out")}
 
 
-def startup_handoff_slots(phase, rows, snapshot, workers, *, frt=False):
-    """Only pre-admission startup failures trigger early coordinator handoff.
-
-    Preserve the existing DB threshold. For FRT crawl, require all logical
-    slots' first physical workers to fail and no worker ever admitted in
-    this wave. API throttling occurs after admission and cannot trigger it.
+def startup_handoff_slots(rows, snapshot, workers):
+    """One policy for every crawl/DB coordinator: all first-generation
+    workers failed, and no worker has ever been admitted in this wave.
+    Later-generation failures and post-admission API errors cannot trigger
+    this startup recovery.
     """
-    if phase == "db":
-        failed = startup_failed_slots(rows, snapshot)
-        return failed if len(failed) >= min(3, workers) else set()
-    if phase != "crawl" or not frt:
-        return set()
     first = {(slot, gen): result for (slot, gen), result in rows.items()
              if gen == 1 and 1 <= slot <= workers}
     failed = startup_failed_slots(first, snapshot)
@@ -188,12 +182,9 @@ def run_replacement(phase,pool,prefix,run_id,attempt,workers,deadline_seconds):
                         c.registry.retire(slot,gen,"worker job terminated")
                 # Startup-wide infrastructure failure: freeze admission,
                 # preserve SQLite state, and use the existing recovery wave.
-                frt_crawl=phase=="crawl" and os.environ.get("GITHUB_REPOSITORY")=="fafagoback/FoodRadar-TW"
-                if rows and (phase=="db" or frt_crawl) and not final_saved and not draining and not c.registry.terminal():
+                if rows and not final_saved and not draining and not c.registry.terminal():
                     with c.registry.lock:
-                        failed_slots=startup_handoff_slots(
-                            phase,rows,c.registry.snapshot(),workers,
-                            frt=os.environ.get("GITHUB_REPOSITORY")=="fafagoback/FoodRadar-TW")
+                        failed_slots=startup_handoff_slots(rows,c.registry.snapshot(),workers)
                         if failed_slots:
                             c.registry.begin_drain()
                             draining=True

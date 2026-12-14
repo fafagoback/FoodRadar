@@ -60,47 +60,51 @@ class ProductionReplacementTests(unittest.TestCase):
         self.assertEqual(startup_failed_slots(rows,{"active":{4:4},"history":[]}),set())
         self.assertEqual(startup_failed_slots(rows,{"active":{},"history":[{"slot":4}]}),set())
 
-    def test_frt_crawl_startup_handoff_requires_all_first_slots_and_zero_admissions(self):
+    def test_shared_startup_handoff_requires_all_first_slots_and_zero_admissions(self):
         from runner_pool.service import startup_handoff_slots
         empty={"active":{},"history":[]}
         all_failed={(slot,1):("completed","failure") for slot in range(1,16)}
-        self.assertEqual(startup_handoff_slots("crawl",all_failed,empty,15,frt=True),set(range(1,16)))
+        self.assertEqual(startup_handoff_slots(all_failed,empty,15),set(range(1,16)))
         fourteen={key:val for key,val in all_failed.items() if key!=(15,1)}
         fourteen[(15,2)]=("completed","failure")
-        self.assertEqual(startup_handoff_slots("crawl",fourteen,empty,15,frt=True),set())
-        self.assertEqual(startup_handoff_slots("crawl",all_failed,{"history":[{"slot":1}],"active":{}},15,frt=True),set())
-        self.assertEqual(startup_handoff_slots("crawl",all_failed,{"history":[],"active":{1:1}},15,frt=True),set())
-        self.assertEqual(startup_handoff_slots("crawl",all_failed,empty,15),set())
-        first_running={**all_failed,(15,1):("in_progress","")}
-        self.assertEqual(startup_handoff_slots("crawl",first_running,empty,15,frt=True),set())
-        three={(slot,1):("completed","failure") for slot in range(1,4)}
-        self.assertEqual(startup_handoff_slots("db",three,empty,15),{1,2,3})
+        self.assertEqual(startup_handoff_slots(fourteen,empty,15),set())
+        self.assertEqual(startup_handoff_slots(all_failed,{"history":[{"slot":1}],"active":{}},15),set())
+        self.assertEqual(startup_handoff_slots(all_failed,{"history":[],"active":{1:1}},15),set())
+        self.assertEqual(startup_handoff_slots({**all_failed,(15,1):("in_progress","")},empty,15),set())
+        self.assertEqual(startup_handoff_slots({(slot,1):("completed","failure") for slot in range(1,4)},empty,15),set())
+        self.assertEqual(startup_handoff_slots({**all_failed,(15,1):("completed","timed_out")},empty,15),set(range(1,16)))
+        self.assertEqual(startup_handoff_slots({**all_failed,(15,1):("completed","success")},empty,15),set())
 
-    def test_frt_crawl_all_first_slots_failed_saves_and_drains(self):
+    def test_shared_all_first_slots_failed_saves_and_drains(self):
         from runner_pool.service import run_replacement
         from unittest.mock import Mock
-        pool=Mock()
-        pool.status.return_value={"pending":53732}
-        pool.report_snapshot.return_value=({"pending":53732},{"success":0,"failed_capture":0,"unknown":0})
-        coordinator=Mock()
-        coordinator.registry.snapshot.return_value={"active":{},"history":[],"finished":[]}
-        coordinator.registry.lock=__import__("threading").RLock()
-        coordinator.registry.terminal.return_value=False
-        rows={(slot,1):("completed","failure") for slot in range(1,16)}
-        env={"GITHUB_REPOSITORY":"fafagoback/FoodRadar-TW","GITHUB_RUN_ATTEMPT":"1",
-             "FR_CRAWL_WAVE":"0","FR_RUNNER_POOL_GENERATIONS":"16","FR_RUNNER_POOL_JOB_PREFIX":"爬蟲工作機 "}
-        with patch.dict(os.environ,env), \
-             patch("runner_pool.replacement.Coordinator",return_value=coordinator), \
-             patch("runner_pool.replacement.mark_wave_stop") as mark, \
-             patch("runner_pool.service.replacement_jobs",return_value=rows), \
-             patch("runner_pool.service.time.monotonic",return_value=100), \
-             patch("runner_pool.service.save") as save, \
-             patch("runner_pool.service.diagnostic"):
-            run_replacement("crawl",pool,"prefix","123",1,15,21000)
-        coordinator.registry.begin_drain.assert_called_once()
-        mark.assert_called_once_with("prefix","drain")
-        save.assert_called_once_with(pool,"prefix","checkpoint-000001")
-        coordinator.close.assert_called_once()
+        import threading
+        for project in ("FoodRadar","FoodRadar-TW"):
+            for phase in ("crawl","db"):
+                with self.subTest(project=project,phase=phase):
+                    pool=Mock()
+                    pool.status.return_value={"pending":53732}
+                    pool.report_snapshot.return_value=({"pending":53732},{"success":0,"failed_capture":0,"unknown":0})
+                    coordinator=Mock()
+                    coordinator.registry.snapshot.return_value={"active":{},"history":[],"finished":[]}
+                    coordinator.registry.lock=threading.RLock()
+                    coordinator.registry.terminal.return_value=False
+                    rows={(slot,1):("completed","failure") for slot in range(1,16)}
+                    env={"GITHUB_REPOSITORY":"fafagoback/"+project,"GITHUB_RUN_ATTEMPT":"1",
+                         "FR_CRAWL_WAVE":"0","FR_DB_WAVE":"0","FR_RUNNER_POOL_GENERATIONS":"16",
+                         "FR_RUNNER_POOL_JOB_PREFIX":"worker "}
+                    with patch.dict(os.environ,env), \
+                         patch("runner_pool.replacement.Coordinator",return_value=coordinator), \
+                         patch("runner_pool.replacement.mark_wave_stop") as mark, \
+                         patch("runner_pool.service.replacement_jobs",return_value=rows), \
+                         patch("runner_pool.service.time.monotonic",return_value=100), \
+                         patch("runner_pool.service.save") as save, \
+                         patch("runner_pool.service.diagnostic"):
+                        run_replacement(phase,pool,"prefix","123",1,15,21000)
+                    coordinator.registry.begin_drain.assert_called_once()
+                    mark.assert_called_once_with("prefix","drain")
+                    save.assert_called_once_with(pool,"prefix","checkpoint-000001")
+                    coordinator.close.assert_called_once()
 
     def test_job_status_ignores_other_stage(self):
         from types import SimpleNamespace
