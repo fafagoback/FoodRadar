@@ -59,11 +59,17 @@ class RunnerPoolWorkflowTests(unittest.TestCase):
         self.assertEqual(len(chain["jobs"]),16)
         for i in range(1,17):
             a=chain["jobs"][f"attempt_{i}"]
-            self.assertNotIn("continue-on-error",a)
+            self.assertEqual(a["continue-on-error"],"${{ github.repository == 'fafagoback/FoodRadar-TW' }}")
+            retry=next(step for step in a["steps"] if step.get("id")=="retry")
+            self.assertIn("failure()",retry["if"])
+            self.assertIn('echo "retry=false"',retry["run"])
+            self.assertIn("ATTEMPT_FAILED",retry["env"])
             self.assertEqual(a["env"]["FR_RUNNER_POOL_GENERATION"],str(i))
             if i>1:
                 self.assertEqual(a["needs"],f"attempt_{i-1}")
                 self.assertIn("result == 'failure'",a["if"])
+                self.assertIn("result == 'success'",a["if"])
+                self.assertIn("outputs.retry != 'false'",a["if"])
                 self.assertIn("!cancelled()",a["if"])
             self.assertIn("fr-pool-worker",str(a["steps"]))
         action=yaml.load((root/".github/actions/fr-pool-worker/action.yml").read_text(),Loader=yaml.BaseLoader)

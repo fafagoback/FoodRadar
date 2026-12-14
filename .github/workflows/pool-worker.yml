@@ -34,6 +34,7 @@ jobs:
   attempt_1:
     name: 第 1 台
     runs-on: ubuntu-latest
+    continue-on-error: ${{ github.repository == 'fafagoback/FoodRadar-TW' }}
     timeout-minutes: 350
     permissions:
       actions: read
@@ -88,7 +89,7 @@ jobs:
       - name: 使用固定 FR 核心
         if: ${{ steps.gate.outputs.active == 'true' && github.repository == 'fafagoback/FoodRadar-TW' }}
         run: python3 frt/bootstrap.py
-      - name: 動態工作機（失敗即紅叉）
+      - name: 動態工作機（失敗時自動替補）
         if: ${{ steps.gate.outputs.active == 'true' }}
         uses: ./.github/actions/fr-pool-worker
         with:
@@ -101,10 +102,14 @@ jobs:
           has_legacy_index: ${{ inputs.has_legacy_index }}
       - name: 失敗後判斷是否仍需替補
         id: retry
-        if: ${{ !cancelled() && failure() }}
+        if: ${{ !cancelled() && (failure() || github.repository == 'fafagoback/FoodRadar-TW') }}
         env:
           PHASE: ${{ inputs.phase }}
+          ATTEMPT_FAILED: ${{ failure() }}
         run: |
+          if [[ "$ATTEMPT_FAILED" != true ]]; then echo "retry=false" >> "$GITHUB_OUTPUT"; exit 0; fi
+          echo '::warning::工作機執行失敗；依持久化工作池判斷是否啟動替補。'
+          echo '工作機本次嘗試失敗，最終結果以工作池及發布為準。' >> "$GITHUB_STEP_SUMMARY"
           prefix="fr-runner-pool-${PHASE}-a${GITHUB_RUN_ATTEMPT}-w${FR_DB_WAVE}"
           count=0
           for label in empty drain; do
@@ -126,8 +131,9 @@ jobs:
   attempt_2:
     name: 第 2 台
     needs: attempt_1
-    if: ${{ !cancelled() && needs.attempt_1.result == 'failure' && needs.attempt_1.outputs.retry != 'false' }}
+    if: ${{ !cancelled() && (needs.attempt_1.result == 'failure' || (github.repository == 'fafagoback/FoodRadar-TW' && needs.attempt_1.result == 'success' && needs.attempt_1.outputs.retry != 'false')) && needs.attempt_1.outputs.retry != 'false' }}
     runs-on: ubuntu-latest
+    continue-on-error: ${{ github.repository == 'fafagoback/FoodRadar-TW' }}
     timeout-minutes: 350
     permissions:
       actions: read
@@ -182,7 +188,7 @@ jobs:
       - name: 使用固定 FR 核心
         if: ${{ steps.gate.outputs.active == 'true' && github.repository == 'fafagoback/FoodRadar-TW' }}
         run: python3 frt/bootstrap.py
-      - name: 動態工作機（失敗即紅叉）
+      - name: 動態工作機（失敗時自動替補）
         if: ${{ steps.gate.outputs.active == 'true' }}
         uses: ./.github/actions/fr-pool-worker
         with:
@@ -195,10 +201,14 @@ jobs:
           has_legacy_index: ${{ inputs.has_legacy_index }}
       - name: 失敗後判斷是否仍需替補
         id: retry
-        if: ${{ !cancelled() && failure() }}
+        if: ${{ !cancelled() && (failure() || github.repository == 'fafagoback/FoodRadar-TW') }}
         env:
           PHASE: ${{ inputs.phase }}
+          ATTEMPT_FAILED: ${{ failure() }}
         run: |
+          if [[ "$ATTEMPT_FAILED" != true ]]; then echo "retry=false" >> "$GITHUB_OUTPUT"; exit 0; fi
+          echo '::warning::工作機執行失敗；依持久化工作池判斷是否啟動替補。'
+          echo '工作機本次嘗試失敗，最終結果以工作池及發布為準。' >> "$GITHUB_STEP_SUMMARY"
           prefix="fr-runner-pool-${PHASE}-a${GITHUB_RUN_ATTEMPT}-w${FR_DB_WAVE}"
           count=0
           for label in empty drain; do
@@ -220,8 +230,9 @@ jobs:
   attempt_3:
     name: 第 3 台
     needs: attempt_2
-    if: ${{ !cancelled() && needs.attempt_2.result == 'failure' && needs.attempt_2.outputs.retry != 'false' }}
+    if: ${{ !cancelled() && (needs.attempt_2.result == 'failure' || (github.repository == 'fafagoback/FoodRadar-TW' && needs.attempt_2.result == 'success' && needs.attempt_2.outputs.retry != 'false')) && needs.attempt_2.outputs.retry != 'false' }}
     runs-on: ubuntu-latest
+    continue-on-error: ${{ github.repository == 'fafagoback/FoodRadar-TW' }}
     timeout-minutes: 350
     permissions:
       actions: read
@@ -276,7 +287,7 @@ jobs:
       - name: 使用固定 FR 核心
         if: ${{ steps.gate.outputs.active == 'true' && github.repository == 'fafagoback/FoodRadar-TW' }}
         run: python3 frt/bootstrap.py
-      - name: 動態工作機（失敗即紅叉）
+      - name: 動態工作機（失敗時自動替補）
         if: ${{ steps.gate.outputs.active == 'true' }}
         uses: ./.github/actions/fr-pool-worker
         with:
@@ -289,10 +300,14 @@ jobs:
           has_legacy_index: ${{ inputs.has_legacy_index }}
       - name: 失敗後判斷是否仍需替補
         id: retry
-        if: ${{ !cancelled() && failure() }}
+        if: ${{ !cancelled() && (failure() || github.repository == 'fafagoback/FoodRadar-TW') }}
         env:
           PHASE: ${{ inputs.phase }}
+          ATTEMPT_FAILED: ${{ failure() }}
         run: |
+          if [[ "$ATTEMPT_FAILED" != true ]]; then echo "retry=false" >> "$GITHUB_OUTPUT"; exit 0; fi
+          echo '::warning::工作機執行失敗；依持久化工作池判斷是否啟動替補。'
+          echo '工作機本次嘗試失敗，最終結果以工作池及發布為準。' >> "$GITHUB_STEP_SUMMARY"
           prefix="fr-runner-pool-${PHASE}-a${GITHUB_RUN_ATTEMPT}-w${FR_DB_WAVE}"
           count=0
           for label in empty drain; do
@@ -314,8 +329,9 @@ jobs:
   attempt_4:
     name: 第 4 台
     needs: attempt_3
-    if: ${{ !cancelled() && needs.attempt_3.result == 'failure' && needs.attempt_3.outputs.retry != 'false' }}
+    if: ${{ !cancelled() && (needs.attempt_3.result == 'failure' || (github.repository == 'fafagoback/FoodRadar-TW' && needs.attempt_3.result == 'success' && needs.attempt_3.outputs.retry != 'false')) && needs.attempt_3.outputs.retry != 'false' }}
     runs-on: ubuntu-latest
+    continue-on-error: ${{ github.repository == 'fafagoback/FoodRadar-TW' }}
     timeout-minutes: 350
     permissions:
       actions: read
@@ -370,7 +386,7 @@ jobs:
       - name: 使用固定 FR 核心
         if: ${{ steps.gate.outputs.active == 'true' && github.repository == 'fafagoback/FoodRadar-TW' }}
         run: python3 frt/bootstrap.py
-      - name: 動態工作機（失敗即紅叉）
+      - name: 動態工作機（失敗時自動替補）
         if: ${{ steps.gate.outputs.active == 'true' }}
         uses: ./.github/actions/fr-pool-worker
         with:
@@ -383,10 +399,14 @@ jobs:
           has_legacy_index: ${{ inputs.has_legacy_index }}
       - name: 失敗後判斷是否仍需替補
         id: retry
-        if: ${{ !cancelled() && failure() }}
+        if: ${{ !cancelled() && (failure() || github.repository == 'fafagoback/FoodRadar-TW') }}
         env:
           PHASE: ${{ inputs.phase }}
+          ATTEMPT_FAILED: ${{ failure() }}
         run: |
+          if [[ "$ATTEMPT_FAILED" != true ]]; then echo "retry=false" >> "$GITHUB_OUTPUT"; exit 0; fi
+          echo '::warning::工作機執行失敗；依持久化工作池判斷是否啟動替補。'
+          echo '工作機本次嘗試失敗，最終結果以工作池及發布為準。' >> "$GITHUB_STEP_SUMMARY"
           prefix="fr-runner-pool-${PHASE}-a${GITHUB_RUN_ATTEMPT}-w${FR_DB_WAVE}"
           count=0
           for label in empty drain; do
@@ -408,8 +428,9 @@ jobs:
   attempt_5:
     name: 第 5 台
     needs: attempt_4
-    if: ${{ !cancelled() && needs.attempt_4.result == 'failure' && needs.attempt_4.outputs.retry != 'false' }}
+    if: ${{ !cancelled() && (needs.attempt_4.result == 'failure' || (github.repository == 'fafagoback/FoodRadar-TW' && needs.attempt_4.result == 'success' && needs.attempt_4.outputs.retry != 'false')) && needs.attempt_4.outputs.retry != 'false' }}
     runs-on: ubuntu-latest
+    continue-on-error: ${{ github.repository == 'fafagoback/FoodRadar-TW' }}
     timeout-minutes: 350
     permissions:
       actions: read
@@ -464,7 +485,7 @@ jobs:
       - name: 使用固定 FR 核心
         if: ${{ steps.gate.outputs.active == 'true' && github.repository == 'fafagoback/FoodRadar-TW' }}
         run: python3 frt/bootstrap.py
-      - name: 動態工作機（失敗即紅叉）
+      - name: 動態工作機（失敗時自動替補）
         if: ${{ steps.gate.outputs.active == 'true' }}
         uses: ./.github/actions/fr-pool-worker
         with:
@@ -477,10 +498,14 @@ jobs:
           has_legacy_index: ${{ inputs.has_legacy_index }}
       - name: 失敗後判斷是否仍需替補
         id: retry
-        if: ${{ !cancelled() && failure() }}
+        if: ${{ !cancelled() && (failure() || github.repository == 'fafagoback/FoodRadar-TW') }}
         env:
           PHASE: ${{ inputs.phase }}
+          ATTEMPT_FAILED: ${{ failure() }}
         run: |
+          if [[ "$ATTEMPT_FAILED" != true ]]; then echo "retry=false" >> "$GITHUB_OUTPUT"; exit 0; fi
+          echo '::warning::工作機執行失敗；依持久化工作池判斷是否啟動替補。'
+          echo '工作機本次嘗試失敗，最終結果以工作池及發布為準。' >> "$GITHUB_STEP_SUMMARY"
           prefix="fr-runner-pool-${PHASE}-a${GITHUB_RUN_ATTEMPT}-w${FR_DB_WAVE}"
           count=0
           for label in empty drain; do
@@ -502,8 +527,9 @@ jobs:
   attempt_6:
     name: 第 6 台
     needs: attempt_5
-    if: ${{ !cancelled() && needs.attempt_5.result == 'failure' && needs.attempt_5.outputs.retry != 'false' }}
+    if: ${{ !cancelled() && (needs.attempt_5.result == 'failure' || (github.repository == 'fafagoback/FoodRadar-TW' && needs.attempt_5.result == 'success' && needs.attempt_5.outputs.retry != 'false')) && needs.attempt_5.outputs.retry != 'false' }}
     runs-on: ubuntu-latest
+    continue-on-error: ${{ github.repository == 'fafagoback/FoodRadar-TW' }}
     timeout-minutes: 350
     permissions:
       actions: read
@@ -558,7 +584,7 @@ jobs:
       - name: 使用固定 FR 核心
         if: ${{ steps.gate.outputs.active == 'true' && github.repository == 'fafagoback/FoodRadar-TW' }}
         run: python3 frt/bootstrap.py
-      - name: 動態工作機（失敗即紅叉）
+      - name: 動態工作機（失敗時自動替補）
         if: ${{ steps.gate.outputs.active == 'true' }}
         uses: ./.github/actions/fr-pool-worker
         with:
@@ -571,10 +597,14 @@ jobs:
           has_legacy_index: ${{ inputs.has_legacy_index }}
       - name: 失敗後判斷是否仍需替補
         id: retry
-        if: ${{ !cancelled() && failure() }}
+        if: ${{ !cancelled() && (failure() || github.repository == 'fafagoback/FoodRadar-TW') }}
         env:
           PHASE: ${{ inputs.phase }}
+          ATTEMPT_FAILED: ${{ failure() }}
         run: |
+          if [[ "$ATTEMPT_FAILED" != true ]]; then echo "retry=false" >> "$GITHUB_OUTPUT"; exit 0; fi
+          echo '::warning::工作機執行失敗；依持久化工作池判斷是否啟動替補。'
+          echo '工作機本次嘗試失敗，最終結果以工作池及發布為準。' >> "$GITHUB_STEP_SUMMARY"
           prefix="fr-runner-pool-${PHASE}-a${GITHUB_RUN_ATTEMPT}-w${FR_DB_WAVE}"
           count=0
           for label in empty drain; do
@@ -596,8 +626,9 @@ jobs:
   attempt_7:
     name: 第 7 台
     needs: attempt_6
-    if: ${{ !cancelled() && needs.attempt_6.result == 'failure' && needs.attempt_6.outputs.retry != 'false' }}
+    if: ${{ !cancelled() && (needs.attempt_6.result == 'failure' || (github.repository == 'fafagoback/FoodRadar-TW' && needs.attempt_6.result == 'success' && needs.attempt_6.outputs.retry != 'false')) && needs.attempt_6.outputs.retry != 'false' }}
     runs-on: ubuntu-latest
+    continue-on-error: ${{ github.repository == 'fafagoback/FoodRadar-TW' }}
     timeout-minutes: 350
     permissions:
       actions: read
@@ -652,7 +683,7 @@ jobs:
       - name: 使用固定 FR 核心
         if: ${{ steps.gate.outputs.active == 'true' && github.repository == 'fafagoback/FoodRadar-TW' }}
         run: python3 frt/bootstrap.py
-      - name: 動態工作機（失敗即紅叉）
+      - name: 動態工作機（失敗時自動替補）
         if: ${{ steps.gate.outputs.active == 'true' }}
         uses: ./.github/actions/fr-pool-worker
         with:
@@ -665,10 +696,14 @@ jobs:
           has_legacy_index: ${{ inputs.has_legacy_index }}
       - name: 失敗後判斷是否仍需替補
         id: retry
-        if: ${{ !cancelled() && failure() }}
+        if: ${{ !cancelled() && (failure() || github.repository == 'fafagoback/FoodRadar-TW') }}
         env:
           PHASE: ${{ inputs.phase }}
+          ATTEMPT_FAILED: ${{ failure() }}
         run: |
+          if [[ "$ATTEMPT_FAILED" != true ]]; then echo "retry=false" >> "$GITHUB_OUTPUT"; exit 0; fi
+          echo '::warning::工作機執行失敗；依持久化工作池判斷是否啟動替補。'
+          echo '工作機本次嘗試失敗，最終結果以工作池及發布為準。' >> "$GITHUB_STEP_SUMMARY"
           prefix="fr-runner-pool-${PHASE}-a${GITHUB_RUN_ATTEMPT}-w${FR_DB_WAVE}"
           count=0
           for label in empty drain; do
@@ -690,8 +725,9 @@ jobs:
   attempt_8:
     name: 第 8 台
     needs: attempt_7
-    if: ${{ !cancelled() && needs.attempt_7.result == 'failure' && needs.attempt_7.outputs.retry != 'false' }}
+    if: ${{ !cancelled() && (needs.attempt_7.result == 'failure' || (github.repository == 'fafagoback/FoodRadar-TW' && needs.attempt_7.result == 'success' && needs.attempt_7.outputs.retry != 'false')) && needs.attempt_7.outputs.retry != 'false' }}
     runs-on: ubuntu-latest
+    continue-on-error: ${{ github.repository == 'fafagoback/FoodRadar-TW' }}
     timeout-minutes: 350
     permissions:
       actions: read
@@ -746,7 +782,7 @@ jobs:
       - name: 使用固定 FR 核心
         if: ${{ steps.gate.outputs.active == 'true' && github.repository == 'fafagoback/FoodRadar-TW' }}
         run: python3 frt/bootstrap.py
-      - name: 動態工作機（失敗即紅叉）
+      - name: 動態工作機（失敗時自動替補）
         if: ${{ steps.gate.outputs.active == 'true' }}
         uses: ./.github/actions/fr-pool-worker
         with:
@@ -759,10 +795,14 @@ jobs:
           has_legacy_index: ${{ inputs.has_legacy_index }}
       - name: 失敗後判斷是否仍需替補
         id: retry
-        if: ${{ !cancelled() && failure() }}
+        if: ${{ !cancelled() && (failure() || github.repository == 'fafagoback/FoodRadar-TW') }}
         env:
           PHASE: ${{ inputs.phase }}
+          ATTEMPT_FAILED: ${{ failure() }}
         run: |
+          if [[ "$ATTEMPT_FAILED" != true ]]; then echo "retry=false" >> "$GITHUB_OUTPUT"; exit 0; fi
+          echo '::warning::工作機執行失敗；依持久化工作池判斷是否啟動替補。'
+          echo '工作機本次嘗試失敗，最終結果以工作池及發布為準。' >> "$GITHUB_STEP_SUMMARY"
           prefix="fr-runner-pool-${PHASE}-a${GITHUB_RUN_ATTEMPT}-w${FR_DB_WAVE}"
           count=0
           for label in empty drain; do
@@ -784,8 +824,9 @@ jobs:
   attempt_9:
     name: 第 9 台
     needs: attempt_8
-    if: ${{ !cancelled() && needs.attempt_8.result == 'failure' && needs.attempt_8.outputs.retry != 'false' }}
+    if: ${{ !cancelled() && (needs.attempt_8.result == 'failure' || (github.repository == 'fafagoback/FoodRadar-TW' && needs.attempt_8.result == 'success' && needs.attempt_8.outputs.retry != 'false')) && needs.attempt_8.outputs.retry != 'false' }}
     runs-on: ubuntu-latest
+    continue-on-error: ${{ github.repository == 'fafagoback/FoodRadar-TW' }}
     timeout-minutes: 350
     permissions:
       actions: read
@@ -840,7 +881,7 @@ jobs:
       - name: 使用固定 FR 核心
         if: ${{ steps.gate.outputs.active == 'true' && github.repository == 'fafagoback/FoodRadar-TW' }}
         run: python3 frt/bootstrap.py
-      - name: 動態工作機（失敗即紅叉）
+      - name: 動態工作機（失敗時自動替補）
         if: ${{ steps.gate.outputs.active == 'true' }}
         uses: ./.github/actions/fr-pool-worker
         with:
@@ -853,10 +894,14 @@ jobs:
           has_legacy_index: ${{ inputs.has_legacy_index }}
       - name: 失敗後判斷是否仍需替補
         id: retry
-        if: ${{ !cancelled() && failure() }}
+        if: ${{ !cancelled() && (failure() || github.repository == 'fafagoback/FoodRadar-TW') }}
         env:
           PHASE: ${{ inputs.phase }}
+          ATTEMPT_FAILED: ${{ failure() }}
         run: |
+          if [[ "$ATTEMPT_FAILED" != true ]]; then echo "retry=false" >> "$GITHUB_OUTPUT"; exit 0; fi
+          echo '::warning::工作機執行失敗；依持久化工作池判斷是否啟動替補。'
+          echo '工作機本次嘗試失敗，最終結果以工作池及發布為準。' >> "$GITHUB_STEP_SUMMARY"
           prefix="fr-runner-pool-${PHASE}-a${GITHUB_RUN_ATTEMPT}-w${FR_DB_WAVE}"
           count=0
           for label in empty drain; do
@@ -878,8 +923,9 @@ jobs:
   attempt_10:
     name: 第 10 台
     needs: attempt_9
-    if: ${{ !cancelled() && needs.attempt_9.result == 'failure' && needs.attempt_9.outputs.retry != 'false' }}
+    if: ${{ !cancelled() && (needs.attempt_9.result == 'failure' || (github.repository == 'fafagoback/FoodRadar-TW' && needs.attempt_9.result == 'success' && needs.attempt_9.outputs.retry != 'false')) && needs.attempt_9.outputs.retry != 'false' }}
     runs-on: ubuntu-latest
+    continue-on-error: ${{ github.repository == 'fafagoback/FoodRadar-TW' }}
     timeout-minutes: 350
     permissions:
       actions: read
@@ -934,7 +980,7 @@ jobs:
       - name: 使用固定 FR 核心
         if: ${{ steps.gate.outputs.active == 'true' && github.repository == 'fafagoback/FoodRadar-TW' }}
         run: python3 frt/bootstrap.py
-      - name: 動態工作機（失敗即紅叉）
+      - name: 動態工作機（失敗時自動替補）
         if: ${{ steps.gate.outputs.active == 'true' }}
         uses: ./.github/actions/fr-pool-worker
         with:
@@ -947,10 +993,14 @@ jobs:
           has_legacy_index: ${{ inputs.has_legacy_index }}
       - name: 失敗後判斷是否仍需替補
         id: retry
-        if: ${{ !cancelled() && failure() }}
+        if: ${{ !cancelled() && (failure() || github.repository == 'fafagoback/FoodRadar-TW') }}
         env:
           PHASE: ${{ inputs.phase }}
+          ATTEMPT_FAILED: ${{ failure() }}
         run: |
+          if [[ "$ATTEMPT_FAILED" != true ]]; then echo "retry=false" >> "$GITHUB_OUTPUT"; exit 0; fi
+          echo '::warning::工作機執行失敗；依持久化工作池判斷是否啟動替補。'
+          echo '工作機本次嘗試失敗，最終結果以工作池及發布為準。' >> "$GITHUB_STEP_SUMMARY"
           prefix="fr-runner-pool-${PHASE}-a${GITHUB_RUN_ATTEMPT}-w${FR_DB_WAVE}"
           count=0
           for label in empty drain; do
@@ -972,8 +1022,9 @@ jobs:
   attempt_11:
     name: 第 11 台
     needs: attempt_10
-    if: ${{ !cancelled() && needs.attempt_10.result == 'failure' && needs.attempt_10.outputs.retry != 'false' }}
+    if: ${{ !cancelled() && (needs.attempt_10.result == 'failure' || (github.repository == 'fafagoback/FoodRadar-TW' && needs.attempt_10.result == 'success' && needs.attempt_10.outputs.retry != 'false')) && needs.attempt_10.outputs.retry != 'false' }}
     runs-on: ubuntu-latest
+    continue-on-error: ${{ github.repository == 'fafagoback/FoodRadar-TW' }}
     timeout-minutes: 350
     permissions:
       actions: read
@@ -1028,7 +1079,7 @@ jobs:
       - name: 使用固定 FR 核心
         if: ${{ steps.gate.outputs.active == 'true' && github.repository == 'fafagoback/FoodRadar-TW' }}
         run: python3 frt/bootstrap.py
-      - name: 動態工作機（失敗即紅叉）
+      - name: 動態工作機（失敗時自動替補）
         if: ${{ steps.gate.outputs.active == 'true' }}
         uses: ./.github/actions/fr-pool-worker
         with:
@@ -1041,10 +1092,14 @@ jobs:
           has_legacy_index: ${{ inputs.has_legacy_index }}
       - name: 失敗後判斷是否仍需替補
         id: retry
-        if: ${{ !cancelled() && failure() }}
+        if: ${{ !cancelled() && (failure() || github.repository == 'fafagoback/FoodRadar-TW') }}
         env:
           PHASE: ${{ inputs.phase }}
+          ATTEMPT_FAILED: ${{ failure() }}
         run: |
+          if [[ "$ATTEMPT_FAILED" != true ]]; then echo "retry=false" >> "$GITHUB_OUTPUT"; exit 0; fi
+          echo '::warning::工作機執行失敗；依持久化工作池判斷是否啟動替補。'
+          echo '工作機本次嘗試失敗，最終結果以工作池及發布為準。' >> "$GITHUB_STEP_SUMMARY"
           prefix="fr-runner-pool-${PHASE}-a${GITHUB_RUN_ATTEMPT}-w${FR_DB_WAVE}"
           count=0
           for label in empty drain; do
@@ -1066,8 +1121,9 @@ jobs:
   attempt_12:
     name: 第 12 台
     needs: attempt_11
-    if: ${{ !cancelled() && needs.attempt_11.result == 'failure' && needs.attempt_11.outputs.retry != 'false' }}
+    if: ${{ !cancelled() && (needs.attempt_11.result == 'failure' || (github.repository == 'fafagoback/FoodRadar-TW' && needs.attempt_11.result == 'success' && needs.attempt_11.outputs.retry != 'false')) && needs.attempt_11.outputs.retry != 'false' }}
     runs-on: ubuntu-latest
+    continue-on-error: ${{ github.repository == 'fafagoback/FoodRadar-TW' }}
     timeout-minutes: 350
     permissions:
       actions: read
@@ -1122,7 +1178,7 @@ jobs:
       - name: 使用固定 FR 核心
         if: ${{ steps.gate.outputs.active == 'true' && github.repository == 'fafagoback/FoodRadar-TW' }}
         run: python3 frt/bootstrap.py
-      - name: 動態工作機（失敗即紅叉）
+      - name: 動態工作機（失敗時自動替補）
         if: ${{ steps.gate.outputs.active == 'true' }}
         uses: ./.github/actions/fr-pool-worker
         with:
@@ -1135,10 +1191,14 @@ jobs:
           has_legacy_index: ${{ inputs.has_legacy_index }}
       - name: 失敗後判斷是否仍需替補
         id: retry
-        if: ${{ !cancelled() && failure() }}
+        if: ${{ !cancelled() && (failure() || github.repository == 'fafagoback/FoodRadar-TW') }}
         env:
           PHASE: ${{ inputs.phase }}
+          ATTEMPT_FAILED: ${{ failure() }}
         run: |
+          if [[ "$ATTEMPT_FAILED" != true ]]; then echo "retry=false" >> "$GITHUB_OUTPUT"; exit 0; fi
+          echo '::warning::工作機執行失敗；依持久化工作池判斷是否啟動替補。'
+          echo '工作機本次嘗試失敗，最終結果以工作池及發布為準。' >> "$GITHUB_STEP_SUMMARY"
           prefix="fr-runner-pool-${PHASE}-a${GITHUB_RUN_ATTEMPT}-w${FR_DB_WAVE}"
           count=0
           for label in empty drain; do
@@ -1160,8 +1220,9 @@ jobs:
   attempt_13:
     name: 第 13 台
     needs: attempt_12
-    if: ${{ !cancelled() && needs.attempt_12.result == 'failure' && needs.attempt_12.outputs.retry != 'false' }}
+    if: ${{ !cancelled() && (needs.attempt_12.result == 'failure' || (github.repository == 'fafagoback/FoodRadar-TW' && needs.attempt_12.result == 'success' && needs.attempt_12.outputs.retry != 'false')) && needs.attempt_12.outputs.retry != 'false' }}
     runs-on: ubuntu-latest
+    continue-on-error: ${{ github.repository == 'fafagoback/FoodRadar-TW' }}
     timeout-minutes: 350
     permissions:
       actions: read
@@ -1216,7 +1277,7 @@ jobs:
       - name: 使用固定 FR 核心
         if: ${{ steps.gate.outputs.active == 'true' && github.repository == 'fafagoback/FoodRadar-TW' }}
         run: python3 frt/bootstrap.py
-      - name: 動態工作機（失敗即紅叉）
+      - name: 動態工作機（失敗時自動替補）
         if: ${{ steps.gate.outputs.active == 'true' }}
         uses: ./.github/actions/fr-pool-worker
         with:
@@ -1229,10 +1290,14 @@ jobs:
           has_legacy_index: ${{ inputs.has_legacy_index }}
       - name: 失敗後判斷是否仍需替補
         id: retry
-        if: ${{ !cancelled() && failure() }}
+        if: ${{ !cancelled() && (failure() || github.repository == 'fafagoback/FoodRadar-TW') }}
         env:
           PHASE: ${{ inputs.phase }}
+          ATTEMPT_FAILED: ${{ failure() }}
         run: |
+          if [[ "$ATTEMPT_FAILED" != true ]]; then echo "retry=false" >> "$GITHUB_OUTPUT"; exit 0; fi
+          echo '::warning::工作機執行失敗；依持久化工作池判斷是否啟動替補。'
+          echo '工作機本次嘗試失敗，最終結果以工作池及發布為準。' >> "$GITHUB_STEP_SUMMARY"
           prefix="fr-runner-pool-${PHASE}-a${GITHUB_RUN_ATTEMPT}-w${FR_DB_WAVE}"
           count=0
           for label in empty drain; do
@@ -1254,8 +1319,9 @@ jobs:
   attempt_14:
     name: 第 14 台
     needs: attempt_13
-    if: ${{ !cancelled() && needs.attempt_13.result == 'failure' && needs.attempt_13.outputs.retry != 'false' }}
+    if: ${{ !cancelled() && (needs.attempt_13.result == 'failure' || (github.repository == 'fafagoback/FoodRadar-TW' && needs.attempt_13.result == 'success' && needs.attempt_13.outputs.retry != 'false')) && needs.attempt_13.outputs.retry != 'false' }}
     runs-on: ubuntu-latest
+    continue-on-error: ${{ github.repository == 'fafagoback/FoodRadar-TW' }}
     timeout-minutes: 350
     permissions:
       actions: read
@@ -1310,7 +1376,7 @@ jobs:
       - name: 使用固定 FR 核心
         if: ${{ steps.gate.outputs.active == 'true' && github.repository == 'fafagoback/FoodRadar-TW' }}
         run: python3 frt/bootstrap.py
-      - name: 動態工作機（失敗即紅叉）
+      - name: 動態工作機（失敗時自動替補）
         if: ${{ steps.gate.outputs.active == 'true' }}
         uses: ./.github/actions/fr-pool-worker
         with:
@@ -1323,10 +1389,14 @@ jobs:
           has_legacy_index: ${{ inputs.has_legacy_index }}
       - name: 失敗後判斷是否仍需替補
         id: retry
-        if: ${{ !cancelled() && failure() }}
+        if: ${{ !cancelled() && (failure() || github.repository == 'fafagoback/FoodRadar-TW') }}
         env:
           PHASE: ${{ inputs.phase }}
+          ATTEMPT_FAILED: ${{ failure() }}
         run: |
+          if [[ "$ATTEMPT_FAILED" != true ]]; then echo "retry=false" >> "$GITHUB_OUTPUT"; exit 0; fi
+          echo '::warning::工作機執行失敗；依持久化工作池判斷是否啟動替補。'
+          echo '工作機本次嘗試失敗，最終結果以工作池及發布為準。' >> "$GITHUB_STEP_SUMMARY"
           prefix="fr-runner-pool-${PHASE}-a${GITHUB_RUN_ATTEMPT}-w${FR_DB_WAVE}"
           count=0
           for label in empty drain; do
@@ -1348,8 +1418,9 @@ jobs:
   attempt_15:
     name: 第 15 台
     needs: attempt_14
-    if: ${{ !cancelled() && needs.attempt_14.result == 'failure' && needs.attempt_14.outputs.retry != 'false' }}
+    if: ${{ !cancelled() && (needs.attempt_14.result == 'failure' || (github.repository == 'fafagoback/FoodRadar-TW' && needs.attempt_14.result == 'success' && needs.attempt_14.outputs.retry != 'false')) && needs.attempt_14.outputs.retry != 'false' }}
     runs-on: ubuntu-latest
+    continue-on-error: ${{ github.repository == 'fafagoback/FoodRadar-TW' }}
     timeout-minutes: 350
     permissions:
       actions: read
@@ -1404,7 +1475,7 @@ jobs:
       - name: 使用固定 FR 核心
         if: ${{ steps.gate.outputs.active == 'true' && github.repository == 'fafagoback/FoodRadar-TW' }}
         run: python3 frt/bootstrap.py
-      - name: 動態工作機（失敗即紅叉）
+      - name: 動態工作機（失敗時自動替補）
         if: ${{ steps.gate.outputs.active == 'true' }}
         uses: ./.github/actions/fr-pool-worker
         with:
@@ -1417,10 +1488,14 @@ jobs:
           has_legacy_index: ${{ inputs.has_legacy_index }}
       - name: 失敗後判斷是否仍需替補
         id: retry
-        if: ${{ !cancelled() && failure() }}
+        if: ${{ !cancelled() && (failure() || github.repository == 'fafagoback/FoodRadar-TW') }}
         env:
           PHASE: ${{ inputs.phase }}
+          ATTEMPT_FAILED: ${{ failure() }}
         run: |
+          if [[ "$ATTEMPT_FAILED" != true ]]; then echo "retry=false" >> "$GITHUB_OUTPUT"; exit 0; fi
+          echo '::warning::工作機執行失敗；依持久化工作池判斷是否啟動替補。'
+          echo '工作機本次嘗試失敗，最終結果以工作池及發布為準。' >> "$GITHUB_STEP_SUMMARY"
           prefix="fr-runner-pool-${PHASE}-a${GITHUB_RUN_ATTEMPT}-w${FR_DB_WAVE}"
           count=0
           for label in empty drain; do
@@ -1442,8 +1517,9 @@ jobs:
   attempt_16:
     name: 第 16 台
     needs: attempt_15
-    if: ${{ !cancelled() && needs.attempt_15.result == 'failure' && needs.attempt_15.outputs.retry != 'false' }}
+    if: ${{ !cancelled() && (needs.attempt_15.result == 'failure' || (github.repository == 'fafagoback/FoodRadar-TW' && needs.attempt_15.result == 'success' && needs.attempt_15.outputs.retry != 'false')) && needs.attempt_15.outputs.retry != 'false' }}
     runs-on: ubuntu-latest
+    continue-on-error: ${{ github.repository == 'fafagoback/FoodRadar-TW' }}
     timeout-minutes: 350
     permissions:
       actions: read
@@ -1498,7 +1574,7 @@ jobs:
       - name: 使用固定 FR 核心
         if: ${{ steps.gate.outputs.active == 'true' && github.repository == 'fafagoback/FoodRadar-TW' }}
         run: python3 frt/bootstrap.py
-      - name: 動態工作機（失敗即紅叉）
+      - name: 動態工作機（失敗時自動替補）
         if: ${{ steps.gate.outputs.active == 'true' }}
         uses: ./.github/actions/fr-pool-worker
         with:
@@ -1511,10 +1587,14 @@ jobs:
           has_legacy_index: ${{ inputs.has_legacy_index }}
       - name: 失敗後判斷是否仍需替補
         id: retry
-        if: ${{ !cancelled() && failure() }}
+        if: ${{ !cancelled() && (failure() || github.repository == 'fafagoback/FoodRadar-TW') }}
         env:
           PHASE: ${{ inputs.phase }}
+          ATTEMPT_FAILED: ${{ failure() }}
         run: |
+          if [[ "$ATTEMPT_FAILED" != true ]]; then echo "retry=false" >> "$GITHUB_OUTPUT"; exit 0; fi
+          echo '::warning::工作機執行失敗；依持久化工作池判斷是否啟動替補。'
+          echo '工作機本次嘗試失敗，最終結果以工作池及發布為準。' >> "$GITHUB_STEP_SUMMARY"
           prefix="fr-runner-pool-${PHASE}-a${GITHUB_RUN_ATTEMPT}-w${FR_DB_WAVE}"
           count=0
           for label in empty drain; do

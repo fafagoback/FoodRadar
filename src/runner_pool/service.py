@@ -94,7 +94,7 @@ def terminal_jobs(prefix,expected_workers):
 def replacement_jobs(prefix):
     if not prefix or not os.environ.get("GH_TOKEN"):raise RuntimeError("Missing replacement job prefix/token")
     path=f"repos/{os.environ['GITHUB_REPOSITORY']}/actions/runs/{os.environ['GITHUB_RUN_ID']}/jobs?filter=latest&per_page=100"
-    p=subprocess.run(["gh","api",path,"--paginate","--jq",".jobs[] | [.name,.status,.conclusion] | @tsv"],capture_output=True,text=True,timeout=30)
+    p=subprocess.run(["gh","api",path,"--paginate","--jq",".jobs[] | [.name,.status,(if .conclusion == \"success\" and any(.steps[]?; .conclusion == \"failure\") then \"failure\" else .conclusion end)] | @tsv"],capture_output=True,text=True,timeout=30)
     if p.returncode:raise RuntimeError("Worker job status query failed")
     import re
     rows={}
