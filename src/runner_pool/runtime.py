@@ -173,7 +173,7 @@ class RunnerRpcClient:
                 before=self.node.retries
                 try:
                     if not self.rpc_ready:
-                        self.node.call("hello",{"pool_run_id":self.run,"pool_attempt":self.attempt},timeout=90)
+                        self.node.call("hello",{"pool_run_id":self.run,"pool_attempt":self.attempt},timeout=20)
                         print("RUNNER_POOL_ROUTE_READY="+json.dumps({"peer":self.peer,"direct":self.node.direct_live(0),"relay_received":self.node.relay_received}),flush=True)
                     result=self.node.call(op,payload,rid=rid.bytes,timeout=15 if self.replacement is not None else 30)
                     self.rpc_ready=True
