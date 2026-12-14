@@ -105,7 +105,7 @@ jobs:
         if: ${{ !cancelled() && (failure() || github.repository == 'fafagoback/FoodRadar-TW') }}
         env:
           PHASE: ${{ inputs.phase }}
-          ATTEMPT_FAILED: ${{ failure() }}
+          ATTEMPT_FAILED: ${{ job.status == 'failure' }}
         run: |
           if [[ "$ATTEMPT_FAILED" != true ]]; then echo "retry=false" >> "$GITHUB_OUTPUT"; exit 0; fi
           echo '::warning::工作機執行失敗；依持久化工作池判斷是否啟動替補。'
@@ -204,7 +204,7 @@ jobs:
         if: ${{ !cancelled() && (failure() || github.repository == 'fafagoback/FoodRadar-TW') }}
         env:
           PHASE: ${{ inputs.phase }}
-          ATTEMPT_FAILED: ${{ failure() }}
+          ATTEMPT_FAILED: ${{ job.status == 'failure' }}
         run: |
           if [[ "$ATTEMPT_FAILED" != true ]]; then echo "retry=false" >> "$GITHUB_OUTPUT"; exit 0; fi
           echo '::warning::工作機執行失敗；依持久化工作池判斷是否啟動替補。'
@@ -303,7 +303,7 @@ jobs:
         if: ${{ !cancelled() && (failure() || github.repository == 'fafagoback/FoodRadar-TW') }}
         env:
           PHASE: ${{ inputs.phase }}
-          ATTEMPT_FAILED: ${{ failure() }}
+          ATTEMPT_FAILED: ${{ job.status == 'failure' }}
         run: |
           if [[ "$ATTEMPT_FAILED" != true ]]; then echo "retry=false" >> "$GITHUB_OUTPUT"; exit 0; fi
           echo '::warning::工作機執行失敗；依持久化工作池判斷是否啟動替補。'
@@ -402,7 +402,7 @@ jobs:
         if: ${{ !cancelled() && (failure() || github.repository == 'fafagoback/FoodRadar-TW') }}
         env:
           PHASE: ${{ inputs.phase }}
-          ATTEMPT_FAILED: ${{ failure() }}
+          ATTEMPT_FAILED: ${{ job.status == 'failure' }}
         run: |
           if [[ "$ATTEMPT_FAILED" != true ]]; then echo "retry=false" >> "$GITHUB_OUTPUT"; exit 0; fi
           echo '::warning::工作機執行失敗；依持久化工作池判斷是否啟動替補。'
@@ -501,7 +501,7 @@ jobs:
         if: ${{ !cancelled() && (failure() || github.repository == 'fafagoback/FoodRadar-TW') }}
         env:
           PHASE: ${{ inputs.phase }}
-          ATTEMPT_FAILED: ${{ failure() }}
+          ATTEMPT_FAILED: ${{ job.status == 'failure' }}
         run: |
           if [[ "$ATTEMPT_FAILED" != true ]]; then echo "retry=false" >> "$GITHUB_OUTPUT"; exit 0; fi
           echo '::warning::工作機執行失敗；依持久化工作池判斷是否啟動替補。'
@@ -600,7 +600,7 @@ jobs:
         if: ${{ !cancelled() && (failure() || github.repository == 'fafagoback/FoodRadar-TW') }}
         env:
           PHASE: ${{ inputs.phase }}
-          ATTEMPT_FAILED: ${{ failure() }}
+          ATTEMPT_FAILED: ${{ job.status == 'failure' }}
         run: |
           if [[ "$ATTEMPT_FAILED" != true ]]; then echo "retry=false" >> "$GITHUB_OUTPUT"; exit 0; fi
           echo '::warning::工作機執行失敗；依持久化工作池判斷是否啟動替補。'
@@ -699,7 +699,7 @@ jobs:
         if: ${{ !cancelled() && (failure() || github.repository == 'fafagoback/FoodRadar-TW') }}
         env:
           PHASE: ${{ inputs.phase }}
-          ATTEMPT_FAILED: ${{ failure() }}
+          ATTEMPT_FAILED: ${{ job.status == 'failure' }}
         run: |
           if [[ "$ATTEMPT_FAILED" != true ]]; then echo "retry=false" >> "$GITHUB_OUTPUT"; exit 0; fi
           echo '::warning::工作機執行失敗；依持久化工作池判斷是否啟動替補。'
@@ -798,7 +798,7 @@ jobs:
         if: ${{ !cancelled() && (failure() || github.repository == 'fafagoback/FoodRadar-TW') }}
         env:
           PHASE: ${{ inputs.phase }}
-          ATTEMPT_FAILED: ${{ failure() }}
+          ATTEMPT_FAILED: ${{ job.status == 'failure' }}
         run: |
           if [[ "$ATTEMPT_FAILED" != true ]]; then echo "retry=false" >> "$GITHUB_OUTPUT"; exit 0; fi
           echo '::warning::工作機執行失敗；依持久化工作池判斷是否啟動替補。'
@@ -897,7 +897,7 @@ jobs:
         if: ${{ !cancelled() && (failure() || github.repository == 'fafagoback/FoodRadar-TW') }}
         env:
           PHASE: ${{ inputs.phase }}
-          ATTEMPT_FAILED: ${{ failure() }}
+          ATTEMPT_FAILED: ${{ job.status == 'failure' }}
         run: |
           if [[ "$ATTEMPT_FAILED" != true ]]; then echo "retry=false" >> "$GITHUB_OUTPUT"; exit 0; fi
           echo '::warning::工作機執行失敗；依持久化工作池判斷是否啟動替補。'
@@ -996,7 +996,7 @@ jobs:
         if: ${{ !cancelled() && (failure() || github.repository == 'fafagoback/FoodRadar-TW') }}
         env:
           PHASE: ${{ inputs.phase }}
-          ATTEMPT_FAILED: ${{ failure() }}
+          ATTEMPT_FAILED: ${{ job.status == 'failure' }}
         run: |
           if [[ "$ATTEMPT_FAILED" != true ]]; then echo "retry=false" >> "$GITHUB_OUTPUT"; exit 0; fi
           echo '::warning::工作機執行失敗；依持久化工作池判斷是否啟動替補。'
@@ -1095,7 +1095,7 @@ jobs:
         if: ${{ !cancelled() && (failure() || github.repository == 'fafagoback/FoodRadar-TW') }}
         env:
           PHASE: ${{ inputs.phase }}
-          ATTEMPT_FAILED: ${{ failure() }}
+          ATTEMPT_FAILED: ${{ job.status == 'failure' }}
         run: |
           if [[ "$ATTEMPT_FAILED" != true ]]; then echo "retry=false" >> "$GITHUB_OUTPUT"; exit 0; fi
           echo '::warning::工作機執行失敗；依持久化工作池判斷是否啟動替補。'
@@ -1194,7 +1194,7 @@ jobs:
         if: ${{ !cancelled() && (failure() || github.repository == 'fafagoback/FoodRadar-TW') }}
         env:
           PHASE: ${{ inputs.phase }}
-          ATTEMPT_FAILED: ${{ failure() }}
+          ATTEMPT_FAILED: ${{ job.status == 'failure' }}
         run: |
           if [[ "$ATTEMPT_FAILED" != true ]]; then echo "retry=false" >> "$GITHUB_OUTPUT"; exit 0; fi
           echo '::warning::工作機執行失敗；依持久化工作池判斷是否啟動替補。'
@@ -1293,7 +1293,7 @@ jobs:
         if: ${{ !cancelled() && (failure() || github.repository == 'fafagoback/FoodRadar-TW') }}
         env:
           PHASE: ${{ inputs.phase }}
-          ATTEMPT_FAILED: ${{ failure() }}
+          ATTEMPT_FAILED: ${{ job.status == 'failure' }}
         run: |
           if [[ "$ATTEMPT_FAILED" != true ]]; then echo "retry=false" >> "$GITHUB_OUTPUT"; exit 0; fi
           echo '::warning::工作機執行失敗；依持久化工作池判斷是否啟動替補。'
@@ -1392,7 +1392,7 @@ jobs:
         if: ${{ !cancelled() && (failure() || github.repository == 'fafagoback/FoodRadar-TW') }}
         env:
           PHASE: ${{ inputs.phase }}
-          ATTEMPT_FAILED: ${{ failure() }}
+          ATTEMPT_FAILED: ${{ job.status == 'failure' }}
         run: |
           if [[ "$ATTEMPT_FAILED" != true ]]; then echo "retry=false" >> "$GITHUB_OUTPUT"; exit 0; fi
           echo '::warning::工作機執行失敗；依持久化工作池判斷是否啟動替補。'
@@ -1491,7 +1491,7 @@ jobs:
         if: ${{ !cancelled() && (failure() || github.repository == 'fafagoback/FoodRadar-TW') }}
         env:
           PHASE: ${{ inputs.phase }}
-          ATTEMPT_FAILED: ${{ failure() }}
+          ATTEMPT_FAILED: ${{ job.status == 'failure' }}
         run: |
           if [[ "$ATTEMPT_FAILED" != true ]]; then echo "retry=false" >> "$GITHUB_OUTPUT"; exit 0; fi
           echo '::warning::工作機執行失敗；依持久化工作池判斷是否啟動替補。'
@@ -1590,7 +1590,7 @@ jobs:
         if: ${{ !cancelled() && (failure() || github.repository == 'fafagoback/FoodRadar-TW') }}
         env:
           PHASE: ${{ inputs.phase }}
-          ATTEMPT_FAILED: ${{ failure() }}
+          ATTEMPT_FAILED: ${{ job.status == 'failure' }}
         run: |
           if [[ "$ATTEMPT_FAILED" != true ]]; then echo "retry=false" >> "$GITHUB_OUTPUT"; exit 0; fi
           echo '::warning::工作機執行失敗；依持久化工作池判斷是否啟動替補。'
