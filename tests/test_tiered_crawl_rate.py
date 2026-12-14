@@ -76,4 +76,65 @@ class TieredRateTests(unittest.TestCase):
         self.assertEqual(original.min_interval,.18)
         self.assertEqual(original.max_interval,.30)
 
+    def test_registry_isolates_and_inherits_logical_slot_state(self):
+        from runner_pool.replacement import Registry,physical_id
+        from runner_pool.storage import Pool
+        import tempfile,uuid
+        with tempfile.TemporaryDirectory() as tmp:
+            pool=Pool(Path(tmp)/"pool.sqlite","123",1,"crawl")
+            try:
+                pool.dispatch(0,"seed","seed",{"rows":[{"sid":"a"}],"epoch":"e","source_sha":"s"})
+                r=Registry(pool)
+                def call(peer,op,args):
+                    return r.dispatch(peer,uuid.uuid4().hex,op,args)
+                def admit(slot,gen):
+                    peer=physical_id(slot,gen)
+                    proofs=[call(peer,"slot_probe",{"nonce":uuid.uuid4().hex})["proof"] for _ in range(3)]
+                    call(peer,"slot_confirm",{"proofs":proofs,"rtt_ms":1})
+                    return peer
+                one=admit(1,1)
+                two=admit(2,1)
+                self.assertEqual(call(one,"crawl_rate_state",{}),{})
+                sample={"stage":1,"interval_seconds":.125,"remaining_seconds":120,
+                        "legacy_throttles":0,"blocked":False}
+                call(one,"crawl_rate_state",{"state":sample})
+                self.assertEqual(call(two,"crawl_rate_state",{}),{})
+                r.retire(1,1,"hardware failure")
+                replacement=admit(1,2)
+                inherited=call(replacement,"crawl_rate_state",{})
+                self.assertEqual(inherited["stage"],1)
+                self.assertGreater(inherited["remaining_seconds"],119)
+                with self.assertRaises(ValueError):
+                    call(one,"crawl_rate_state",{"state":sample})
+                call(replacement,"crawl_rate_state",{"state":{**sample,"stage":2,"interval_seconds":.18,"blocked":True}})
+                r.retire(1,2,"completed with access stop")
+                third=admit(1,3)
+                self.assertTrue(call(third,"crawl_rate_state",{})["blocked"])
+                self.assertEqual(call(two,"crawl_rate_state",{}),{})
+            finally:
+                pool.db.close()
+
+    def test_queued_waiter_obeys_new_stage_and_cooldown(self):
+        import time
+        l,p=self.setup_policy()
+        l.wait()
+        started=threading.Event()
+        done=threading.Event()
+        def waiter():
+            started.set()
+            l.wait()
+            done.set()
+        t=threading.Thread(target=waiter,daemon=True)
+        t.start()
+        self.assertTrue(started.wait(1))
+        l.trigger_backoff(15)
+        self.assertFalse(done.wait(.15))
+        with l.condition:
+            l.pause_until=time.monotonic()+.06
+            l.condition.notify_all()
+        self.assertFalse(done.wait(.025))
+        self.assertTrue(done.wait(1))
+        t.join(1)
+        self.assertEqual(p.stage,1)
+
 if __name__=="__main__":unittest.main()
