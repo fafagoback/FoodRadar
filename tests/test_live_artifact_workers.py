@@ -88,7 +88,8 @@ class LiveArtifactTest(unittest.TestCase):
         from menu_core import AdaptiveRateLimiter
         from types import SimpleNamespace
         run="100";sha="a"*40;epoch="abcdef0123456789"
-        other="ffffffff-ffff-4fff-8fff-ffffffffffff"
+        other="eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"
+        self.assertNotEqual(SID,other)
         ids=[SID,other]
         env={"GITHUB_RUN_ID":run,"GITHUB_SHA":sha,"GITHUB_RUN_ATTEMPT":"1",
              "FR_CRAWL_WAVE":"0","FR_RUNNER_POOL_GENERATION":"1",
