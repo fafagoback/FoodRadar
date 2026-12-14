@@ -34,6 +34,16 @@ def run(config,index,discovery_file):
     artifact_wave=wave*1000+generation if os.getenv("FR_RUNNER_POOL_REPLACEMENT")=="1" else wave
     transport=TransportPool();ip=public_ip();last=time.monotonic()
     global_limiter.stop_on_access_rejection=True
+    rate_config=config.get("crawl_rate")
+    if config.get("project")=="frt" and rate_config:
+        from crawl_rate_policy import install
+        client=getattr(queue,"_rpc_client",None)
+        uses_registry=bool(getattr(client,"replacement",None))
+        inherited=client.post("crawl_rate_state",{}) if uses_registry else {}
+        policy=install(global_limiter,rate_config,inherited,
+                       replacement=(generation>1 or wave>0 or attempt>1),
+                       publish=(lambda state:client.post("crawl_rate_state",{"state":state})) if uses_registry else None)
+        transport.response_hook=policy.remember_response
     if os.getenv('FR_QUEUE_BACKEND')=='runner':
         queue._rpc_client.crawl_telemetry=global_limiter.snapshot
     previous_api={};previous_queue={}

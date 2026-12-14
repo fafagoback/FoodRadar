@@ -7,6 +7,7 @@ class TransportPool:
         self.local = threading.local()
         self.lock = threading.Lock()
         self.adapters = []
+        self.response_hook = None
 
     def session(self):
         adapter = getattr(self.local, "adapter", None)
@@ -16,6 +17,8 @@ class TransportPool:
             with self.lock:
                 self.adapters.append(adapter)
         session = requests.Session()
+        if self.response_hook is not None:
+            session.hooks['response'].append(self.response_hook)
         # Close the unused default adapter before replacing it.
         session.adapters["https://"].close()
         session.mount("https://", adapter)

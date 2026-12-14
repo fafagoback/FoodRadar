@@ -2,7 +2,7 @@
 Each logical slot has a chain of fresh hosted Runner jobs, one at a time.
 New generations have distinct wire identities/keys; old leases are fenced.
 """
-import concurrent.futures,json,os,secrets,subprocess,tempfile,threading,time,uuid
+import concurrent.futures,json,math,os,secrets,subprocess,tempfile,threading,time,uuid
 from pathlib import Path
 from .network import Peer
 from .runtime import artifact,context,publish_signal,recover_signal
@@ -40,6 +40,7 @@ class Registry:
         self.pool=pool;self.offline_seconds=offline_seconds;self.lock=threading.RLock()
         self.active={};self.highest={};self.proofs={};self.last={};self.finished=set()
         self.history=[];self.revoked=[];self.peak=0;self.draining=False
+        self.rate_states={}
         from .telemetry import Telemetry
         self.telemetry=Telemetry()
     def begin_drain(self):
@@ -81,6 +82,32 @@ class Registry:
                 return {"slot":slot,"generation":generation,"admitted":True}
             if self.active.get(slot)!=physical:raise ValueError("not admitted or stale generation")
             self.last[physical]=time.monotonic()
+            if op=="crawl_rate_state":
+                if self.pool.phase!="crawl":raise ValueError("rate state is crawl-only")
+                now=time.monotonic()
+                prior=self.rate_states.get(slot,{})
+                sample=a.get("state")
+                if sample is not None:
+                    stage=sample.get("stage")
+                    remaining=sample.get("remaining_seconds")
+                    interval=sample.get("interval_seconds")
+                    count=sample.get("legacy_throttles")
+                    blocked=sample.get("blocked")
+                    if (type(stage) is not int or stage not in (0,1,2)
+                        or type(count) is not int or not 0<=count<=10**9
+                        or type(blocked) is not bool
+                        or any(type(v) not in (float,int) or not math.isfinite(v) or v<0 for v in (remaining,interval))
+                        or not 0<interval<=2):
+                        raise ValueError("invalid rate state")
+                    highest=max(stage,prior.get("stage",0))
+                    prior={"stage":highest,"until":max(prior.get("until",0),now+remaining),
+                           "interval_seconds":max(prior.get("interval_seconds",0),interval),
+                           "legacy_throttles":max(prior.get("legacy_throttles",0),count),
+                           "blocked":bool(prior.get("blocked") or blocked)}
+                    self.rate_states[slot]=prior
+                if not prior:return {}
+                return {**{k:v for k,v in prior.items() if k!="until"},
+                        "remaining_seconds":max(0.,prior["until"]-now)}
             if "crawl_telemetry" in a:
                 # Strip before the SQLite dispatch/reply journal. No new DB writes.
                 sample=a["crawl_telemetry"]

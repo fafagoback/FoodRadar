@@ -1,0 +1,79 @@
+import sys,threading,unittest
+from pathlib import Path
+from unittest.mock import patch
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"src"))
+from menu_core import AdaptiveRateLimiter
+from crawl_rate_policy import install
+
+CFG={"initial_req_s":11,"fallback_req_s":8,"cooldown_seconds":75}
+
+class TieredRateTests(unittest.TestCase):
+    def setup_policy(self,**kwargs):
+        l=AdaptiveRateLimiter()
+        p=install(l,CFG,**kwargs)
+        return l,p
+    def test_rate_stages_cooldown_and_no_recovery(self):
+        l,p=self.setup_policy()
+        self.assertAlmostEqual(l.current_interval,1/11)
+        with patch("crawl_rate_policy.time.monotonic",return_value=100):
+            p.local.epoch=0
+            l.trigger_backoff(15)
+            self.assertEqual(p.stage,1)
+            self.assertEqual(l.current_interval,1/8)
+            self.assertEqual(l.pause_until,175)
+        with patch("crawl_rate_policy.time.monotonic",return_value=101):
+            p.local.epoch=0
+            l.trigger_backoff(15,retry_after=120)
+            self.assertEqual(p.stage,1)
+            self.assertEqual(l.pause_until,221)
+        with patch("crawl_rate_policy.time.monotonic",return_value=222):
+            p.local.epoch=1
+            l.trigger_backoff(15)
+            self.assertEqual(p.stage,2)
+            self.assertEqual((l.min_interval,l.max_interval),(.18,.30))
+            self.assertEqual(l.pause_until,297)
+        for _ in range(1000):l.record_success()
+        self.assertEqual(l.current_interval,.18)
+    def test_eight_concurrent_old_responses_one_stage(self):
+        l,p=self.setup_policy()
+        barrier=threading.Barrier(8)
+        def worker():
+            p.local.epoch=0
+            barrier.wait()
+            l.trigger_backoff(15)
+        threads=[threading.Thread(target=worker) for _ in range(8)]
+        for t in threads:t.start()
+        for t in threads:t.join()
+        self.assertEqual(p.stage,1)
+        self.assertEqual(l.throttle_events,8)
+    def test_replacement_inherits_and_does_not_reset(self):
+        l,p=self.setup_policy(inherited={"stage":1,"remaining_seconds":150},replacement=True)
+        self.assertEqual(l.current_interval,.125)
+        self.assertGreater(l.cooldown_remaining(),149)
+        l,p=self.setup_policy(replacement=True)
+        self.assertEqual(p.stage,2)
+        self.assertGreater(l.cooldown_remaining(),74)
+        l,p=self.setup_policy(inherited={"stage":2,"blocked":True},replacement=True)
+        self.assertTrue(l.access_stopped())
+        with self.assertRaises(RuntimeError):l.wait()
+    def test_persistent_final_stage_stops(self):
+        l,p=self.setup_policy(inherited={"stage":2})
+        for epoch in range(3):
+            p.local.epoch=epoch
+            l.trigger_backoff(15)
+        self.assertTrue(l.access_stopped())
+        self.assertEqual(p.stage,2)
+    def test_retry_after_response_hook(self):
+        l,p=self.setup_policy()
+        class Response:headers={"Retry-After":"180"}
+        with patch("crawl_rate_policy.time.monotonic",return_value=100):
+            p.remember_response(Response())
+            l.trigger_backoff(15)
+            self.assertEqual(l.pause_until,280)
+    def test_other_limiter_unchanged(self):
+        l,p=self.setup_policy()
+        original=AdaptiveRateLimiter()
+        self.assertEqual(original.min_interval,.18)
+        self.assertEqual(original.max_interval,.30)
+
+if __name__=="__main__":unittest.main()
