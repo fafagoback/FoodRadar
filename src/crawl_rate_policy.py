@@ -18,7 +18,7 @@ class TieredRatePolicy:
         self.rates = (float(config["initial_req_s"]), float(config["fallback_req_s"]))
         self.minimum_cooldown = float(config["cooldown_seconds"])
         if not (all(math.isfinite(x) for x in (*self.rates, self.minimum_cooldown))
-                and self.rates[0] > self.rates[1] > 1 / limiter.min_interval
+                and self.rates[0] >= self.rates[1] > 1 / limiter.min_interval
                 and self.minimum_cooldown >= 75):
             raise ValueError("Invalid tiered crawl rate configuration")
         self.legacy = (limiter.min_interval, limiter.max_interval)
@@ -35,18 +35,20 @@ class TieredRatePolicy:
         inherited = inherited or {}
         with limiter.condition:
             # Unknown previous physical-worker state is never reset to 11.
-            self.stage = int(inherited.get("stage", 2 if replacement or self.start_at_legacy else 0))
+            self.stage = int(inherited.get("stage", 2 if replacement or self.start_at_legacy else (1 if self.rates[0] == self.rates[1] else 0)))
             if self.start_at_legacy:
                 self.stage = 2
             if self.stage not in (0, 1, 2):
                 raise ValueError("Invalid inherited rate stage")
             if replacement and self.stage == 0:
                 self.stage = 2
+            elif self.stage == 0 and self.rates[0] == self.rates[1]:
+                self.stage = 1
             self._apply_stage()
             self.legacy_throttles = int(inherited.get("legacy_throttles", 0))
             if self.stage == 2:
                 limiter.current_interval = max(limiter.current_interval, float(inherited.get("interval_seconds", 0)))
-            wait = max(float(inherited.get("remaining_seconds", 0)), self.minimum_cooldown if replacement else 0)
+            wait = max(0., float(inherited.get("remaining_seconds", 0)))
             if wait:
                 limiter.pause_until = max(limiter.pause_until, time.monotonic() + wait)
                 limiter.cooldown_scheduled_seconds += wait
