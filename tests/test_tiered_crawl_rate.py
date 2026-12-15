@@ -179,4 +179,39 @@ class TieredRateTests(unittest.TestCase):
         t.join(1)
         self.assertEqual(p.stage,1)
 
+    def test_fixed_floor_rate_transitions_and_replacement(self):
+        cfg={"initial_req_s":8,"fallback_req_s":6,"floor_req_s":4.17,
+             "cooldown_seconds":0,"restart_on_rate_drop":True}
+        states=[]
+        l,p=self.setup_policy(config=cfg,publish=states.append)
+        self.assertAlmostEqual(l.current_interval,1/8)
+        l.trigger_backoff(15)
+        self.assertEqual(p.stage,1)
+        self.assertAlmostEqual(l.current_interval,1/6)
+        self.assertEqual(l.cooldown_remaining(),0)
+        self.assertTrue(p.should_recycle())
+        l,p=self.setup_policy(config=cfg,publish=states.append,inherited=p.state(),replacement=True)
+        self.assertAlmostEqual(l.current_interval,1/6)
+        l.trigger_backoff(15)
+        self.assertEqual(p.stage,2)
+        self.assertAlmostEqual(l.current_interval,1/4.17)
+        self.assertEqual(l.cooldown_remaining(),0)
+        for _ in range(4):
+            l,p=self.setup_policy(config=cfg,publish=states.append,inherited=p.state(),replacement=True)
+            l.trigger_backoff(15)
+            self.assertAlmostEqual(l.current_interval,1/4.17)
+            self.assertTrue(p.should_recycle())
+            self.assertFalse(p.state()["blocked"])
+        self.assertEqual(l.snapshot()["target_req_s"],4.17)
+
+    def test_fixed_floor_respects_server_retry_after(self):
+        cfg={"initial_req_s":8,"fallback_req_s":6,"floor_req_s":4.17,
+             "cooldown_seconds":0,"restart_on_rate_drop":True}
+        l,p=self.setup_policy(config=cfg,publish=lambda state:None)
+        l.trigger_backoff(15,retry_after=90)
+        self.assertGreater(l.cooldown_remaining(),89)
+        l,p=self.setup_policy(config=cfg,publish=lambda state:None,inherited=p.state(),replacement=True)
+        self.assertGreater(l.cooldown_remaining(),89)
+        self.assertAlmostEqual(l.current_interval,1/6)
+
 if __name__=="__main__":unittest.main()

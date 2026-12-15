@@ -16,10 +16,15 @@ class TieredRatePolicy:
     def __init__(self, limiter, config, inherited=None, replacement=False, publish=None):
         self.limiter = limiter
         self.rates = (float(config["initial_req_s"]), float(config["fallback_req_s"]))
+        self.fixed_floor = "floor_req_s" in config
+        if self.fixed_floor:
+            self.rates += (float(config["floor_req_s"]),)
         self.minimum_cooldown = float(config["cooldown_seconds"])
+        valid_rates = (self.rates[0] >= self.rates[1] >= self.rates[2] > 0
+                       if self.fixed_floor else self.rates[0] >= self.rates[1] > 1 / limiter.min_interval)
         if not (all(math.isfinite(x) for x in (*self.rates, self.minimum_cooldown))
-                and self.rates[0] >= self.rates[1] > 1 / limiter.min_interval
-                and self.minimum_cooldown >= 75):
+                and valid_rates
+                and self.minimum_cooldown >= (0 if self.fixed_floor else 75)):
             raise ValueError("Invalid tiered crawl rate configuration")
         self.legacy = (limiter.min_interval, limiter.max_interval)
         self.local = threading.local()
@@ -40,13 +45,13 @@ class TieredRatePolicy:
                 self.stage = 2
             if self.stage not in (0, 1, 2):
                 raise ValueError("Invalid inherited rate stage")
-            if replacement and self.stage == 0:
+            if replacement and self.stage == 0 and not self.fixed_floor:
                 self.stage = 2
             elif self.stage == 0 and self.rates[0] == self.rates[1]:
                 self.stage = 1
             self._apply_stage()
             self.legacy_throttles = int(inherited.get("legacy_throttles", 0))
-            if self.stage == 2:
+            if self.stage == 2 and not self.fixed_floor:
                 limiter.current_interval = max(limiter.current_interval, float(inherited.get("interval_seconds", 0)))
             wait = max(0., float(inherited.get("remaining_seconds", 0)))
             if wait:
@@ -64,7 +69,7 @@ class TieredRatePolicy:
 
     def _apply_stage(self):
         l = self.limiter
-        if self.stage < 2:
+        if self.stage < 2 or self.fixed_floor:
             l.min_interval = l.max_interval = 1 / self.rates[self.stage]
         else:
             l.min_interval, l.max_interval = self.legacy
@@ -141,6 +146,7 @@ class TieredRatePolicy:
             l.success_streak = 0
             admitted_epoch = getattr(self.local, "epoch", self.epoch)
             distinct = admitted_epoch == self.epoch
+            at_floor = self.stage == 2
             if distinct:
                 self.epoch += 1
                 if self.stage < 2:
@@ -148,14 +154,21 @@ class TieredRatePolicy:
                     self._apply_stage()
                 else:
                     self.legacy_throttles += 1
-                    l.current_interval = min(2., max(.65, round(l.current_interval*1.6,3)))
-            seconds = max(self.minimum_cooldown, min(120., max(0., float(backoff_seconds))),
-                          min(480., 120. * 2**(min(self.legacy_throttles, 3)-1)) if self.legacy_throttles else 0.,
-                          float(retry_after or 0), float(getattr(self.local, "retry_after", None) or 0))
+                    if not self.fixed_floor:
+                        l.current_interval = min(2., max(.65, round(l.current_interval*1.6,3)))
+            server_wait = max(float(retry_after or 0), float(getattr(self.local, "retry_after", None) or 0))
+            if self.fixed_floor:
+                # No fixed cooldown for a rate transition. Honor upstream Retry-After;
+                # at the floor retain bounded retry backoff instead of lowering throughput.
+                floor_wait = max(float(backoff_seconds), min(480., 120. * 2**(min(self.legacy_throttles, 3)-1))) if at_floor and self.legacy_throttles else 0.
+                seconds = max(self.minimum_cooldown, server_wait, floor_wait)
+            else:
+                seconds = max(self.minimum_cooldown, min(120., max(0., float(backoff_seconds))),
+                              min(480., 120. * 2**(min(self.legacy_throttles, 3)-1)) if self.legacy_throttles else 0., server_wait)
             new_until = max(l.pause_until, now + seconds)
             l.cooldown_scheduled_seconds += max(0., new_until - max(now, l.pause_until))
             l.pause_until = new_until
-            if self.legacy_throttles >= 3:
+            if self.legacy_throttles >= 3 and not self.fixed_floor:
                 l._access_stopped.set()
             elif distinct and self.recycle_enabled and not self.hard_stopped():
                 self.recycle.set()
@@ -180,7 +193,7 @@ class TieredRatePolicy:
         result = self.original_snapshot()
         with self.limiter.condition:
             result.update(rate_stage=self.stage+1, rate_policy="tiered",
-                          target_req_s=self.rates[self.stage] if self.stage<2 else
+                          target_req_s=self.rates[self.stage] if self.stage<2 or self.fixed_floor else
                           round(1/(self.limiter.current_interval+(self.limiter.max_interval-self.limiter.min_interval)/2),3),
                           legacy_throttles=self.legacy_throttles,
                           restart_requested=self.should_recycle(),
