@@ -131,7 +131,7 @@ def run_replacement(phase,pool,prefix,run_id,attempt,workers,deadline_seconds):
     if not 1<=workers<=15 or generations<1:raise ValueError("Invalid replacement layout")
     c=None;start=time.monotonic()
     total=sum(pool.status().values());last_jobs=0;final_saved=False
-    final_at=None;draining=False;handoff_saved=False
+    final_at=None;draining=False;handoff_saved=False;admission_saved=False
     reporter=PoolReporter(phase,pool,total,workers,start)
     try:
         c=Coordinator(pool,phase,run_id,attempt)
@@ -152,6 +152,10 @@ def run_replacement(phase,pool,prefix,run_id,attempt,workers,deadline_seconds):
             now=time.monotonic();c.registry.reap(now)
             status=pool.status()
             if sum(status.values())!=total:raise RuntimeError("Task roster changed")
+            # Individual replacements must not start until a worker actually
+            # connects; otherwise they race the all-first-generation failure check.
+            if not admission_saved and c.registry.snapshot().get("history"):
+                mark_wave_stop(prefix,"admitted");admission_saved=True
             # Reserve time for in-flight work and the single final artifact per worker.
             # Short synthetic deadlines keep their existing behavior.
             if deadline_seconds>1800 and not final_saved and not draining and now-start>=deadline_seconds-1200 and not c.registry.terminal():

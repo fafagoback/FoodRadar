@@ -80,9 +80,11 @@ class RunnerRpcClient:
             try:
                 ready=self.replacement.connect()
             except (TimeoutError,OSError,RuntimeError,ValueError,subprocess.TimeoutExpired) as exc:
-                from .replacement import pool_empty
+                from .replacement import pool_empty,pool_draining
                 if pool_empty(self.prefix):
                     print("RUNNER_POOL_EMPTY_NO_WORK",flush=True);raise SystemExit(0)
+                if pool_draining(self.prefix):
+                    raise RuntimeError("RUNNER_POOL_WAVE_STOPPED: whole-pool restart, not completion") from exc
                 # Initial admission failure is a real failed Job, not a retry in this Runner.
                 raise RuntimeError(f"Runner initial connection failed: {exc}") from exc
             if not ready:

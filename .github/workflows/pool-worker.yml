@@ -57,35 +57,1092 @@ jobs:
     steps:
       - name: 取得程式碼
         uses: actions/checkout@v4
-      - name: 已清空的工作池不啟動替補工作
+      - name: 核對本輪完成、整組停止及替補資格
         id: gate
         shell: bash
         env:
           PHASE: ${{ inputs.phase }}
         run: |
+          set -euo pipefail
           prefix="fr-runner-pool-${PHASE}-a${GITHUB_RUN_ATTEMPT}-w${FR_DB_WAVE}"
-          count=0
-          for label in empty drain; do
-            n=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$prefix-$label" --jq '[.artifacts[] | select(.expired == false)] | length' 2>/dev/null || echo 0)
-            if [[ "$n" =~ ^[1-9][0-9]*$ ]]; then count=1; break; fi
-          done
-          if [[ "$count" == 0 ]]; then
-            if [[ "$PHASE" == crawl ]]; then
-              coordinator="爬蟲 工作池中央伺服器 00"
-              if [[ "$FR_CRAWL_WAVE" == 1 ]]; then coordinator="接手 $coordinator"; elif [[ "$FR_CRAWL_WAVE" -gt 1 ]]; then coordinator="接手${FR_CRAWL_WAVE} $coordinator"; fi
-            else
-              coordinator="DB 工作池中央伺服器 00"
-              if [[ "$FR_DB_WAVE" -gt 0 ]]; then coordinator="接手 $coordinator"; fi
+          marker() {
+            local n
+            n=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$prefix-$1" --jq '[.artifacts[] | select(.expired == false)] | length' 2>/dev/null || echo 0)
+            [[ "$n" =~ ^[1-9][0-9]*$ ]]
+          }
+          if [[ "$PHASE" == crawl ]]; then
+            coordinator="爬蟲 工作池中央伺服器 00"
+            if [[ "$FR_CRAWL_WAVE" == 1 ]]; then coordinator="接手 $coordinator"; elif [[ "$FR_CRAWL_WAVE" -gt 1 ]]; then coordinator="接手${FR_CRAWL_WAVE} $coordinator"; fi
+          else
+            coordinator="DB 工作池中央伺服器 00"
+            if [[ "$FR_DB_WAVE" == 2 ]]; then coordinator="接手 $coordinator"; elif [[ "$FR_DB_WAVE" -gt 2 ]]; then coordinator="接手${FR_DB_WAVE} $coordinator"; fi
+          fi
+          deadline=$((SECONDS+900))
+          while :; do
+            if marker empty; then
+              echo "active=false" >> "$GITHUB_OUTPUT"
+              echo "工作池全部結案，無須補機。" >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            if marker drain; then
+              echo "active=false" >> "$GITHUB_OUTPUT"
+              echo "整組停止並等待新中央及15台新工作機，非任務完成。" >> "$GITHUB_STEP_SUMMARY"
+              exit 1
             fi
             status=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" --jq '.jobs[] | select(.name == "'"$coordinator"'") | .status' 2>/dev/null || true)
-            if [[ "$status" == completed ]]; then count=1; fi
-          fi
-          if [[ "$count" =~ ^[1-9][0-9]*$ ]]; then
-            echo "active=false" >> "$GITHUB_OUTPUT"
-            echo "工作池已清空或本輪已開始交接，無須再補機。" >> "$GITHUB_STEP_SUMMARY"
+            if [[ "$status" == completed ]]; then
+              # Recheck after reading the coordinator status to avoid a race.
+              if marker empty; then echo "active=false" >> "$GITHUB_OUTPUT"; exit 0; fi
+              echo "active=false" >> "$GITHUB_OUTPUT"
+              echo "::error::中央伺服器已停止，但任務池未結案；整組接手。"
+              exit 1
+            fi
+            if [[ "$FR_RUNNER_POOL_GENERATION" == 1 ]] || marker admitted; then
+              echo "active=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            if (( SECONDS >= deadline )); then
+              echo "active=false" >> "$GITHUB_OUTPUT"
+              echo "::error::尚無工作機成功連線，停止本輪個別替補。"
+              exit 1
+            fi
+            sleep 15
+          done
+      - name: 使用固定 FR 核心
+        if: ${{ steps.gate.outputs.active == 'true' && github.repository == 'fafagoback/FoodRadar-TW' }}
+        run: python3 frt/bootstrap.py
+      - name: ${{ github.repository == 'fafagoback/FoodRadar-TW' && '動態工作機（失敗時自動替補）' || '動態工作機（失敗即紅叉）' }}
+        if: ${{ steps.gate.outputs.active == 'true' }}
+        uses: ./.github/actions/fr-pool-worker
+        with:
+          phase: ${{ inputs.phase }}
+          index: ${{ inputs.index }}
+          epoch: ${{ inputs.epoch }}
+          history_run: ${{ inputs.history_run }}
+          raw_run: ${{ inputs.raw_run }}
+          has_current_raw: ${{ inputs.has_current_raw }}
+          has_legacy_index: ${{ inputs.has_legacy_index }}
+      - name: 失敗後判斷是否仍需替補
+        id: retry
+        if: ${{ !cancelled() && (failure() || github.repository == 'fafagoback/FoodRadar-TW') }}
+        env:
+          PHASE: ${{ inputs.phase }}
+          ATTEMPT_FAILED: ${{ job.status == 'failure' }}
+        run: |
+          if [[ "$ATTEMPT_FAILED" != true ]]; then echo "retry=false" >> "$GITHUB_OUTPUT"; exit 0; fi
+          echo '::warning::工作機執行失敗；依持久化工作池判斷是否啟動替補。'
+          echo '工作機本次嘗試失敗，最終結果以工作池及發布為準。' >> "$GITHUB_STEP_SUMMARY"
+          set -euo pipefail
+          prefix="fr-runner-pool-${PHASE}-a${GITHUB_RUN_ATTEMPT}-w${FR_DB_WAVE}"
+          marker() {
+            local n
+            n=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$prefix-$1" --jq '[.artifacts[] | select(.expired == false)] | length' 2>/dev/null || echo 0)
+            [[ "$n" =~ ^[1-9][0-9]*$ ]]
+          }
+          if [[ "$PHASE" == crawl ]]; then
+            coordinator="爬蟲 工作池中央伺服器 00"
+            if [[ "$FR_CRAWL_WAVE" == 1 ]]; then coordinator="接手 $coordinator"; elif [[ "$FR_CRAWL_WAVE" -gt 1 ]]; then coordinator="接手${FR_CRAWL_WAVE} $coordinator"; fi
           else
-            echo "active=true" >> "$GITHUB_OUTPUT"
+            coordinator="DB 工作池中央伺服器 00"
+            if [[ "$FR_DB_WAVE" == 2 ]]; then coordinator="接手 $coordinator"; elif [[ "$FR_DB_WAVE" -gt 2 ]]; then coordinator="接手${FR_DB_WAVE} $coordinator"; fi
           fi
+          deadline=$((SECONDS+900))
+          while :; do
+            if marker empty; then
+              echo "active=false" >> "$GITHUB_OUTPUT"
+              echo "工作池全部結案，無須補機。" >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            if marker drain; then
+              echo "active=false" >> "$GITHUB_OUTPUT"
+              echo "整組停止並等待新中央及15台新工作機，非任務完成。" >> "$GITHUB_STEP_SUMMARY"
+              exit 1
+            fi
+            status=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" --jq '.jobs[] | select(.name == "'"$coordinator"'") | .status' 2>/dev/null || true)
+            if [[ "$status" == completed ]]; then
+              # Recheck after reading the coordinator status to avoid a race.
+              if marker empty; then echo "active=false" >> "$GITHUB_OUTPUT"; exit 0; fi
+              echo "active=false" >> "$GITHUB_OUTPUT"
+              echo "::error::中央伺服器已停止，但任務池未結案；整組接手。"
+              exit 1
+            fi
+            if [[ "$FR_RUNNER_POOL_GENERATION" == 1 ]] || marker admitted; then
+              echo "active=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            if (( SECONDS >= deadline )); then
+              echo "active=false" >> "$GITHUB_OUTPUT"
+              echo "::error::尚無工作機成功連線，停止本輪個別替補。"
+              exit 1
+            fi
+            sleep 15
+          done
+      - name: 使用固定 FR 核心
+        if: ${{ steps.gate.outputs.active == 'true' && github.repository == 'fafagoback/FoodRadar-TW' }}
+        run: python3 frt/bootstrap.py
+      - name: ${{ github.repository == 'fafagoback/FoodRadar-TW' && '動態工作機（失敗時自動替補）' || '動態工作機（失敗即紅叉）' }}
+        if: ${{ steps.gate.outputs.active == 'true' }}
+        uses: ./.github/actions/fr-pool-worker
+        with:
+          phase: ${{ inputs.phase }}
+          index: ${{ inputs.index }}
+          epoch: ${{ inputs.epoch }}
+          history_run: ${{ inputs.history_run }}
+          raw_run: ${{ inputs.raw_run }}
+          has_current_raw: ${{ inputs.has_current_raw }}
+          has_legacy_index: ${{ inputs.has_legacy_index }}
+      - name: 失敗後判斷是否仍需替補
+        id: retry
+        if: ${{ !cancelled() && (failure() || github.repository == 'fafagoback/FoodRadar-TW') }}
+        env:
+          PHASE: ${{ inputs.phase }}
+          ATTEMPT_FAILED: ${{ job.status == 'failure' }}
+        run: |
+          if [[ "$ATTEMPT_FAILED" != true ]]; then echo "retry=false" >> "$GITHUB_OUTPUT"; exit 0; fi
+          echo '::warning::工作機執行失敗；依持久化工作池判斷是否啟動替補。'
+          echo '工作機本次嘗試失敗，最終結果以工作池及發布為準。' >> "$GITHUB_STEP_SUMMARY"
+          set -euo pipefail
+          prefix="fr-runner-pool-${PHASE}-a${GITHUB_RUN_ATTEMPT}-w${FR_DB_WAVE}"
+          marker() {
+            local n
+            n=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$prefix-$1" --jq '[.artifacts[] | select(.expired == false)] | length' 2>/dev/null || echo 0)
+            [[ "$n" =~ ^[1-9][0-9]*$ ]]
+          }
+          if [[ "$PHASE" == crawl ]]; then
+            coordinator="爬蟲 工作池中央伺服器 00"
+            if [[ "$FR_CRAWL_WAVE" == 1 ]]; then coordinator="接手 $coordinator"; elif [[ "$FR_CRAWL_WAVE" -gt 1 ]]; then coordinator="接手${FR_CRAWL_WAVE} $coordinator"; fi
+          else
+            coordinator="DB 工作池中央伺服器 00"
+            if [[ "$FR_DB_WAVE" == 2 ]]; then coordinator="接手 $coordinator"; elif [[ "$FR_DB_WAVE" -gt 2 ]]; then coordinator="接手${FR_DB_WAVE} $coordinator"; fi
+          fi
+          deadline=$((SECONDS+900))
+          while :; do
+            if marker empty; then
+              echo "active=false" >> "$GITHUB_OUTPUT"
+              echo "工作池全部結案，無須補機。" >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            if marker drain; then
+              echo "active=false" >> "$GITHUB_OUTPUT"
+              echo "整組停止並等待新中央及15台新工作機，非任務完成。" >> "$GITHUB_STEP_SUMMARY"
+              exit 1
+            fi
+            status=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" --jq '.jobs[] | select(.name == "'"$coordinator"'") | .status' 2>/dev/null || true)
+            if [[ "$status" == completed ]]; then
+              # Recheck after reading the coordinator status to avoid a race.
+              if marker empty; then echo "active=false" >> "$GITHUB_OUTPUT"; exit 0; fi
+              echo "active=false" >> "$GITHUB_OUTPUT"
+              echo "::error::中央伺服器已停止，但任務池未結案；整組接手。"
+              exit 1
+            fi
+            if [[ "$FR_RUNNER_POOL_GENERATION" == 1 ]] || marker admitted; then
+              echo "active=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            if (( SECONDS >= deadline )); then
+              echo "active=false" >> "$GITHUB_OUTPUT"
+              echo "::error::尚無工作機成功連線，停止本輪個別替補。"
+              exit 1
+            fi
+            sleep 15
+          done
+      - name: 使用固定 FR 核心
+        if: ${{ steps.gate.outputs.active == 'true' && github.repository == 'fafagoback/FoodRadar-TW' }}
+        run: python3 frt/bootstrap.py
+      - name: ${{ github.repository == 'fafagoback/FoodRadar-TW' && '動態工作機（失敗時自動替補）' || '動態工作機（失敗即紅叉）' }}
+        if: ${{ steps.gate.outputs.active == 'true' }}
+        uses: ./.github/actions/fr-pool-worker
+        with:
+          phase: ${{ inputs.phase }}
+          index: ${{ inputs.index }}
+          epoch: ${{ inputs.epoch }}
+          history_run: ${{ inputs.history_run }}
+          raw_run: ${{ inputs.raw_run }}
+          has_current_raw: ${{ inputs.has_current_raw }}
+          has_legacy_index: ${{ inputs.has_legacy_index }}
+      - name: 失敗後判斷是否仍需替補
+        id: retry
+        if: ${{ !cancelled() && (failure() || github.repository == 'fafagoback/FoodRadar-TW') }}
+        env:
+          PHASE: ${{ inputs.phase }}
+          ATTEMPT_FAILED: ${{ job.status == 'failure' }}
+        run: |
+          if [[ "$ATTEMPT_FAILED" != true ]]; then echo "retry=false" >> "$GITHUB_OUTPUT"; exit 0; fi
+          echo '::warning::工作機執行失敗；依持久化工作池判斷是否啟動替補。'
+          echo '工作機本次嘗試失敗，最終結果以工作池及發布為準。' >> "$GITHUB_STEP_SUMMARY"
+          set -euo pipefail
+          prefix="fr-runner-pool-${PHASE}-a${GITHUB_RUN_ATTEMPT}-w${FR_DB_WAVE}"
+          marker() {
+            local n
+            n=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$prefix-$1" --jq '[.artifacts[] | select(.expired == false)] | length' 2>/dev/null || echo 0)
+            [[ "$n" =~ ^[1-9][0-9]*$ ]]
+          }
+          if [[ "$PHASE" == crawl ]]; then
+            coordinator="爬蟲 工作池中央伺服器 00"
+            if [[ "$FR_CRAWL_WAVE" == 1 ]]; then coordinator="接手 $coordinator"; elif [[ "$FR_CRAWL_WAVE" -gt 1 ]]; then coordinator="接手${FR_CRAWL_WAVE} $coordinator"; fi
+          else
+            coordinator="DB 工作池中央伺服器 00"
+            if [[ "$FR_DB_WAVE" == 2 ]]; then coordinator="接手 $coordinator"; elif [[ "$FR_DB_WAVE" -gt 2 ]]; then coordinator="接手${FR_DB_WAVE} $coordinator"; fi
+          fi
+          deadline=$((SECONDS+900))
+          while :; do
+            if marker empty; then
+              echo "active=false" >> "$GITHUB_OUTPUT"
+              echo "工作池全部結案，無須補機。" >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            if marker drain; then
+              echo "active=false" >> "$GITHUB_OUTPUT"
+              echo "整組停止並等待新中央及15台新工作機，非任務完成。" >> "$GITHUB_STEP_SUMMARY"
+              exit 1
+            fi
+            status=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" --jq '.jobs[] | select(.name == "'"$coordinator"'") | .status' 2>/dev/null || true)
+            if [[ "$status" == completed ]]; then
+              # Recheck after reading the coordinator status to avoid a race.
+              if marker empty; then echo "active=false" >> "$GITHUB_OUTPUT"; exit 0; fi
+              echo "active=false" >> "$GITHUB_OUTPUT"
+              echo "::error::中央伺服器已停止，但任務池未結案；整組接手。"
+              exit 1
+            fi
+            if [[ "$FR_RUNNER_POOL_GENERATION" == 1 ]] || marker admitted; then
+              echo "active=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            if (( SECONDS >= deadline )); then
+              echo "active=false" >> "$GITHUB_OUTPUT"
+              echo "::error::尚無工作機成功連線，停止本輪個別替補。"
+              exit 1
+            fi
+            sleep 15
+          done
+      - name: 使用固定 FR 核心
+        if: ${{ steps.gate.outputs.active == 'true' && github.repository == 'fafagoback/FoodRadar-TW' }}
+        run: python3 frt/bootstrap.py
+      - name: ${{ github.repository == 'fafagoback/FoodRadar-TW' && '動態工作機（失敗時自動替補）' || '動態工作機（失敗即紅叉）' }}
+        if: ${{ steps.gate.outputs.active == 'true' }}
+        uses: ./.github/actions/fr-pool-worker
+        with:
+          phase: ${{ inputs.phase }}
+          index: ${{ inputs.index }}
+          epoch: ${{ inputs.epoch }}
+          history_run: ${{ inputs.history_run }}
+          raw_run: ${{ inputs.raw_run }}
+          has_current_raw: ${{ inputs.has_current_raw }}
+          has_legacy_index: ${{ inputs.has_legacy_index }}
+      - name: 失敗後判斷是否仍需替補
+        id: retry
+        if: ${{ !cancelled() && (failure() || github.repository == 'fafagoback/FoodRadar-TW') }}
+        env:
+          PHASE: ${{ inputs.phase }}
+          ATTEMPT_FAILED: ${{ job.status == 'failure' }}
+        run: |
+          if [[ "$ATTEMPT_FAILED" != true ]]; then echo "retry=false" >> "$GITHUB_OUTPUT"; exit 0; fi
+          echo '::warning::工作機執行失敗；依持久化工作池判斷是否啟動替補。'
+          echo '工作機本次嘗試失敗，最終結果以工作池及發布為準。' >> "$GITHUB_STEP_SUMMARY"
+          set -euo pipefail
+          prefix="fr-runner-pool-${PHASE}-a${GITHUB_RUN_ATTEMPT}-w${FR_DB_WAVE}"
+          marker() {
+            local n
+            n=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$prefix-$1" --jq '[.artifacts[] | select(.expired == false)] | length' 2>/dev/null || echo 0)
+            [[ "$n" =~ ^[1-9][0-9]*$ ]]
+          }
+          if [[ "$PHASE" == crawl ]]; then
+            coordinator="爬蟲 工作池中央伺服器 00"
+            if [[ "$FR_CRAWL_WAVE" == 1 ]]; then coordinator="接手 $coordinator"; elif [[ "$FR_CRAWL_WAVE" -gt 1 ]]; then coordinator="接手${FR_CRAWL_WAVE} $coordinator"; fi
+          else
+            coordinator="DB 工作池中央伺服器 00"
+            if [[ "$FR_DB_WAVE" == 2 ]]; then coordinator="接手 $coordinator"; elif [[ "$FR_DB_WAVE" -gt 2 ]]; then coordinator="接手${FR_DB_WAVE} $coordinator"; fi
+          fi
+          deadline=$((SECONDS+900))
+          while :; do
+            if marker empty; then
+              echo "active=false" >> "$GITHUB_OUTPUT"
+              echo "工作池全部結案，無須補機。" >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            if marker drain; then
+              echo "active=false" >> "$GITHUB_OUTPUT"
+              echo "整組停止並等待新中央及15台新工作機，非任務完成。" >> "$GITHUB_STEP_SUMMARY"
+              exit 1
+            fi
+            status=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" --jq '.jobs[] | select(.name == "'"$coordinator"'") | .status' 2>/dev/null || true)
+            if [[ "$status" == completed ]]; then
+              # Recheck after reading the coordinator status to avoid a race.
+              if marker empty; then echo "active=false" >> "$GITHUB_OUTPUT"; exit 0; fi
+              echo "active=false" >> "$GITHUB_OUTPUT"
+              echo "::error::中央伺服器已停止，但任務池未結案；整組接手。"
+              exit 1
+            fi
+            if [[ "$FR_RUNNER_POOL_GENERATION" == 1 ]] || marker admitted; then
+              echo "active=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            if (( SECONDS >= deadline )); then
+              echo "active=false" >> "$GITHUB_OUTPUT"
+              echo "::error::尚無工作機成功連線，停止本輪個別替補。"
+              exit 1
+            fi
+            sleep 15
+          done
+      - name: 使用固定 FR 核心
+        if: ${{ steps.gate.outputs.active == 'true' && github.repository == 'fafagoback/FoodRadar-TW' }}
+        run: python3 frt/bootstrap.py
+      - name: ${{ github.repository == 'fafagoback/FoodRadar-TW' && '動態工作機（失敗時自動替補）' || '動態工作機（失敗即紅叉）' }}
+        if: ${{ steps.gate.outputs.active == 'true' }}
+        uses: ./.github/actions/fr-pool-worker
+        with:
+          phase: ${{ inputs.phase }}
+          index: ${{ inputs.index }}
+          epoch: ${{ inputs.epoch }}
+          history_run: ${{ inputs.history_run }}
+          raw_run: ${{ inputs.raw_run }}
+          has_current_raw: ${{ inputs.has_current_raw }}
+          has_legacy_index: ${{ inputs.has_legacy_index }}
+      - name: 失敗後判斷是否仍需替補
+        id: retry
+        if: ${{ !cancelled() && (failure() || github.repository == 'fafagoback/FoodRadar-TW') }}
+        env:
+          PHASE: ${{ inputs.phase }}
+          ATTEMPT_FAILED: ${{ job.status == 'failure' }}
+        run: |
+          if [[ "$ATTEMPT_FAILED" != true ]]; then echo "retry=false" >> "$GITHUB_OUTPUT"; exit 0; fi
+          echo '::warning::工作機執行失敗；依持久化工作池判斷是否啟動替補。'
+          echo '工作機本次嘗試失敗，最終結果以工作池及發布為準。' >> "$GITHUB_STEP_SUMMARY"
+          set -euo pipefail
+          prefix="fr-runner-pool-${PHASE}-a${GITHUB_RUN_ATTEMPT}-w${FR_DB_WAVE}"
+          marker() {
+            local n
+            n=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$prefix-$1" --jq '[.artifacts[] | select(.expired == false)] | length' 2>/dev/null || echo 0)
+            [[ "$n" =~ ^[1-9][0-9]*$ ]]
+          }
+          if [[ "$PHASE" == crawl ]]; then
+            coordinator="爬蟲 工作池中央伺服器 00"
+            if [[ "$FR_CRAWL_WAVE" == 1 ]]; then coordinator="接手 $coordinator"; elif [[ "$FR_CRAWL_WAVE" -gt 1 ]]; then coordinator="接手${FR_CRAWL_WAVE} $coordinator"; fi
+          else
+            coordinator="DB 工作池中央伺服器 00"
+            if [[ "$FR_DB_WAVE" == 2 ]]; then coordinator="接手 $coordinator"; elif [[ "$FR_DB_WAVE" -gt 2 ]]; then coordinator="接手${FR_DB_WAVE} $coordinator"; fi
+          fi
+          deadline=$((SECONDS+900))
+          while :; do
+            if marker empty; then
+              echo "active=false" >> "$GITHUB_OUTPUT"
+              echo "工作池全部結案，無須補機。" >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            if marker drain; then
+              echo "active=false" >> "$GITHUB_OUTPUT"
+              echo "整組停止並等待新中央及15台新工作機，非任務完成。" >> "$GITHUB_STEP_SUMMARY"
+              exit 1
+            fi
+            status=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" --jq '.jobs[] | select(.name == "'"$coordinator"'") | .status' 2>/dev/null || true)
+            if [[ "$status" == completed ]]; then
+              # Recheck after reading the coordinator status to avoid a race.
+              if marker empty; then echo "active=false" >> "$GITHUB_OUTPUT"; exit 0; fi
+              echo "active=false" >> "$GITHUB_OUTPUT"
+              echo "::error::中央伺服器已停止，但任務池未結案；整組接手。"
+              exit 1
+            fi
+            if [[ "$FR_RUNNER_POOL_GENERATION" == 1 ]] || marker admitted; then
+              echo "active=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            if (( SECONDS >= deadline )); then
+              echo "active=false" >> "$GITHUB_OUTPUT"
+              echo "::error::尚無工作機成功連線，停止本輪個別替補。"
+              exit 1
+            fi
+            sleep 15
+          done
+      - name: 使用固定 FR 核心
+        if: ${{ steps.gate.outputs.active == 'true' && github.repository == 'fafagoback/FoodRadar-TW' }}
+        run: python3 frt/bootstrap.py
+      - name: ${{ github.repository == 'fafagoback/FoodRadar-TW' && '動態工作機（失敗時自動替補）' || '動態工作機（失敗即紅叉）' }}
+        if: ${{ steps.gate.outputs.active == 'true' }}
+        uses: ./.github/actions/fr-pool-worker
+        with:
+          phase: ${{ inputs.phase }}
+          index: ${{ inputs.index }}
+          epoch: ${{ inputs.epoch }}
+          history_run: ${{ inputs.history_run }}
+          raw_run: ${{ inputs.raw_run }}
+          has_current_raw: ${{ inputs.has_current_raw }}
+          has_legacy_index: ${{ inputs.has_legacy_index }}
+      - name: 失敗後判斷是否仍需替補
+        id: retry
+        if: ${{ !cancelled() && (failure() || github.repository == 'fafagoback/FoodRadar-TW') }}
+        env:
+          PHASE: ${{ inputs.phase }}
+          ATTEMPT_FAILED: ${{ job.status == 'failure' }}
+        run: |
+          if [[ "$ATTEMPT_FAILED" != true ]]; then echo "retry=false" >> "$GITHUB_OUTPUT"; exit 0; fi
+          echo '::warning::工作機執行失敗；依持久化工作池判斷是否啟動替補。'
+          echo '工作機本次嘗試失敗，最終結果以工作池及發布為準。' >> "$GITHUB_STEP_SUMMARY"
+          set -euo pipefail
+          prefix="fr-runner-pool-${PHASE}-a${GITHUB_RUN_ATTEMPT}-w${FR_DB_WAVE}"
+          marker() {
+            local n
+            n=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$prefix-$1" --jq '[.artifacts[] | select(.expired == false)] | length' 2>/dev/null || echo 0)
+            [[ "$n" =~ ^[1-9][0-9]*$ ]]
+          }
+          if [[ "$PHASE" == crawl ]]; then
+            coordinator="爬蟲 工作池中央伺服器 00"
+            if [[ "$FR_CRAWL_WAVE" == 1 ]]; then coordinator="接手 $coordinator"; elif [[ "$FR_CRAWL_WAVE" -gt 1 ]]; then coordinator="接手${FR_CRAWL_WAVE} $coordinator"; fi
+          else
+            coordinator="DB 工作池中央伺服器 00"
+            if [[ "$FR_DB_WAVE" == 2 ]]; then coordinator="接手 $coordinator"; elif [[ "$FR_DB_WAVE" -gt 2 ]]; then coordinator="接手${FR_DB_WAVE} $coordinator"; fi
+          fi
+          deadline=$((SECONDS+900))
+          while :; do
+            if marker empty; then
+              echo "active=false" >> "$GITHUB_OUTPUT"
+              echo "工作池全部結案，無須補機。" >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            if marker drain; then
+              echo "active=false" >> "$GITHUB_OUTPUT"
+              echo "整組停止並等待新中央及15台新工作機，非任務完成。" >> "$GITHUB_STEP_SUMMARY"
+              exit 1
+            fi
+            status=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" --jq '.jobs[] | select(.name == "'"$coordinator"'") | .status' 2>/dev/null || true)
+            if [[ "$status" == completed ]]; then
+              # Recheck after reading the coordinator status to avoid a race.
+              if marker empty; then echo "active=false" >> "$GITHUB_OUTPUT"; exit 0; fi
+              echo "active=false" >> "$GITHUB_OUTPUT"
+              echo "::error::中央伺服器已停止，但任務池未結案；整組接手。"
+              exit 1
+            fi
+            if [[ "$FR_RUNNER_POOL_GENERATION" == 1 ]] || marker admitted; then
+              echo "active=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            if (( SECONDS >= deadline )); then
+              echo "active=false" >> "$GITHUB_OUTPUT"
+              echo "::error::尚無工作機成功連線，停止本輪個別替補。"
+              exit 1
+            fi
+            sleep 15
+          done
+      - name: 使用固定 FR 核心
+        if: ${{ steps.gate.outputs.active == 'true' && github.repository == 'fafagoback/FoodRadar-TW' }}
+        run: python3 frt/bootstrap.py
+      - name: ${{ github.repository == 'fafagoback/FoodRadar-TW' && '動態工作機（失敗時自動替補）' || '動態工作機（失敗即紅叉）' }}
+        if: ${{ steps.gate.outputs.active == 'true' }}
+        uses: ./.github/actions/fr-pool-worker
+        with:
+          phase: ${{ inputs.phase }}
+          index: ${{ inputs.index }}
+          epoch: ${{ inputs.epoch }}
+          history_run: ${{ inputs.history_run }}
+          raw_run: ${{ inputs.raw_run }}
+          has_current_raw: ${{ inputs.has_current_raw }}
+          has_legacy_index: ${{ inputs.has_legacy_index }}
+      - name: 失敗後判斷是否仍需替補
+        id: retry
+        if: ${{ !cancelled() && (failure() || github.repository == 'fafagoback/FoodRadar-TW') }}
+        env:
+          PHASE: ${{ inputs.phase }}
+          ATTEMPT_FAILED: ${{ job.status == 'failure' }}
+        run: |
+          if [[ "$ATTEMPT_FAILED" != true ]]; then echo "retry=false" >> "$GITHUB_OUTPUT"; exit 0; fi
+          echo '::warning::工作機執行失敗；依持久化工作池判斷是否啟動替補。'
+          echo '工作機本次嘗試失敗，最終結果以工作池及發布為準。' >> "$GITHUB_STEP_SUMMARY"
+          set -euo pipefail
+          prefix="fr-runner-pool-${PHASE}-a${GITHUB_RUN_ATTEMPT}-w${FR_DB_WAVE}"
+          marker() {
+            local n
+            n=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$prefix-$1" --jq '[.artifacts[] | select(.expired == false)] | length' 2>/dev/null || echo 0)
+            [[ "$n" =~ ^[1-9][0-9]*$ ]]
+          }
+          if [[ "$PHASE" == crawl ]]; then
+            coordinator="爬蟲 工作池中央伺服器 00"
+            if [[ "$FR_CRAWL_WAVE" == 1 ]]; then coordinator="接手 $coordinator"; elif [[ "$FR_CRAWL_WAVE" -gt 1 ]]; then coordinator="接手${FR_CRAWL_WAVE} $coordinator"; fi
+          else
+            coordinator="DB 工作池中央伺服器 00"
+            if [[ "$FR_DB_WAVE" == 2 ]]; then coordinator="接手 $coordinator"; elif [[ "$FR_DB_WAVE" -gt 2 ]]; then coordinator="接手${FR_DB_WAVE} $coordinator"; fi
+          fi
+          deadline=$((SECONDS+900))
+          while :; do
+            if marker empty; then
+              echo "active=false" >> "$GITHUB_OUTPUT"
+              echo "工作池全部結案，無須補機。" >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            if marker drain; then
+              echo "active=false" >> "$GITHUB_OUTPUT"
+              echo "整組停止並等待新中央及15台新工作機，非任務完成。" >> "$GITHUB_STEP_SUMMARY"
+              exit 1
+            fi
+            status=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" --jq '.jobs[] | select(.name == "'"$coordinator"'") | .status' 2>/dev/null || true)
+            if [[ "$status" == completed ]]; then
+              # Recheck after reading the coordinator status to avoid a race.
+              if marker empty; then echo "active=false" >> "$GITHUB_OUTPUT"; exit 0; fi
+              echo "active=false" >> "$GITHUB_OUTPUT"
+              echo "::error::中央伺服器已停止，但任務池未結案；整組接手。"
+              exit 1
+            fi
+            if [[ "$FR_RUNNER_POOL_GENERATION" == 1 ]] || marker admitted; then
+              echo "active=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            if (( SECONDS >= deadline )); then
+              echo "active=false" >> "$GITHUB_OUTPUT"
+              echo "::error::尚無工作機成功連線，停止本輪個別替補。"
+              exit 1
+            fi
+            sleep 15
+          done
+      - name: 使用固定 FR 核心
+        if: ${{ steps.gate.outputs.active == 'true' && github.repository == 'fafagoback/FoodRadar-TW' }}
+        run: python3 frt/bootstrap.py
+      - name: ${{ github.repository == 'fafagoback/FoodRadar-TW' && '動態工作機（失敗時自動替補）' || '動態工作機（失敗即紅叉）' }}
+        if: ${{ steps.gate.outputs.active == 'true' }}
+        uses: ./.github/actions/fr-pool-worker
+        with:
+          phase: ${{ inputs.phase }}
+          index: ${{ inputs.index }}
+          epoch: ${{ inputs.epoch }}
+          history_run: ${{ inputs.history_run }}
+          raw_run: ${{ inputs.raw_run }}
+          has_current_raw: ${{ inputs.has_current_raw }}
+          has_legacy_index: ${{ inputs.has_legacy_index }}
+      - name: 失敗後判斷是否仍需替補
+        id: retry
+        if: ${{ !cancelled() && (failure() || github.repository == 'fafagoback/FoodRadar-TW') }}
+        env:
+          PHASE: ${{ inputs.phase }}
+          ATTEMPT_FAILED: ${{ job.status == 'failure' }}
+        run: |
+          if [[ "$ATTEMPT_FAILED" != true ]]; then echo "retry=false" >> "$GITHUB_OUTPUT"; exit 0; fi
+          echo '::warning::工作機執行失敗；依持久化工作池判斷是否啟動替補。'
+          echo '工作機本次嘗試失敗，最終結果以工作池及發布為準。' >> "$GITHUB_STEP_SUMMARY"
+          set -euo pipefail
+          prefix="fr-runner-pool-${PHASE}-a${GITHUB_RUN_ATTEMPT}-w${FR_DB_WAVE}"
+          marker() {
+            local n
+            n=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$prefix-$1" --jq '[.artifacts[] | select(.expired == false)] | length' 2>/dev/null || echo 0)
+            [[ "$n" =~ ^[1-9][0-9]*$ ]]
+          }
+          if [[ "$PHASE" == crawl ]]; then
+            coordinator="爬蟲 工作池中央伺服器 00"
+            if [[ "$FR_CRAWL_WAVE" == 1 ]]; then coordinator="接手 $coordinator"; elif [[ "$FR_CRAWL_WAVE" -gt 1 ]]; then coordinator="接手${FR_CRAWL_WAVE} $coordinator"; fi
+          else
+            coordinator="DB 工作池中央伺服器 00"
+            if [[ "$FR_DB_WAVE" == 2 ]]; then coordinator="接手 $coordinator"; elif [[ "$FR_DB_WAVE" -gt 2 ]]; then coordinator="接手${FR_DB_WAVE} $coordinator"; fi
+          fi
+          deadline=$((SECONDS+900))
+          while :; do
+            if marker empty; then
+              echo "active=false" >> "$GITHUB_OUTPUT"
+              echo "工作池全部結案，無須補機。" >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            if marker drain; then
+              echo "active=false" >> "$GITHUB_OUTPUT"
+              echo "整組停止並等待新中央及15台新工作機，非任務完成。" >> "$GITHUB_STEP_SUMMARY"
+              exit 1
+            fi
+            status=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" --jq '.jobs[] | select(.name == "'"$coordinator"'") | .status' 2>/dev/null || true)
+            if [[ "$status" == completed ]]; then
+              # Recheck after reading the coordinator status to avoid a race.
+              if marker empty; then echo "active=false" >> "$GITHUB_OUTPUT"; exit 0; fi
+              echo "active=false" >> "$GITHUB_OUTPUT"
+              echo "::error::中央伺服器已停止，但任務池未結案；整組接手。"
+              exit 1
+            fi
+            if [[ "$FR_RUNNER_POOL_GENERATION" == 1 ]] || marker admitted; then
+              echo "active=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            if (( SECONDS >= deadline )); then
+              echo "active=false" >> "$GITHUB_OUTPUT"
+              echo "::error::尚無工作機成功連線，停止本輪個別替補。"
+              exit 1
+            fi
+            sleep 15
+          done
+      - name: 使用固定 FR 核心
+        if: ${{ steps.gate.outputs.active == 'true' && github.repository == 'fafagoback/FoodRadar-TW' }}
+        run: python3 frt/bootstrap.py
+      - name: ${{ github.repository == 'fafagoback/FoodRadar-TW' && '動態工作機（失敗時自動替補）' || '動態工作機（失敗即紅叉）' }}
+        if: ${{ steps.gate.outputs.active == 'true' }}
+        uses: ./.github/actions/fr-pool-worker
+        with:
+          phase: ${{ inputs.phase }}
+          index: ${{ inputs.index }}
+          epoch: ${{ inputs.epoch }}
+          history_run: ${{ inputs.history_run }}
+          raw_run: ${{ inputs.raw_run }}
+          has_current_raw: ${{ inputs.has_current_raw }}
+          has_legacy_index: ${{ inputs.has_legacy_index }}
+      - name: 失敗後判斷是否仍需替補
+        id: retry
+        if: ${{ !cancelled() && (failure() || github.repository == 'fafagoback/FoodRadar-TW') }}
+        env:
+          PHASE: ${{ inputs.phase }}
+          ATTEMPT_FAILED: ${{ job.status == 'failure' }}
+        run: |
+          if [[ "$ATTEMPT_FAILED" != true ]]; then echo "retry=false" >> "$GITHUB_OUTPUT"; exit 0; fi
+          echo '::warning::工作機執行失敗；依持久化工作池判斷是否啟動替補。'
+          echo '工作機本次嘗試失敗，最終結果以工作池及發布為準。' >> "$GITHUB_STEP_SUMMARY"
+          set -euo pipefail
+          prefix="fr-runner-pool-${PHASE}-a${GITHUB_RUN_ATTEMPT}-w${FR_DB_WAVE}"
+          marker() {
+            local n
+            n=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$prefix-$1" --jq '[.artifacts[] | select(.expired == false)] | length' 2>/dev/null || echo 0)
+            [[ "$n" =~ ^[1-9][0-9]*$ ]]
+          }
+          if [[ "$PHASE" == crawl ]]; then
+            coordinator="爬蟲 工作池中央伺服器 00"
+            if [[ "$FR_CRAWL_WAVE" == 1 ]]; then coordinator="接手 $coordinator"; elif [[ "$FR_CRAWL_WAVE" -gt 1 ]]; then coordinator="接手${FR_CRAWL_WAVE} $coordinator"; fi
+          else
+            coordinator="DB 工作池中央伺服器 00"
+            if [[ "$FR_DB_WAVE" == 2 ]]; then coordinator="接手 $coordinator"; elif [[ "$FR_DB_WAVE" -gt 2 ]]; then coordinator="接手${FR_DB_WAVE} $coordinator"; fi
+          fi
+          deadline=$((SECONDS+900))
+          while :; do
+            if marker empty; then
+              echo "active=false" >> "$GITHUB_OUTPUT"
+              echo "工作池全部結案，無須補機。" >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            if marker drain; then
+              echo "active=false" >> "$GITHUB_OUTPUT"
+              echo "整組停止並等待新中央及15台新工作機，非任務完成。" >> "$GITHUB_STEP_SUMMARY"
+              exit 1
+            fi
+            status=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" --jq '.jobs[] | select(.name == "'"$coordinator"'") | .status' 2>/dev/null || true)
+            if [[ "$status" == completed ]]; then
+              # Recheck after reading the coordinator status to avoid a race.
+              if marker empty; then echo "active=false" >> "$GITHUB_OUTPUT"; exit 0; fi
+              echo "active=false" >> "$GITHUB_OUTPUT"
+              echo "::error::中央伺服器已停止，但任務池未結案；整組接手。"
+              exit 1
+            fi
+            if [[ "$FR_RUNNER_POOL_GENERATION" == 1 ]] || marker admitted; then
+              echo "active=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            if (( SECONDS >= deadline )); then
+              echo "active=false" >> "$GITHUB_OUTPUT"
+              echo "::error::尚無工作機成功連線，停止本輪個別替補。"
+              exit 1
+            fi
+            sleep 15
+          done
+      - name: 使用固定 FR 核心
+        if: ${{ steps.gate.outputs.active == 'true' && github.repository == 'fafagoback/FoodRadar-TW' }}
+        run: python3 frt/bootstrap.py
+      - name: ${{ github.repository == 'fafagoback/FoodRadar-TW' && '動態工作機（失敗時自動替補）' || '動態工作機（失敗即紅叉）' }}
+        if: ${{ steps.gate.outputs.active == 'true' }}
+        uses: ./.github/actions/fr-pool-worker
+        with:
+          phase: ${{ inputs.phase }}
+          index: ${{ inputs.index }}
+          epoch: ${{ inputs.epoch }}
+          history_run: ${{ inputs.history_run }}
+          raw_run: ${{ inputs.raw_run }}
+          has_current_raw: ${{ inputs.has_current_raw }}
+          has_legacy_index: ${{ inputs.has_legacy_index }}
+      - name: 失敗後判斷是否仍需替補
+        id: retry
+        if: ${{ !cancelled() && (failure() || github.repository == 'fafagoback/FoodRadar-TW') }}
+        env:
+          PHASE: ${{ inputs.phase }}
+          ATTEMPT_FAILED: ${{ job.status == 'failure' }}
+        run: |
+          if [[ "$ATTEMPT_FAILED" != true ]]; then echo "retry=false" >> "$GITHUB_OUTPUT"; exit 0; fi
+          echo '::warning::工作機執行失敗；依持久化工作池判斷是否啟動替補。'
+          echo '工作機本次嘗試失敗，最終結果以工作池及發布為準。' >> "$GITHUB_STEP_SUMMARY"
+          set -euo pipefail
+          prefix="fr-runner-pool-${PHASE}-a${GITHUB_RUN_ATTEMPT}-w${FR_DB_WAVE}"
+          marker() {
+            local n
+            n=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$prefix-$1" --jq '[.artifacts[] | select(.expired == false)] | length' 2>/dev/null || echo 0)
+            [[ "$n" =~ ^[1-9][0-9]*$ ]]
+          }
+          if [[ "$PHASE" == crawl ]]; then
+            coordinator="爬蟲 工作池中央伺服器 00"
+            if [[ "$FR_CRAWL_WAVE" == 1 ]]; then coordinator="接手 $coordinator"; elif [[ "$FR_CRAWL_WAVE" -gt 1 ]]; then coordinator="接手${FR_CRAWL_WAVE} $coordinator"; fi
+          else
+            coordinator="DB 工作池中央伺服器 00"
+            if [[ "$FR_DB_WAVE" == 2 ]]; then coordinator="接手 $coordinator"; elif [[ "$FR_DB_WAVE" -gt 2 ]]; then coordinator="接手${FR_DB_WAVE} $coordinator"; fi
+          fi
+          deadline=$((SECONDS+900))
+          while :; do
+            if marker empty; then
+              echo "active=false" >> "$GITHUB_OUTPUT"
+              echo "工作池全部結案，無須補機。" >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            if marker drain; then
+              echo "active=false" >> "$GITHUB_OUTPUT"
+              echo "整組停止並等待新中央及15台新工作機，非任務完成。" >> "$GITHUB_STEP_SUMMARY"
+              exit 1
+            fi
+            status=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" --jq '.jobs[] | select(.name == "'"$coordinator"'") | .status' 2>/dev/null || true)
+            if [[ "$status" == completed ]]; then
+              # Recheck after reading the coordinator status to avoid a race.
+              if marker empty; then echo "active=false" >> "$GITHUB_OUTPUT"; exit 0; fi
+              echo "active=false" >> "$GITHUB_OUTPUT"
+              echo "::error::中央伺服器已停止，但任務池未結案；整組接手。"
+              exit 1
+            fi
+            if [[ "$FR_RUNNER_POOL_GENERATION" == 1 ]] || marker admitted; then
+              echo "active=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            if (( SECONDS >= deadline )); then
+              echo "active=false" >> "$GITHUB_OUTPUT"
+              echo "::error::尚無工作機成功連線，停止本輪個別替補。"
+              exit 1
+            fi
+            sleep 15
+          done
+      - name: 使用固定 FR 核心
+        if: ${{ steps.gate.outputs.active == 'true' && github.repository == 'fafagoback/FoodRadar-TW' }}
+        run: python3 frt/bootstrap.py
+      - name: ${{ github.repository == 'fafagoback/FoodRadar-TW' && '動態工作機（失敗時自動替補）' || '動態工作機（失敗即紅叉）' }}
+        if: ${{ steps.gate.outputs.active == 'true' }}
+        uses: ./.github/actions/fr-pool-worker
+        with:
+          phase: ${{ inputs.phase }}
+          index: ${{ inputs.index }}
+          epoch: ${{ inputs.epoch }}
+          history_run: ${{ inputs.history_run }}
+          raw_run: ${{ inputs.raw_run }}
+          has_current_raw: ${{ inputs.has_current_raw }}
+          has_legacy_index: ${{ inputs.has_legacy_index }}
+      - name: 失敗後判斷是否仍需替補
+        id: retry
+        if: ${{ !cancelled() && (failure() || github.repository == 'fafagoback/FoodRadar-TW') }}
+        env:
+          PHASE: ${{ inputs.phase }}
+          ATTEMPT_FAILED: ${{ job.status == 'failure' }}
+        run: |
+          if [[ "$ATTEMPT_FAILED" != true ]]; then echo "retry=false" >> "$GITHUB_OUTPUT"; exit 0; fi
+          echo '::warning::工作機執行失敗；依持久化工作池判斷是否啟動替補。'
+          echo '工作機本次嘗試失敗，最終結果以工作池及發布為準。' >> "$GITHUB_STEP_SUMMARY"
+          set -euo pipefail
+          prefix="fr-runner-pool-${PHASE}-a${GITHUB_RUN_ATTEMPT}-w${FR_DB_WAVE}"
+          marker() {
+            local n
+            n=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$prefix-$1" --jq '[.artifacts[] | select(.expired == false)] | length' 2>/dev/null || echo 0)
+            [[ "$n" =~ ^[1-9][0-9]*$ ]]
+          }
+          if [[ "$PHASE" == crawl ]]; then
+            coordinator="爬蟲 工作池中央伺服器 00"
+            if [[ "$FR_CRAWL_WAVE" == 1 ]]; then coordinator="接手 $coordinator"; elif [[ "$FR_CRAWL_WAVE" -gt 1 ]]; then coordinator="接手${FR_CRAWL_WAVE} $coordinator"; fi
+          else
+            coordinator="DB 工作池中央伺服器 00"
+            if [[ "$FR_DB_WAVE" == 2 ]]; then coordinator="接手 $coordinator"; elif [[ "$FR_DB_WAVE" -gt 2 ]]; then coordinator="接手${FR_DB_WAVE} $coordinator"; fi
+          fi
+          deadline=$((SECONDS+900))
+          while :; do
+            if marker empty; then
+              echo "active=false" >> "$GITHUB_OUTPUT"
+              echo "工作池全部結案，無須補機。" >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            if marker drain; then
+              echo "active=false" >> "$GITHUB_OUTPUT"
+              echo "整組停止並等待新中央及15台新工作機，非任務完成。" >> "$GITHUB_STEP_SUMMARY"
+              exit 1
+            fi
+            status=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" --jq '.jobs[] | select(.name == "'"$coordinator"'") | .status' 2>/dev/null || true)
+            if [[ "$status" == completed ]]; then
+              # Recheck after reading the coordinator status to avoid a race.
+              if marker empty; then echo "active=false" >> "$GITHUB_OUTPUT"; exit 0; fi
+              echo "active=false" >> "$GITHUB_OUTPUT"
+              echo "::error::中央伺服器已停止，但任務池未結案；整組接手。"
+              exit 1
+            fi
+            if [[ "$FR_RUNNER_POOL_GENERATION" == 1 ]] || marker admitted; then
+              echo "active=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            if (( SECONDS >= deadline )); then
+              echo "active=false" >> "$GITHUB_OUTPUT"
+              echo "::error::尚無工作機成功連線，停止本輪個別替補。"
+              exit 1
+            fi
+            sleep 15
+          done
+      - name: 使用固定 FR 核心
+        if: ${{ steps.gate.outputs.active == 'true' && github.repository == 'fafagoback/FoodRadar-TW' }}
+        run: python3 frt/bootstrap.py
+      - name: ${{ github.repository == 'fafagoback/FoodRadar-TW' && '動態工作機（失敗時自動替補）' || '動態工作機（失敗即紅叉）' }}
+        if: ${{ steps.gate.outputs.active == 'true' }}
+        uses: ./.github/actions/fr-pool-worker
+        with:
+          phase: ${{ inputs.phase }}
+          index: ${{ inputs.index }}
+          epoch: ${{ inputs.epoch }}
+          history_run: ${{ inputs.history_run }}
+          raw_run: ${{ inputs.raw_run }}
+          has_current_raw: ${{ inputs.has_current_raw }}
+          has_legacy_index: ${{ inputs.has_legacy_index }}
+      - name: 失敗後判斷是否仍需替補
+        id: retry
+        if: ${{ !cancelled() && (failure() || github.repository == 'fafagoback/FoodRadar-TW') }}
+        env:
+          PHASE: ${{ inputs.phase }}
+          ATTEMPT_FAILED: ${{ job.status == 'failure' }}
+        run: |
+          if [[ "$ATTEMPT_FAILED" != true ]]; then echo "retry=false" >> "$GITHUB_OUTPUT"; exit 0; fi
+          echo '::warning::工作機執行失敗；依持久化工作池判斷是否啟動替補。'
+          echo '工作機本次嘗試失敗，最終結果以工作池及發布為準。' >> "$GITHUB_STEP_SUMMARY"
+          set -euo pipefail
+          prefix="fr-runner-pool-${PHASE}-a${GITHUB_RUN_ATTEMPT}-w${FR_DB_WAVE}"
+          marker() {
+            local n
+            n=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$prefix-$1" --jq '[.artifacts[] | select(.expired == false)] | length' 2>/dev/null || echo 0)
+            [[ "$n" =~ ^[1-9][0-9]*$ ]]
+          }
+          if [[ "$PHASE" == crawl ]]; then
+            coordinator="爬蟲 工作池中央伺服器 00"
+            if [[ "$FR_CRAWL_WAVE" == 1 ]]; then coordinator="接手 $coordinator"; elif [[ "$FR_CRAWL_WAVE" -gt 1 ]]; then coordinator="接手${FR_CRAWL_WAVE} $coordinator"; fi
+          else
+            coordinator="DB 工作池中央伺服器 00"
+            if [[ "$FR_DB_WAVE" == 2 ]]; then coordinator="接手 $coordinator"; elif [[ "$FR_DB_WAVE" -gt 2 ]]; then coordinator="接手${FR_DB_WAVE} $coordinator"; fi
+          fi
+          deadline=$((SECONDS+900))
+          while :; do
+            if marker empty; then
+              echo "active=false" >> "$GITHUB_OUTPUT"
+              echo "工作池全部結案，無須補機。" >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            if marker drain; then
+              echo "active=false" >> "$GITHUB_OUTPUT"
+              echo "整組停止並等待新中央及15台新工作機，非任務完成。" >> "$GITHUB_STEP_SUMMARY"
+              exit 1
+            fi
+            status=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" --jq '.jobs[] | select(.name == "'"$coordinator"'") | .status' 2>/dev/null || true)
+            if [[ "$status" == completed ]]; then
+              # Recheck after reading the coordinator status to avoid a race.
+              if marker empty; then echo "active=false" >> "$GITHUB_OUTPUT"; exit 0; fi
+              echo "active=false" >> "$GITHUB_OUTPUT"
+              echo "::error::中央伺服器已停止，但任務池未結案；整組接手。"
+              exit 1
+            fi
+            if [[ "$FR_RUNNER_POOL_GENERATION" == 1 ]] || marker admitted; then
+              echo "active=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            if (( SECONDS >= deadline )); then
+              echo "active=false" >> "$GITHUB_OUTPUT"
+              echo "::error::尚無工作機成功連線，停止本輪個別替補。"
+              exit 1
+            fi
+            sleep 15
+          done
+      - name: 使用固定 FR 核心
+        if: ${{ steps.gate.outputs.active == 'true' && github.repository == 'fafagoback/FoodRadar-TW' }}
+        run: python3 frt/bootstrap.py
+      - name: ${{ github.repository == 'fafagoback/FoodRadar-TW' && '動態工作機（失敗時自動替補）' || '動態工作機（失敗即紅叉）' }}
+        if: ${{ steps.gate.outputs.active == 'true' }}
+        uses: ./.github/actions/fr-pool-worker
+        with:
+          phase: ${{ inputs.phase }}
+          index: ${{ inputs.index }}
+          epoch: ${{ inputs.epoch }}
+          history_run: ${{ inputs.history_run }}
+          raw_run: ${{ inputs.raw_run }}
+          has_current_raw: ${{ inputs.has_current_raw }}
+          has_legacy_index: ${{ inputs.has_legacy_index }}
+      - name: 失敗後判斷是否仍需替補
+        id: retry
+        if: ${{ !cancelled() && (failure() || github.repository == 'fafagoback/FoodRadar-TW') }}
+        env:
+          PHASE: ${{ inputs.phase }}
+          ATTEMPT_FAILED: ${{ job.status == 'failure' }}
+        run: |
+          if [[ "$ATTEMPT_FAILED" != true ]]; then echo "retry=false" >> "$GITHUB_OUTPUT"; exit 0; fi
+          echo '::warning::工作機執行失敗；依持久化工作池判斷是否啟動替補。'
+          echo '工作機本次嘗試失敗，最終結果以工作池及發布為準。' >> "$GITHUB_STEP_SUMMARY"
+          set -euo pipefail
+          prefix="fr-runner-pool-${PHASE}-a${GITHUB_RUN_ATTEMPT}-w${FR_DB_WAVE}"
+          marker() {
+            local n
+            n=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$prefix-$1" --jq '[.artifacts[] | select(.expired == false)] | length' 2>/dev/null || echo 0)
+            [[ "$n" =~ ^[1-9][0-9]*$ ]]
+          }
+          if [[ "$PHASE" == crawl ]]; then
+            coordinator="爬蟲 工作池中央伺服器 00"
+            if [[ "$FR_CRAWL_WAVE" == 1 ]]; then coordinator="接手 $coordinator"; elif [[ "$FR_CRAWL_WAVE" -gt 1 ]]; then coordinator="接手${FR_CRAWL_WAVE} $coordinator"; fi
+          else
+            coordinator="DB 工作池中央伺服器 00"
+            if [[ "$FR_DB_WAVE" == 2 ]]; then coordinator="接手 $coordinator"; elif [[ "$FR_DB_WAVE" -gt 2 ]]; then coordinator="接手${FR_DB_WAVE} $coordinator"; fi
+          fi
+          deadline=$((SECONDS+900))
+          while :; do
+            if marker empty; then
+              echo "active=false" >> "$GITHUB_OUTPUT"
+              echo "工作池全部結案，無須補機。" >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            if marker drain; then
+              echo "active=false" >> "$GITHUB_OUTPUT"
+              echo "整組停止並等待新中央及15台新工作機，非任務完成。" >> "$GITHUB_STEP_SUMMARY"
+              exit 1
+            fi
+            status=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" --jq '.jobs[] | select(.name == "'"$coordinator"'") | .status' 2>/dev/null || true)
+            if [[ "$status" == completed ]]; then
+              # Recheck after reading the coordinator status to avoid a race.
+              if marker empty; then echo "active=false" >> "$GITHUB_OUTPUT"; exit 0; fi
+              echo "active=false" >> "$GITHUB_OUTPUT"
+              echo "::error::中央伺服器已停止，但任務池未結案；整組接手。"
+              exit 1
+            fi
+            if [[ "$FR_RUNNER_POOL_GENERATION" == 1 ]] || marker admitted; then
+              echo "active=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            if (( SECONDS >= deadline )); then
+              echo "active=false" >> "$GITHUB_OUTPUT"
+              echo "::error::尚無工作機成功連線，停止本輪個別替補。"
+              exit 1
+            fi
+            sleep 15
+          done
+      - name: 使用固定 FR 核心
+        if: ${{ steps.gate.outputs.active == 'true' && github.repository == 'fafagoback/FoodRadar-TW' }}
+        run: python3 frt/bootstrap.py
+      - name: ${{ github.repository == 'fafagoback/FoodRadar-TW' && '動態工作機（失敗時自動替補）' || '動態工作機（失敗即紅叉）' }}
+        if: ${{ steps.gate.outputs.active == 'true' }}
+        uses: ./.github/actions/fr-pool-worker
+        with:
+          phase: ${{ inputs.phase }}
+          index: ${{ inputs.index }}
+          epoch: ${{ inputs.epoch }}
+          history_run: ${{ inputs.history_run }}
+          raw_run: ${{ inputs.raw_run }}
+          has_current_raw: ${{ inputs.has_current_raw }}
+          has_legacy_index: ${{ inputs.has_legacy_index }}
+      - name: 失敗後判斷是否仍需替補
+        id: retry
+        if: ${{ !cancelled() && (failure() || github.repository == 'fafagoback/FoodRadar-TW') }}
+        env:
+          PHASE: ${{ inputs.phase }}
+          ATTEMPT_FAILED: ${{ job.status == 'failure' }}
+        run: |
+          if [[ "$ATTEMPT_FAILED" != true ]]; then echo "retry=false" >> "$GITHUB_OUTPUT"; exit 0; fi
+          echo '::warning::工作機執行失敗；依持久化工作池判斷是否啟動替補。'
+          echo '工作機本次嘗試失敗，最終結果以工作池及發布為準。' >> "$GITHUB_STEP_SUMMARY"
+          set -euo pipefail
+          prefix="fr-runner-pool-${PHASE}-a${GITHUB_RUN_ATTEMPT}-w${FR_DB_WAVE}"
+          marker() {
+            local n
+            n=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$prefix-$1" --jq '[.artifacts[] | select(.expired == false)] | length' 2>/dev/null || echo 0)
+            [[ "$n" =~ ^[1-9][0-9]*$ ]]
+          }
+          if [[ "$PHASE" == crawl ]]; then
+            coordinator="爬蟲 工作池中央伺服器 00"
+            if [[ "$FR_CRAWL_WAVE" == 1 ]]; then coordinator="接手 $coordinator"; elif [[ "$FR_CRAWL_WAVE" -gt 1 ]]; then coordinator="接手${FR_CRAWL_WAVE} $coordinator"; fi
+          else
+            coordinator="DB 工作池中央伺服器 00"
+            if [[ "$FR_DB_WAVE" == 2 ]]; then coordinator="接手 $coordinator"; elif [[ "$FR_DB_WAVE" -gt 2 ]]; then coordinator="接手${FR_DB_WAVE} $coordinator"; fi
+          fi
+          deadline=$((SECONDS+900))
+          while :; do
+            if marker empty; then
+              echo "active=false" >> "$GITHUB_OUTPUT"
+              echo "工作池全部結案，無須補機。" >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            if marker drain; then
+              echo "active=false" >> "$GITHUB_OUTPUT"
+              echo "整組停止並等待新中央及15台新工作機，非任務完成。" >> "$GITHUB_STEP_SUMMARY"
+              exit 1
+            fi
+            status=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" --jq '.jobs[] | select(.name == "'"$coordinator"'") | .status' 2>/dev/null || true)
+            if [[ "$status" == completed ]]; then
+              # Recheck after reading the coordinator status to avoid a race.
+              if marker empty; then echo "active=false" >> "$GITHUB_OUTPUT"; exit 0; fi
+              echo "active=false" >> "$GITHUB_OUTPUT"
+              echo "::error::中央伺服器已停止，但任務池未結案；整組接手。"
+              exit 1
+            fi
+            if [[ "$FR_RUNNER_POOL_GENERATION" == 1 ]] || marker admitted; then
+              echo "active=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            if (( SECONDS >= deadline )); then
+              echo "active=false" >> "$GITHUB_OUTPUT"
+              echo "::error::尚無工作機成功連線，停止本輪個別替補。"
+              exit 1
+            fi
+            sleep 15
+          done
+      - name: 使用固定 FR 核心
+        if: ${{ steps.gate.outputs.active == 'true' && github.repository == 'fafagoback/FoodRadar-TW' }}
+        run: python3 frt/bootstrap.py
+      - name: ${{ github.repository == 'fafagoback/FoodRadar-TW' && '動態工作機（失敗時自動替補）' || '動態工作機（失敗即紅叉）' }}
+        if: ${{ steps.gate.outputs.active == 'true' }}
+        uses: ./.github/actions/fr-pool-worker
+        with:
+          phase: ${{ inputs.phase }}
+          index: ${{ inputs.index }}
+          epoch: ${{ inputs.epoch }}
+          history_run: ${{ inputs.history_run }}
+          raw_run: ${{ inputs.raw_run }}
+          has_current_raw: ${{ inputs.has_current_raw }}
+          has_legacy_index: ${{ inputs.has_legacy_index }}
+      - name: 失敗後判斷是否仍需替補
+        id: retry
+        if: ${{ !cancelled() && (failure() || github.repository == 'fafagoback/FoodRadar-TW') }}
+        env:
+          PHASE: ${{ inputs.phase }}
+          ATTEMPT_FAILED: ${{ job.status == 'failure' }}
+        run: |
+          if [[ "$ATTEMPT_FAILED" != true ]]; then echo "retry=false" >> "$GITHUB_OUTPUT"; exit 0; fi
+          echo '::warning::工作機執行失敗；依持久化工作池判斷是否啟動替補。'
+          echo '工作機本次嘗試失敗，最終結果以工作池及發布為準。' >> "$GITHUB_STEP_SUMMARY"
+          set -euo pipefail
+          prefix="fr-runner-pool-${PHASE}-a${GITHUB_RUN_ATTEMPT}-w${FR_DB_WAVE}"
+          marker() {
+            local n
+            n=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$prefix-$1" --jq '[.artifacts[] | select(.expired == false)] | length' 2>/dev/null || echo 0)
+            [[ "$n" =~ ^[1-9][0-9]*$ ]]
+          }
+          if [[ "$PHASE" == crawl ]]; then
+            coordinator="爬蟲 工作池中央伺服器 00"
+            if [[ "$FR_CRAWL_WAVE" == 1 ]]; then coordinator="接手 $coordinator"; elif [[ "$FR_CRAWL_WAVE" -gt 1 ]]; then coordinator="接手${FR_CRAWL_WAVE} $coordinator"; fi
+          else
+            coordinator="DB 工作池中央伺服器 00"
+            if [[ "$FR_DB_WAVE" == 2 ]]; then coordinator="接手 $coordinator"; elif [[ "$FR_DB_WAVE" -gt 2 ]]; then coordinator="接手${FR_DB_WAVE} $coordinator"; fi
+          fi
+          deadline=$((SECONDS+900))
+          while :; do
+            if marker empty; then
+              echo "active=false" >> "$GITHUB_OUTPUT"
+              echo "工作池全部結案，無須補機。" >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            if marker drain; then
+              echo "active=false" >> "$GITHUB_OUTPUT"
+              echo "整組停止並等待新中央及15台新工作機，非任務完成。" >> "$GITHUB_STEP_SUMMARY"
+              exit 1
+            fi
+            status=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" --jq '.jobs[] | select(.name == "'"$coordinator"'") | .status' 2>/dev/null || true)
+            if [[ "$status" == completed ]]; then
+              # Recheck after reading the coordinator status to avoid a race.
+              if marker empty; then echo "active=false" >> "$GITHUB_OUTPUT"; exit 0; fi
+              echo "active=false" >> "$GITHUB_OUTPUT"
+              echo "::error::中央伺服器已停止，但任務池未結案；整組接手。"
+              exit 1
+            fi
+            if [[ "$FR_RUNNER_POOL_GENERATION" == 1 ]] || marker admitted; then
+              echo "active=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            if (( SECONDS >= deadline )); then
+              echo "active=false" >> "$GITHUB_OUTPUT"
+              echo "::error::尚無工作機成功連線，停止本輪個別替補。"
+              exit 1
+            fi
+            sleep 15
+          done
       - name: 使用固定 FR 核心
         if: ${{ steps.gate.outputs.active == 'true' && github.repository == 'fafagoback/FoodRadar-TW' }}
         run: python3 frt/bootstrap.py
@@ -122,1492 +1179,7 @@ jobs:
               if [[ "$FR_CRAWL_WAVE" == 1 ]]; then coordinator="接手 $coordinator"; elif [[ "$FR_CRAWL_WAVE" -gt 1 ]]; then coordinator="接手${FR_CRAWL_WAVE} $coordinator"; fi
             else
               coordinator="DB 工作池中央伺服器 00"
-              if [[ "$FR_DB_WAVE" -gt 0 ]]; then coordinator="接手 $coordinator"; fi
-            fi
-            status=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" --jq '.jobs[] | select(.name == "'"$coordinator"'") | .status' 2>/dev/null || true)
-            if [[ "$status" == completed ]]; then count=1; fi
-          fi
-          if [[ "$count" =~ ^[1-9][0-9]*$ ]]; then echo "retry=false" >> "$GITHUB_OUTPUT"; else echo "retry=true" >> "$GITHUB_OUTPUT"; fi
-  attempt_2:
-    name: 第 2 台
-    needs: attempt_1
-    if: ${{ !cancelled() && (needs.attempt_1.result == 'failure' || (github.repository == 'fafagoback/FoodRadar-TW' && needs.attempt_1.result == 'success' && needs.attempt_1.outputs.retry != 'false')) && needs.attempt_1.outputs.retry != 'false' }}
-    runs-on: ubuntu-latest
-    continue-on-error: ${{ github.repository == 'fafagoback/FoodRadar-TW' }}
-    timeout-minutes: 350
-    permissions:
-      actions: read
-      contents: write
-      id-token: write
-    outputs:
-      retry: ${{ steps.retry.outputs.retry }}
-    env:
-      FR_QUEUE_BACKEND: runner
-      FR_RUNNER_POOL_REPLACEMENT: '1'
-      FR_RUNNER_POOL_GENERATION: '2'
-      FR_RUNNER_POOL_CANDIDATES: '240'
-      FR_RUNNER_POOL_DIRECT_ONLY: '1'
-      FR_CRAWL_WAVE: ${{ inputs.wave }}
-      FR_DB_WAVE: ${{ inputs.wave }}
-      FR_DB_LOCAL_ONLY: '1'
-      FR_POOL_RESUME_RUN: ${{ inputs.resume_run }}
-      FR_DISCOVERY_SCOPE: ${{ github.repository == 'fafagoback/FoodRadar-TW' && 'custom' || 'single' }}
-      GH_TOKEN: ${{ github.token }}
-    steps:
-      - name: 取得程式碼
-        uses: actions/checkout@v4
-      - name: 已清空的工作池不啟動替補工作
-        id: gate
-        shell: bash
-        env:
-          PHASE: ${{ inputs.phase }}
-        run: |
-          prefix="fr-runner-pool-${PHASE}-a${GITHUB_RUN_ATTEMPT}-w${FR_DB_WAVE}"
-          count=0
-          for label in empty drain; do
-            n=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$prefix-$label" --jq '[.artifacts[] | select(.expired == false)] | length' 2>/dev/null || echo 0)
-            if [[ "$n" =~ ^[1-9][0-9]*$ ]]; then count=1; break; fi
-          done
-          if [[ "$count" == 0 ]]; then
-            if [[ "$PHASE" == crawl ]]; then
-              coordinator="爬蟲 工作池中央伺服器 00"
-              if [[ "$FR_CRAWL_WAVE" == 1 ]]; then coordinator="接手 $coordinator"; elif [[ "$FR_CRAWL_WAVE" -gt 1 ]]; then coordinator="接手${FR_CRAWL_WAVE} $coordinator"; fi
-            else
-              coordinator="DB 工作池中央伺服器 00"
-              if [[ "$FR_DB_WAVE" -gt 0 ]]; then coordinator="接手 $coordinator"; fi
-            fi
-            status=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" --jq '.jobs[] | select(.name == "'"$coordinator"'") | .status' 2>/dev/null || true)
-            if [[ "$status" == completed ]]; then count=1; fi
-          fi
-          if [[ "$count" =~ ^[1-9][0-9]*$ ]]; then
-            echo "active=false" >> "$GITHUB_OUTPUT"
-            echo "工作池已清空或本輪已開始交接，無須再補機。" >> "$GITHUB_STEP_SUMMARY"
-          else
-            echo "active=true" >> "$GITHUB_OUTPUT"
-          fi
-      - name: 使用固定 FR 核心
-        if: ${{ steps.gate.outputs.active == 'true' && github.repository == 'fafagoback/FoodRadar-TW' }}
-        run: python3 frt/bootstrap.py
-      - name: ${{ github.repository == 'fafagoback/FoodRadar-TW' && '動態工作機（失敗時自動替補）' || '動態工作機（失敗即紅叉）' }}
-        if: ${{ steps.gate.outputs.active == 'true' }}
-        uses: ./.github/actions/fr-pool-worker
-        with:
-          phase: ${{ inputs.phase }}
-          index: ${{ inputs.index }}
-          epoch: ${{ inputs.epoch }}
-          history_run: ${{ inputs.history_run }}
-          raw_run: ${{ inputs.raw_run }}
-          has_current_raw: ${{ inputs.has_current_raw }}
-          has_legacy_index: ${{ inputs.has_legacy_index }}
-      - name: 失敗後判斷是否仍需替補
-        id: retry
-        if: ${{ !cancelled() && (failure() || github.repository == 'fafagoback/FoodRadar-TW') }}
-        env:
-          PHASE: ${{ inputs.phase }}
-          ATTEMPT_FAILED: ${{ job.status == 'failure' }}
-        run: |
-          if [[ "$ATTEMPT_FAILED" != true ]]; then echo "retry=false" >> "$GITHUB_OUTPUT"; exit 0; fi
-          echo '::warning::工作機執行失敗；依持久化工作池判斷是否啟動替補。'
-          echo '工作機本次嘗試失敗，最終結果以工作池及發布為準。' >> "$GITHUB_STEP_SUMMARY"
-          prefix="fr-runner-pool-${PHASE}-a${GITHUB_RUN_ATTEMPT}-w${FR_DB_WAVE}"
-          count=0
-          for label in empty drain; do
-            n=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$prefix-$label" --jq '[.artifacts[] | select(.expired == false)] | length' 2>/dev/null || echo 0)
-            if [[ "$n" =~ ^[1-9][0-9]*$ ]]; then count=1; break; fi
-          done
-          if [[ "$count" == 0 ]]; then
-            if [[ "$PHASE" == crawl ]]; then
-              coordinator="爬蟲 工作池中央伺服器 00"
-              if [[ "$FR_CRAWL_WAVE" == 1 ]]; then coordinator="接手 $coordinator"; elif [[ "$FR_CRAWL_WAVE" -gt 1 ]]; then coordinator="接手${FR_CRAWL_WAVE} $coordinator"; fi
-            else
-              coordinator="DB 工作池中央伺服器 00"
-              if [[ "$FR_DB_WAVE" -gt 0 ]]; then coordinator="接手 $coordinator"; fi
-            fi
-            status=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" --jq '.jobs[] | select(.name == "'"$coordinator"'") | .status' 2>/dev/null || true)
-            if [[ "$status" == completed ]]; then count=1; fi
-          fi
-          if [[ "$count" =~ ^[1-9][0-9]*$ ]]; then echo "retry=false" >> "$GITHUB_OUTPUT"; else echo "retry=true" >> "$GITHUB_OUTPUT"; fi
-  attempt_3:
-    name: 第 3 台
-    needs: attempt_2
-    if: ${{ !cancelled() && (needs.attempt_2.result == 'failure' || (github.repository == 'fafagoback/FoodRadar-TW' && needs.attempt_2.result == 'success' && needs.attempt_2.outputs.retry != 'false')) && needs.attempt_2.outputs.retry != 'false' }}
-    runs-on: ubuntu-latest
-    continue-on-error: ${{ github.repository == 'fafagoback/FoodRadar-TW' }}
-    timeout-minutes: 350
-    permissions:
-      actions: read
-      contents: write
-      id-token: write
-    outputs:
-      retry: ${{ steps.retry.outputs.retry }}
-    env:
-      FR_QUEUE_BACKEND: runner
-      FR_RUNNER_POOL_REPLACEMENT: '1'
-      FR_RUNNER_POOL_GENERATION: '3'
-      FR_RUNNER_POOL_CANDIDATES: '240'
-      FR_RUNNER_POOL_DIRECT_ONLY: '1'
-      FR_CRAWL_WAVE: ${{ inputs.wave }}
-      FR_DB_WAVE: ${{ inputs.wave }}
-      FR_DB_LOCAL_ONLY: '1'
-      FR_POOL_RESUME_RUN: ${{ inputs.resume_run }}
-      FR_DISCOVERY_SCOPE: ${{ github.repository == 'fafagoback/FoodRadar-TW' && 'custom' || 'single' }}
-      GH_TOKEN: ${{ github.token }}
-    steps:
-      - name: 取得程式碼
-        uses: actions/checkout@v4
-      - name: 已清空的工作池不啟動替補工作
-        id: gate
-        shell: bash
-        env:
-          PHASE: ${{ inputs.phase }}
-        run: |
-          prefix="fr-runner-pool-${PHASE}-a${GITHUB_RUN_ATTEMPT}-w${FR_DB_WAVE}"
-          count=0
-          for label in empty drain; do
-            n=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$prefix-$label" --jq '[.artifacts[] | select(.expired == false)] | length' 2>/dev/null || echo 0)
-            if [[ "$n" =~ ^[1-9][0-9]*$ ]]; then count=1; break; fi
-          done
-          if [[ "$count" == 0 ]]; then
-            if [[ "$PHASE" == crawl ]]; then
-              coordinator="爬蟲 工作池中央伺服器 00"
-              if [[ "$FR_CRAWL_WAVE" == 1 ]]; then coordinator="接手 $coordinator"; elif [[ "$FR_CRAWL_WAVE" -gt 1 ]]; then coordinator="接手${FR_CRAWL_WAVE} $coordinator"; fi
-            else
-              coordinator="DB 工作池中央伺服器 00"
-              if [[ "$FR_DB_WAVE" -gt 0 ]]; then coordinator="接手 $coordinator"; fi
-            fi
-            status=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" --jq '.jobs[] | select(.name == "'"$coordinator"'") | .status' 2>/dev/null || true)
-            if [[ "$status" == completed ]]; then count=1; fi
-          fi
-          if [[ "$count" =~ ^[1-9][0-9]*$ ]]; then
-            echo "active=false" >> "$GITHUB_OUTPUT"
-            echo "工作池已清空或本輪已開始交接，無須再補機。" >> "$GITHUB_STEP_SUMMARY"
-          else
-            echo "active=true" >> "$GITHUB_OUTPUT"
-          fi
-      - name: 使用固定 FR 核心
-        if: ${{ steps.gate.outputs.active == 'true' && github.repository == 'fafagoback/FoodRadar-TW' }}
-        run: python3 frt/bootstrap.py
-      - name: ${{ github.repository == 'fafagoback/FoodRadar-TW' && '動態工作機（失敗時自動替補）' || '動態工作機（失敗即紅叉）' }}
-        if: ${{ steps.gate.outputs.active == 'true' }}
-        uses: ./.github/actions/fr-pool-worker
-        with:
-          phase: ${{ inputs.phase }}
-          index: ${{ inputs.index }}
-          epoch: ${{ inputs.epoch }}
-          history_run: ${{ inputs.history_run }}
-          raw_run: ${{ inputs.raw_run }}
-          has_current_raw: ${{ inputs.has_current_raw }}
-          has_legacy_index: ${{ inputs.has_legacy_index }}
-      - name: 失敗後判斷是否仍需替補
-        id: retry
-        if: ${{ !cancelled() && (failure() || github.repository == 'fafagoback/FoodRadar-TW') }}
-        env:
-          PHASE: ${{ inputs.phase }}
-          ATTEMPT_FAILED: ${{ job.status == 'failure' }}
-        run: |
-          if [[ "$ATTEMPT_FAILED" != true ]]; then echo "retry=false" >> "$GITHUB_OUTPUT"; exit 0; fi
-          echo '::warning::工作機執行失敗；依持久化工作池判斷是否啟動替補。'
-          echo '工作機本次嘗試失敗，最終結果以工作池及發布為準。' >> "$GITHUB_STEP_SUMMARY"
-          prefix="fr-runner-pool-${PHASE}-a${GITHUB_RUN_ATTEMPT}-w${FR_DB_WAVE}"
-          count=0
-          for label in empty drain; do
-            n=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$prefix-$label" --jq '[.artifacts[] | select(.expired == false)] | length' 2>/dev/null || echo 0)
-            if [[ "$n" =~ ^[1-9][0-9]*$ ]]; then count=1; break; fi
-          done
-          if [[ "$count" == 0 ]]; then
-            if [[ "$PHASE" == crawl ]]; then
-              coordinator="爬蟲 工作池中央伺服器 00"
-              if [[ "$FR_CRAWL_WAVE" == 1 ]]; then coordinator="接手 $coordinator"; elif [[ "$FR_CRAWL_WAVE" -gt 1 ]]; then coordinator="接手${FR_CRAWL_WAVE} $coordinator"; fi
-            else
-              coordinator="DB 工作池中央伺服器 00"
-              if [[ "$FR_DB_WAVE" -gt 0 ]]; then coordinator="接手 $coordinator"; fi
-            fi
-            status=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" --jq '.jobs[] | select(.name == "'"$coordinator"'") | .status' 2>/dev/null || true)
-            if [[ "$status" == completed ]]; then count=1; fi
-          fi
-          if [[ "$count" =~ ^[1-9][0-9]*$ ]]; then echo "retry=false" >> "$GITHUB_OUTPUT"; else echo "retry=true" >> "$GITHUB_OUTPUT"; fi
-  attempt_4:
-    name: 第 4 台
-    needs: attempt_3
-    if: ${{ !cancelled() && (needs.attempt_3.result == 'failure' || (github.repository == 'fafagoback/FoodRadar-TW' && needs.attempt_3.result == 'success' && needs.attempt_3.outputs.retry != 'false')) && needs.attempt_3.outputs.retry != 'false' }}
-    runs-on: ubuntu-latest
-    continue-on-error: ${{ github.repository == 'fafagoback/FoodRadar-TW' }}
-    timeout-minutes: 350
-    permissions:
-      actions: read
-      contents: write
-      id-token: write
-    outputs:
-      retry: ${{ steps.retry.outputs.retry }}
-    env:
-      FR_QUEUE_BACKEND: runner
-      FR_RUNNER_POOL_REPLACEMENT: '1'
-      FR_RUNNER_POOL_GENERATION: '4'
-      FR_RUNNER_POOL_CANDIDATES: '240'
-      FR_RUNNER_POOL_DIRECT_ONLY: '1'
-      FR_CRAWL_WAVE: ${{ inputs.wave }}
-      FR_DB_WAVE: ${{ inputs.wave }}
-      FR_DB_LOCAL_ONLY: '1'
-      FR_POOL_RESUME_RUN: ${{ inputs.resume_run }}
-      FR_DISCOVERY_SCOPE: ${{ github.repository == 'fafagoback/FoodRadar-TW' && 'custom' || 'single' }}
-      GH_TOKEN: ${{ github.token }}
-    steps:
-      - name: 取得程式碼
-        uses: actions/checkout@v4
-      - name: 已清空的工作池不啟動替補工作
-        id: gate
-        shell: bash
-        env:
-          PHASE: ${{ inputs.phase }}
-        run: |
-          prefix="fr-runner-pool-${PHASE}-a${GITHUB_RUN_ATTEMPT}-w${FR_DB_WAVE}"
-          count=0
-          for label in empty drain; do
-            n=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$prefix-$label" --jq '[.artifacts[] | select(.expired == false)] | length' 2>/dev/null || echo 0)
-            if [[ "$n" =~ ^[1-9][0-9]*$ ]]; then count=1; break; fi
-          done
-          if [[ "$count" == 0 ]]; then
-            if [[ "$PHASE" == crawl ]]; then
-              coordinator="爬蟲 工作池中央伺服器 00"
-              if [[ "$FR_CRAWL_WAVE" == 1 ]]; then coordinator="接手 $coordinator"; elif [[ "$FR_CRAWL_WAVE" -gt 1 ]]; then coordinator="接手${FR_CRAWL_WAVE} $coordinator"; fi
-            else
-              coordinator="DB 工作池中央伺服器 00"
-              if [[ "$FR_DB_WAVE" -gt 0 ]]; then coordinator="接手 $coordinator"; fi
-            fi
-            status=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" --jq '.jobs[] | select(.name == "'"$coordinator"'") | .status' 2>/dev/null || true)
-            if [[ "$status" == completed ]]; then count=1; fi
-          fi
-          if [[ "$count" =~ ^[1-9][0-9]*$ ]]; then
-            echo "active=false" >> "$GITHUB_OUTPUT"
-            echo "工作池已清空或本輪已開始交接，無須再補機。" >> "$GITHUB_STEP_SUMMARY"
-          else
-            echo "active=true" >> "$GITHUB_OUTPUT"
-          fi
-      - name: 使用固定 FR 核心
-        if: ${{ steps.gate.outputs.active == 'true' && github.repository == 'fafagoback/FoodRadar-TW' }}
-        run: python3 frt/bootstrap.py
-      - name: ${{ github.repository == 'fafagoback/FoodRadar-TW' && '動態工作機（失敗時自動替補）' || '動態工作機（失敗即紅叉）' }}
-        if: ${{ steps.gate.outputs.active == 'true' }}
-        uses: ./.github/actions/fr-pool-worker
-        with:
-          phase: ${{ inputs.phase }}
-          index: ${{ inputs.index }}
-          epoch: ${{ inputs.epoch }}
-          history_run: ${{ inputs.history_run }}
-          raw_run: ${{ inputs.raw_run }}
-          has_current_raw: ${{ inputs.has_current_raw }}
-          has_legacy_index: ${{ inputs.has_legacy_index }}
-      - name: 失敗後判斷是否仍需替補
-        id: retry
-        if: ${{ !cancelled() && (failure() || github.repository == 'fafagoback/FoodRadar-TW') }}
-        env:
-          PHASE: ${{ inputs.phase }}
-          ATTEMPT_FAILED: ${{ job.status == 'failure' }}
-        run: |
-          if [[ "$ATTEMPT_FAILED" != true ]]; then echo "retry=false" >> "$GITHUB_OUTPUT"; exit 0; fi
-          echo '::warning::工作機執行失敗；依持久化工作池判斷是否啟動替補。'
-          echo '工作機本次嘗試失敗，最終結果以工作池及發布為準。' >> "$GITHUB_STEP_SUMMARY"
-          prefix="fr-runner-pool-${PHASE}-a${GITHUB_RUN_ATTEMPT}-w${FR_DB_WAVE}"
-          count=0
-          for label in empty drain; do
-            n=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$prefix-$label" --jq '[.artifacts[] | select(.expired == false)] | length' 2>/dev/null || echo 0)
-            if [[ "$n" =~ ^[1-9][0-9]*$ ]]; then count=1; break; fi
-          done
-          if [[ "$count" == 0 ]]; then
-            if [[ "$PHASE" == crawl ]]; then
-              coordinator="爬蟲 工作池中央伺服器 00"
-              if [[ "$FR_CRAWL_WAVE" == 1 ]]; then coordinator="接手 $coordinator"; elif [[ "$FR_CRAWL_WAVE" -gt 1 ]]; then coordinator="接手${FR_CRAWL_WAVE} $coordinator"; fi
-            else
-              coordinator="DB 工作池中央伺服器 00"
-              if [[ "$FR_DB_WAVE" -gt 0 ]]; then coordinator="接手 $coordinator"; fi
-            fi
-            status=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" --jq '.jobs[] | select(.name == "'"$coordinator"'") | .status' 2>/dev/null || true)
-            if [[ "$status" == completed ]]; then count=1; fi
-          fi
-          if [[ "$count" =~ ^[1-9][0-9]*$ ]]; then echo "retry=false" >> "$GITHUB_OUTPUT"; else echo "retry=true" >> "$GITHUB_OUTPUT"; fi
-  attempt_5:
-    name: 第 5 台
-    needs: attempt_4
-    if: ${{ !cancelled() && (needs.attempt_4.result == 'failure' || (github.repository == 'fafagoback/FoodRadar-TW' && needs.attempt_4.result == 'success' && needs.attempt_4.outputs.retry != 'false')) && needs.attempt_4.outputs.retry != 'false' }}
-    runs-on: ubuntu-latest
-    continue-on-error: ${{ github.repository == 'fafagoback/FoodRadar-TW' }}
-    timeout-minutes: 350
-    permissions:
-      actions: read
-      contents: write
-      id-token: write
-    outputs:
-      retry: ${{ steps.retry.outputs.retry }}
-    env:
-      FR_QUEUE_BACKEND: runner
-      FR_RUNNER_POOL_REPLACEMENT: '1'
-      FR_RUNNER_POOL_GENERATION: '5'
-      FR_RUNNER_POOL_CANDIDATES: '240'
-      FR_RUNNER_POOL_DIRECT_ONLY: '1'
-      FR_CRAWL_WAVE: ${{ inputs.wave }}
-      FR_DB_WAVE: ${{ inputs.wave }}
-      FR_DB_LOCAL_ONLY: '1'
-      FR_POOL_RESUME_RUN: ${{ inputs.resume_run }}
-      FR_DISCOVERY_SCOPE: ${{ github.repository == 'fafagoback/FoodRadar-TW' && 'custom' || 'single' }}
-      GH_TOKEN: ${{ github.token }}
-    steps:
-      - name: 取得程式碼
-        uses: actions/checkout@v4
-      - name: 已清空的工作池不啟動替補工作
-        id: gate
-        shell: bash
-        env:
-          PHASE: ${{ inputs.phase }}
-        run: |
-          prefix="fr-runner-pool-${PHASE}-a${GITHUB_RUN_ATTEMPT}-w${FR_DB_WAVE}"
-          count=0
-          for label in empty drain; do
-            n=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$prefix-$label" --jq '[.artifacts[] | select(.expired == false)] | length' 2>/dev/null || echo 0)
-            if [[ "$n" =~ ^[1-9][0-9]*$ ]]; then count=1; break; fi
-          done
-          if [[ "$count" == 0 ]]; then
-            if [[ "$PHASE" == crawl ]]; then
-              coordinator="爬蟲 工作池中央伺服器 00"
-              if [[ "$FR_CRAWL_WAVE" == 1 ]]; then coordinator="接手 $coordinator"; elif [[ "$FR_CRAWL_WAVE" -gt 1 ]]; then coordinator="接手${FR_CRAWL_WAVE} $coordinator"; fi
-            else
-              coordinator="DB 工作池中央伺服器 00"
-              if [[ "$FR_DB_WAVE" -gt 0 ]]; then coordinator="接手 $coordinator"; fi
-            fi
-            status=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" --jq '.jobs[] | select(.name == "'"$coordinator"'") | .status' 2>/dev/null || true)
-            if [[ "$status" == completed ]]; then count=1; fi
-          fi
-          if [[ "$count" =~ ^[1-9][0-9]*$ ]]; then
-            echo "active=false" >> "$GITHUB_OUTPUT"
-            echo "工作池已清空或本輪已開始交接，無須再補機。" >> "$GITHUB_STEP_SUMMARY"
-          else
-            echo "active=true" >> "$GITHUB_OUTPUT"
-          fi
-      - name: 使用固定 FR 核心
-        if: ${{ steps.gate.outputs.active == 'true' && github.repository == 'fafagoback/FoodRadar-TW' }}
-        run: python3 frt/bootstrap.py
-      - name: ${{ github.repository == 'fafagoback/FoodRadar-TW' && '動態工作機（失敗時自動替補）' || '動態工作機（失敗即紅叉）' }}
-        if: ${{ steps.gate.outputs.active == 'true' }}
-        uses: ./.github/actions/fr-pool-worker
-        with:
-          phase: ${{ inputs.phase }}
-          index: ${{ inputs.index }}
-          epoch: ${{ inputs.epoch }}
-          history_run: ${{ inputs.history_run }}
-          raw_run: ${{ inputs.raw_run }}
-          has_current_raw: ${{ inputs.has_current_raw }}
-          has_legacy_index: ${{ inputs.has_legacy_index }}
-      - name: 失敗後判斷是否仍需替補
-        id: retry
-        if: ${{ !cancelled() && (failure() || github.repository == 'fafagoback/FoodRadar-TW') }}
-        env:
-          PHASE: ${{ inputs.phase }}
-          ATTEMPT_FAILED: ${{ job.status == 'failure' }}
-        run: |
-          if [[ "$ATTEMPT_FAILED" != true ]]; then echo "retry=false" >> "$GITHUB_OUTPUT"; exit 0; fi
-          echo '::warning::工作機執行失敗；依持久化工作池判斷是否啟動替補。'
-          echo '工作機本次嘗試失敗，最終結果以工作池及發布為準。' >> "$GITHUB_STEP_SUMMARY"
-          prefix="fr-runner-pool-${PHASE}-a${GITHUB_RUN_ATTEMPT}-w${FR_DB_WAVE}"
-          count=0
-          for label in empty drain; do
-            n=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$prefix-$label" --jq '[.artifacts[] | select(.expired == false)] | length' 2>/dev/null || echo 0)
-            if [[ "$n" =~ ^[1-9][0-9]*$ ]]; then count=1; break; fi
-          done
-          if [[ "$count" == 0 ]]; then
-            if [[ "$PHASE" == crawl ]]; then
-              coordinator="爬蟲 工作池中央伺服器 00"
-              if [[ "$FR_CRAWL_WAVE" == 1 ]]; then coordinator="接手 $coordinator"; elif [[ "$FR_CRAWL_WAVE" -gt 1 ]]; then coordinator="接手${FR_CRAWL_WAVE} $coordinator"; fi
-            else
-              coordinator="DB 工作池中央伺服器 00"
-              if [[ "$FR_DB_WAVE" -gt 0 ]]; then coordinator="接手 $coordinator"; fi
-            fi
-            status=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" --jq '.jobs[] | select(.name == "'"$coordinator"'") | .status' 2>/dev/null || true)
-            if [[ "$status" == completed ]]; then count=1; fi
-          fi
-          if [[ "$count" =~ ^[1-9][0-9]*$ ]]; then echo "retry=false" >> "$GITHUB_OUTPUT"; else echo "retry=true" >> "$GITHUB_OUTPUT"; fi
-  attempt_6:
-    name: 第 6 台
-    needs: attempt_5
-    if: ${{ !cancelled() && (needs.attempt_5.result == 'failure' || (github.repository == 'fafagoback/FoodRadar-TW' && needs.attempt_5.result == 'success' && needs.attempt_5.outputs.retry != 'false')) && needs.attempt_5.outputs.retry != 'false' }}
-    runs-on: ubuntu-latest
-    continue-on-error: ${{ github.repository == 'fafagoback/FoodRadar-TW' }}
-    timeout-minutes: 350
-    permissions:
-      actions: read
-      contents: write
-      id-token: write
-    outputs:
-      retry: ${{ steps.retry.outputs.retry }}
-    env:
-      FR_QUEUE_BACKEND: runner
-      FR_RUNNER_POOL_REPLACEMENT: '1'
-      FR_RUNNER_POOL_GENERATION: '6'
-      FR_RUNNER_POOL_CANDIDATES: '240'
-      FR_RUNNER_POOL_DIRECT_ONLY: '1'
-      FR_CRAWL_WAVE: ${{ inputs.wave }}
-      FR_DB_WAVE: ${{ inputs.wave }}
-      FR_DB_LOCAL_ONLY: '1'
-      FR_POOL_RESUME_RUN: ${{ inputs.resume_run }}
-      FR_DISCOVERY_SCOPE: ${{ github.repository == 'fafagoback/FoodRadar-TW' && 'custom' || 'single' }}
-      GH_TOKEN: ${{ github.token }}
-    steps:
-      - name: 取得程式碼
-        uses: actions/checkout@v4
-      - name: 已清空的工作池不啟動替補工作
-        id: gate
-        shell: bash
-        env:
-          PHASE: ${{ inputs.phase }}
-        run: |
-          prefix="fr-runner-pool-${PHASE}-a${GITHUB_RUN_ATTEMPT}-w${FR_DB_WAVE}"
-          count=0
-          for label in empty drain; do
-            n=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$prefix-$label" --jq '[.artifacts[] | select(.expired == false)] | length' 2>/dev/null || echo 0)
-            if [[ "$n" =~ ^[1-9][0-9]*$ ]]; then count=1; break; fi
-          done
-          if [[ "$count" == 0 ]]; then
-            if [[ "$PHASE" == crawl ]]; then
-              coordinator="爬蟲 工作池中央伺服器 00"
-              if [[ "$FR_CRAWL_WAVE" == 1 ]]; then coordinator="接手 $coordinator"; elif [[ "$FR_CRAWL_WAVE" -gt 1 ]]; then coordinator="接手${FR_CRAWL_WAVE} $coordinator"; fi
-            else
-              coordinator="DB 工作池中央伺服器 00"
-              if [[ "$FR_DB_WAVE" -gt 0 ]]; then coordinator="接手 $coordinator"; fi
-            fi
-            status=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" --jq '.jobs[] | select(.name == "'"$coordinator"'") | .status' 2>/dev/null || true)
-            if [[ "$status" == completed ]]; then count=1; fi
-          fi
-          if [[ "$count" =~ ^[1-9][0-9]*$ ]]; then
-            echo "active=false" >> "$GITHUB_OUTPUT"
-            echo "工作池已清空或本輪已開始交接，無須再補機。" >> "$GITHUB_STEP_SUMMARY"
-          else
-            echo "active=true" >> "$GITHUB_OUTPUT"
-          fi
-      - name: 使用固定 FR 核心
-        if: ${{ steps.gate.outputs.active == 'true' && github.repository == 'fafagoback/FoodRadar-TW' }}
-        run: python3 frt/bootstrap.py
-      - name: ${{ github.repository == 'fafagoback/FoodRadar-TW' && '動態工作機（失敗時自動替補）' || '動態工作機（失敗即紅叉）' }}
-        if: ${{ steps.gate.outputs.active == 'true' }}
-        uses: ./.github/actions/fr-pool-worker
-        with:
-          phase: ${{ inputs.phase }}
-          index: ${{ inputs.index }}
-          epoch: ${{ inputs.epoch }}
-          history_run: ${{ inputs.history_run }}
-          raw_run: ${{ inputs.raw_run }}
-          has_current_raw: ${{ inputs.has_current_raw }}
-          has_legacy_index: ${{ inputs.has_legacy_index }}
-      - name: 失敗後判斷是否仍需替補
-        id: retry
-        if: ${{ !cancelled() && (failure() || github.repository == 'fafagoback/FoodRadar-TW') }}
-        env:
-          PHASE: ${{ inputs.phase }}
-          ATTEMPT_FAILED: ${{ job.status == 'failure' }}
-        run: |
-          if [[ "$ATTEMPT_FAILED" != true ]]; then echo "retry=false" >> "$GITHUB_OUTPUT"; exit 0; fi
-          echo '::warning::工作機執行失敗；依持久化工作池判斷是否啟動替補。'
-          echo '工作機本次嘗試失敗，最終結果以工作池及發布為準。' >> "$GITHUB_STEP_SUMMARY"
-          prefix="fr-runner-pool-${PHASE}-a${GITHUB_RUN_ATTEMPT}-w${FR_DB_WAVE}"
-          count=0
-          for label in empty drain; do
-            n=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$prefix-$label" --jq '[.artifacts[] | select(.expired == false)] | length' 2>/dev/null || echo 0)
-            if [[ "$n" =~ ^[1-9][0-9]*$ ]]; then count=1; break; fi
-          done
-          if [[ "$count" == 0 ]]; then
-            if [[ "$PHASE" == crawl ]]; then
-              coordinator="爬蟲 工作池中央伺服器 00"
-              if [[ "$FR_CRAWL_WAVE" == 1 ]]; then coordinator="接手 $coordinator"; elif [[ "$FR_CRAWL_WAVE" -gt 1 ]]; then coordinator="接手${FR_CRAWL_WAVE} $coordinator"; fi
-            else
-              coordinator="DB 工作池中央伺服器 00"
-              if [[ "$FR_DB_WAVE" -gt 0 ]]; then coordinator="接手 $coordinator"; fi
-            fi
-            status=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" --jq '.jobs[] | select(.name == "'"$coordinator"'") | .status' 2>/dev/null || true)
-            if [[ "$status" == completed ]]; then count=1; fi
-          fi
-          if [[ "$count" =~ ^[1-9][0-9]*$ ]]; then echo "retry=false" >> "$GITHUB_OUTPUT"; else echo "retry=true" >> "$GITHUB_OUTPUT"; fi
-  attempt_7:
-    name: 第 7 台
-    needs: attempt_6
-    if: ${{ !cancelled() && (needs.attempt_6.result == 'failure' || (github.repository == 'fafagoback/FoodRadar-TW' && needs.attempt_6.result == 'success' && needs.attempt_6.outputs.retry != 'false')) && needs.attempt_6.outputs.retry != 'false' }}
-    runs-on: ubuntu-latest
-    continue-on-error: ${{ github.repository == 'fafagoback/FoodRadar-TW' }}
-    timeout-minutes: 350
-    permissions:
-      actions: read
-      contents: write
-      id-token: write
-    outputs:
-      retry: ${{ steps.retry.outputs.retry }}
-    env:
-      FR_QUEUE_BACKEND: runner
-      FR_RUNNER_POOL_REPLACEMENT: '1'
-      FR_RUNNER_POOL_GENERATION: '7'
-      FR_RUNNER_POOL_CANDIDATES: '240'
-      FR_RUNNER_POOL_DIRECT_ONLY: '1'
-      FR_CRAWL_WAVE: ${{ inputs.wave }}
-      FR_DB_WAVE: ${{ inputs.wave }}
-      FR_DB_LOCAL_ONLY: '1'
-      FR_POOL_RESUME_RUN: ${{ inputs.resume_run }}
-      FR_DISCOVERY_SCOPE: ${{ github.repository == 'fafagoback/FoodRadar-TW' && 'custom' || 'single' }}
-      GH_TOKEN: ${{ github.token }}
-    steps:
-      - name: 取得程式碼
-        uses: actions/checkout@v4
-      - name: 已清空的工作池不啟動替補工作
-        id: gate
-        shell: bash
-        env:
-          PHASE: ${{ inputs.phase }}
-        run: |
-          prefix="fr-runner-pool-${PHASE}-a${GITHUB_RUN_ATTEMPT}-w${FR_DB_WAVE}"
-          count=0
-          for label in empty drain; do
-            n=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$prefix-$label" --jq '[.artifacts[] | select(.expired == false)] | length' 2>/dev/null || echo 0)
-            if [[ "$n" =~ ^[1-9][0-9]*$ ]]; then count=1; break; fi
-          done
-          if [[ "$count" == 0 ]]; then
-            if [[ "$PHASE" == crawl ]]; then
-              coordinator="爬蟲 工作池中央伺服器 00"
-              if [[ "$FR_CRAWL_WAVE" == 1 ]]; then coordinator="接手 $coordinator"; elif [[ "$FR_CRAWL_WAVE" -gt 1 ]]; then coordinator="接手${FR_CRAWL_WAVE} $coordinator"; fi
-            else
-              coordinator="DB 工作池中央伺服器 00"
-              if [[ "$FR_DB_WAVE" -gt 0 ]]; then coordinator="接手 $coordinator"; fi
-            fi
-            status=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" --jq '.jobs[] | select(.name == "'"$coordinator"'") | .status' 2>/dev/null || true)
-            if [[ "$status" == completed ]]; then count=1; fi
-          fi
-          if [[ "$count" =~ ^[1-9][0-9]*$ ]]; then
-            echo "active=false" >> "$GITHUB_OUTPUT"
-            echo "工作池已清空或本輪已開始交接，無須再補機。" >> "$GITHUB_STEP_SUMMARY"
-          else
-            echo "active=true" >> "$GITHUB_OUTPUT"
-          fi
-      - name: 使用固定 FR 核心
-        if: ${{ steps.gate.outputs.active == 'true' && github.repository == 'fafagoback/FoodRadar-TW' }}
-        run: python3 frt/bootstrap.py
-      - name: ${{ github.repository == 'fafagoback/FoodRadar-TW' && '動態工作機（失敗時自動替補）' || '動態工作機（失敗即紅叉）' }}
-        if: ${{ steps.gate.outputs.active == 'true' }}
-        uses: ./.github/actions/fr-pool-worker
-        with:
-          phase: ${{ inputs.phase }}
-          index: ${{ inputs.index }}
-          epoch: ${{ inputs.epoch }}
-          history_run: ${{ inputs.history_run }}
-          raw_run: ${{ inputs.raw_run }}
-          has_current_raw: ${{ inputs.has_current_raw }}
-          has_legacy_index: ${{ inputs.has_legacy_index }}
-      - name: 失敗後判斷是否仍需替補
-        id: retry
-        if: ${{ !cancelled() && (failure() || github.repository == 'fafagoback/FoodRadar-TW') }}
-        env:
-          PHASE: ${{ inputs.phase }}
-          ATTEMPT_FAILED: ${{ job.status == 'failure' }}
-        run: |
-          if [[ "$ATTEMPT_FAILED" != true ]]; then echo "retry=false" >> "$GITHUB_OUTPUT"; exit 0; fi
-          echo '::warning::工作機執行失敗；依持久化工作池判斷是否啟動替補。'
-          echo '工作機本次嘗試失敗，最終結果以工作池及發布為準。' >> "$GITHUB_STEP_SUMMARY"
-          prefix="fr-runner-pool-${PHASE}-a${GITHUB_RUN_ATTEMPT}-w${FR_DB_WAVE}"
-          count=0
-          for label in empty drain; do
-            n=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$prefix-$label" --jq '[.artifacts[] | select(.expired == false)] | length' 2>/dev/null || echo 0)
-            if [[ "$n" =~ ^[1-9][0-9]*$ ]]; then count=1; break; fi
-          done
-          if [[ "$count" == 0 ]]; then
-            if [[ "$PHASE" == crawl ]]; then
-              coordinator="爬蟲 工作池中央伺服器 00"
-              if [[ "$FR_CRAWL_WAVE" == 1 ]]; then coordinator="接手 $coordinator"; elif [[ "$FR_CRAWL_WAVE" -gt 1 ]]; then coordinator="接手${FR_CRAWL_WAVE} $coordinator"; fi
-            else
-              coordinator="DB 工作池中央伺服器 00"
-              if [[ "$FR_DB_WAVE" -gt 0 ]]; then coordinator="接手 $coordinator"; fi
-            fi
-            status=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" --jq '.jobs[] | select(.name == "'"$coordinator"'") | .status' 2>/dev/null || true)
-            if [[ "$status" == completed ]]; then count=1; fi
-          fi
-          if [[ "$count" =~ ^[1-9][0-9]*$ ]]; then echo "retry=false" >> "$GITHUB_OUTPUT"; else echo "retry=true" >> "$GITHUB_OUTPUT"; fi
-  attempt_8:
-    name: 第 8 台
-    needs: attempt_7
-    if: ${{ !cancelled() && (needs.attempt_7.result == 'failure' || (github.repository == 'fafagoback/FoodRadar-TW' && needs.attempt_7.result == 'success' && needs.attempt_7.outputs.retry != 'false')) && needs.attempt_7.outputs.retry != 'false' }}
-    runs-on: ubuntu-latest
-    continue-on-error: ${{ github.repository == 'fafagoback/FoodRadar-TW' }}
-    timeout-minutes: 350
-    permissions:
-      actions: read
-      contents: write
-      id-token: write
-    outputs:
-      retry: ${{ steps.retry.outputs.retry }}
-    env:
-      FR_QUEUE_BACKEND: runner
-      FR_RUNNER_POOL_REPLACEMENT: '1'
-      FR_RUNNER_POOL_GENERATION: '8'
-      FR_RUNNER_POOL_CANDIDATES: '240'
-      FR_RUNNER_POOL_DIRECT_ONLY: '1'
-      FR_CRAWL_WAVE: ${{ inputs.wave }}
-      FR_DB_WAVE: ${{ inputs.wave }}
-      FR_DB_LOCAL_ONLY: '1'
-      FR_POOL_RESUME_RUN: ${{ inputs.resume_run }}
-      FR_DISCOVERY_SCOPE: ${{ github.repository == 'fafagoback/FoodRadar-TW' && 'custom' || 'single' }}
-      GH_TOKEN: ${{ github.token }}
-    steps:
-      - name: 取得程式碼
-        uses: actions/checkout@v4
-      - name: 已清空的工作池不啟動替補工作
-        id: gate
-        shell: bash
-        env:
-          PHASE: ${{ inputs.phase }}
-        run: |
-          prefix="fr-runner-pool-${PHASE}-a${GITHUB_RUN_ATTEMPT}-w${FR_DB_WAVE}"
-          count=0
-          for label in empty drain; do
-            n=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$prefix-$label" --jq '[.artifacts[] | select(.expired == false)] | length' 2>/dev/null || echo 0)
-            if [[ "$n" =~ ^[1-9][0-9]*$ ]]; then count=1; break; fi
-          done
-          if [[ "$count" == 0 ]]; then
-            if [[ "$PHASE" == crawl ]]; then
-              coordinator="爬蟲 工作池中央伺服器 00"
-              if [[ "$FR_CRAWL_WAVE" == 1 ]]; then coordinator="接手 $coordinator"; elif [[ "$FR_CRAWL_WAVE" -gt 1 ]]; then coordinator="接手${FR_CRAWL_WAVE} $coordinator"; fi
-            else
-              coordinator="DB 工作池中央伺服器 00"
-              if [[ "$FR_DB_WAVE" -gt 0 ]]; then coordinator="接手 $coordinator"; fi
-            fi
-            status=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" --jq '.jobs[] | select(.name == "'"$coordinator"'") | .status' 2>/dev/null || true)
-            if [[ "$status" == completed ]]; then count=1; fi
-          fi
-          if [[ "$count" =~ ^[1-9][0-9]*$ ]]; then
-            echo "active=false" >> "$GITHUB_OUTPUT"
-            echo "工作池已清空或本輪已開始交接，無須再補機。" >> "$GITHUB_STEP_SUMMARY"
-          else
-            echo "active=true" >> "$GITHUB_OUTPUT"
-          fi
-      - name: 使用固定 FR 核心
-        if: ${{ steps.gate.outputs.active == 'true' && github.repository == 'fafagoback/FoodRadar-TW' }}
-        run: python3 frt/bootstrap.py
-      - name: ${{ github.repository == 'fafagoback/FoodRadar-TW' && '動態工作機（失敗時自動替補）' || '動態工作機（失敗即紅叉）' }}
-        if: ${{ steps.gate.outputs.active == 'true' }}
-        uses: ./.github/actions/fr-pool-worker
-        with:
-          phase: ${{ inputs.phase }}
-          index: ${{ inputs.index }}
-          epoch: ${{ inputs.epoch }}
-          history_run: ${{ inputs.history_run }}
-          raw_run: ${{ inputs.raw_run }}
-          has_current_raw: ${{ inputs.has_current_raw }}
-          has_legacy_index: ${{ inputs.has_legacy_index }}
-      - name: 失敗後判斷是否仍需替補
-        id: retry
-        if: ${{ !cancelled() && (failure() || github.repository == 'fafagoback/FoodRadar-TW') }}
-        env:
-          PHASE: ${{ inputs.phase }}
-          ATTEMPT_FAILED: ${{ job.status == 'failure' }}
-        run: |
-          if [[ "$ATTEMPT_FAILED" != true ]]; then echo "retry=false" >> "$GITHUB_OUTPUT"; exit 0; fi
-          echo '::warning::工作機執行失敗；依持久化工作池判斷是否啟動替補。'
-          echo '工作機本次嘗試失敗，最終結果以工作池及發布為準。' >> "$GITHUB_STEP_SUMMARY"
-          prefix="fr-runner-pool-${PHASE}-a${GITHUB_RUN_ATTEMPT}-w${FR_DB_WAVE}"
-          count=0
-          for label in empty drain; do
-            n=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$prefix-$label" --jq '[.artifacts[] | select(.expired == false)] | length' 2>/dev/null || echo 0)
-            if [[ "$n" =~ ^[1-9][0-9]*$ ]]; then count=1; break; fi
-          done
-          if [[ "$count" == 0 ]]; then
-            if [[ "$PHASE" == crawl ]]; then
-              coordinator="爬蟲 工作池中央伺服器 00"
-              if [[ "$FR_CRAWL_WAVE" == 1 ]]; then coordinator="接手 $coordinator"; elif [[ "$FR_CRAWL_WAVE" -gt 1 ]]; then coordinator="接手${FR_CRAWL_WAVE} $coordinator"; fi
-            else
-              coordinator="DB 工作池中央伺服器 00"
-              if [[ "$FR_DB_WAVE" -gt 0 ]]; then coordinator="接手 $coordinator"; fi
-            fi
-            status=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" --jq '.jobs[] | select(.name == "'"$coordinator"'") | .status' 2>/dev/null || true)
-            if [[ "$status" == completed ]]; then count=1; fi
-          fi
-          if [[ "$count" =~ ^[1-9][0-9]*$ ]]; then echo "retry=false" >> "$GITHUB_OUTPUT"; else echo "retry=true" >> "$GITHUB_OUTPUT"; fi
-  attempt_9:
-    name: 第 9 台
-    needs: attempt_8
-    if: ${{ !cancelled() && (needs.attempt_8.result == 'failure' || (github.repository == 'fafagoback/FoodRadar-TW' && needs.attempt_8.result == 'success' && needs.attempt_8.outputs.retry != 'false')) && needs.attempt_8.outputs.retry != 'false' }}
-    runs-on: ubuntu-latest
-    continue-on-error: ${{ github.repository == 'fafagoback/FoodRadar-TW' }}
-    timeout-minutes: 350
-    permissions:
-      actions: read
-      contents: write
-      id-token: write
-    outputs:
-      retry: ${{ steps.retry.outputs.retry }}
-    env:
-      FR_QUEUE_BACKEND: runner
-      FR_RUNNER_POOL_REPLACEMENT: '1'
-      FR_RUNNER_POOL_GENERATION: '9'
-      FR_RUNNER_POOL_CANDIDATES: '240'
-      FR_RUNNER_POOL_DIRECT_ONLY: '1'
-      FR_CRAWL_WAVE: ${{ inputs.wave }}
-      FR_DB_WAVE: ${{ inputs.wave }}
-      FR_DB_LOCAL_ONLY: '1'
-      FR_POOL_RESUME_RUN: ${{ inputs.resume_run }}
-      FR_DISCOVERY_SCOPE: ${{ github.repository == 'fafagoback/FoodRadar-TW' && 'custom' || 'single' }}
-      GH_TOKEN: ${{ github.token }}
-    steps:
-      - name: 取得程式碼
-        uses: actions/checkout@v4
-      - name: 已清空的工作池不啟動替補工作
-        id: gate
-        shell: bash
-        env:
-          PHASE: ${{ inputs.phase }}
-        run: |
-          prefix="fr-runner-pool-${PHASE}-a${GITHUB_RUN_ATTEMPT}-w${FR_DB_WAVE}"
-          count=0
-          for label in empty drain; do
-            n=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$prefix-$label" --jq '[.artifacts[] | select(.expired == false)] | length' 2>/dev/null || echo 0)
-            if [[ "$n" =~ ^[1-9][0-9]*$ ]]; then count=1; break; fi
-          done
-          if [[ "$count" == 0 ]]; then
-            if [[ "$PHASE" == crawl ]]; then
-              coordinator="爬蟲 工作池中央伺服器 00"
-              if [[ "$FR_CRAWL_WAVE" == 1 ]]; then coordinator="接手 $coordinator"; elif [[ "$FR_CRAWL_WAVE" -gt 1 ]]; then coordinator="接手${FR_CRAWL_WAVE} $coordinator"; fi
-            else
-              coordinator="DB 工作池中央伺服器 00"
-              if [[ "$FR_DB_WAVE" -gt 0 ]]; then coordinator="接手 $coordinator"; fi
-            fi
-            status=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" --jq '.jobs[] | select(.name == "'"$coordinator"'") | .status' 2>/dev/null || true)
-            if [[ "$status" == completed ]]; then count=1; fi
-          fi
-          if [[ "$count" =~ ^[1-9][0-9]*$ ]]; then
-            echo "active=false" >> "$GITHUB_OUTPUT"
-            echo "工作池已清空或本輪已開始交接，無須再補機。" >> "$GITHUB_STEP_SUMMARY"
-          else
-            echo "active=true" >> "$GITHUB_OUTPUT"
-          fi
-      - name: 使用固定 FR 核心
-        if: ${{ steps.gate.outputs.active == 'true' && github.repository == 'fafagoback/FoodRadar-TW' }}
-        run: python3 frt/bootstrap.py
-      - name: ${{ github.repository == 'fafagoback/FoodRadar-TW' && '動態工作機（失敗時自動替補）' || '動態工作機（失敗即紅叉）' }}
-        if: ${{ steps.gate.outputs.active == 'true' }}
-        uses: ./.github/actions/fr-pool-worker
-        with:
-          phase: ${{ inputs.phase }}
-          index: ${{ inputs.index }}
-          epoch: ${{ inputs.epoch }}
-          history_run: ${{ inputs.history_run }}
-          raw_run: ${{ inputs.raw_run }}
-          has_current_raw: ${{ inputs.has_current_raw }}
-          has_legacy_index: ${{ inputs.has_legacy_index }}
-      - name: 失敗後判斷是否仍需替補
-        id: retry
-        if: ${{ !cancelled() && (failure() || github.repository == 'fafagoback/FoodRadar-TW') }}
-        env:
-          PHASE: ${{ inputs.phase }}
-          ATTEMPT_FAILED: ${{ job.status == 'failure' }}
-        run: |
-          if [[ "$ATTEMPT_FAILED" != true ]]; then echo "retry=false" >> "$GITHUB_OUTPUT"; exit 0; fi
-          echo '::warning::工作機執行失敗；依持久化工作池判斷是否啟動替補。'
-          echo '工作機本次嘗試失敗，最終結果以工作池及發布為準。' >> "$GITHUB_STEP_SUMMARY"
-          prefix="fr-runner-pool-${PHASE}-a${GITHUB_RUN_ATTEMPT}-w${FR_DB_WAVE}"
-          count=0
-          for label in empty drain; do
-            n=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$prefix-$label" --jq '[.artifacts[] | select(.expired == false)] | length' 2>/dev/null || echo 0)
-            if [[ "$n" =~ ^[1-9][0-9]*$ ]]; then count=1; break; fi
-          done
-          if [[ "$count" == 0 ]]; then
-            if [[ "$PHASE" == crawl ]]; then
-              coordinator="爬蟲 工作池中央伺服器 00"
-              if [[ "$FR_CRAWL_WAVE" == 1 ]]; then coordinator="接手 $coordinator"; elif [[ "$FR_CRAWL_WAVE" -gt 1 ]]; then coordinator="接手${FR_CRAWL_WAVE} $coordinator"; fi
-            else
-              coordinator="DB 工作池中央伺服器 00"
-              if [[ "$FR_DB_WAVE" -gt 0 ]]; then coordinator="接手 $coordinator"; fi
-            fi
-            status=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" --jq '.jobs[] | select(.name == "'"$coordinator"'") | .status' 2>/dev/null || true)
-            if [[ "$status" == completed ]]; then count=1; fi
-          fi
-          if [[ "$count" =~ ^[1-9][0-9]*$ ]]; then echo "retry=false" >> "$GITHUB_OUTPUT"; else echo "retry=true" >> "$GITHUB_OUTPUT"; fi
-  attempt_10:
-    name: 第 10 台
-    needs: attempt_9
-    if: ${{ !cancelled() && (needs.attempt_9.result == 'failure' || (github.repository == 'fafagoback/FoodRadar-TW' && needs.attempt_9.result == 'success' && needs.attempt_9.outputs.retry != 'false')) && needs.attempt_9.outputs.retry != 'false' }}
-    runs-on: ubuntu-latest
-    continue-on-error: ${{ github.repository == 'fafagoback/FoodRadar-TW' }}
-    timeout-minutes: 350
-    permissions:
-      actions: read
-      contents: write
-      id-token: write
-    outputs:
-      retry: ${{ steps.retry.outputs.retry }}
-    env:
-      FR_QUEUE_BACKEND: runner
-      FR_RUNNER_POOL_REPLACEMENT: '1'
-      FR_RUNNER_POOL_GENERATION: '10'
-      FR_RUNNER_POOL_CANDIDATES: '240'
-      FR_RUNNER_POOL_DIRECT_ONLY: '1'
-      FR_CRAWL_WAVE: ${{ inputs.wave }}
-      FR_DB_WAVE: ${{ inputs.wave }}
-      FR_DB_LOCAL_ONLY: '1'
-      FR_POOL_RESUME_RUN: ${{ inputs.resume_run }}
-      FR_DISCOVERY_SCOPE: ${{ github.repository == 'fafagoback/FoodRadar-TW' && 'custom' || 'single' }}
-      GH_TOKEN: ${{ github.token }}
-    steps:
-      - name: 取得程式碼
-        uses: actions/checkout@v4
-      - name: 已清空的工作池不啟動替補工作
-        id: gate
-        shell: bash
-        env:
-          PHASE: ${{ inputs.phase }}
-        run: |
-          prefix="fr-runner-pool-${PHASE}-a${GITHUB_RUN_ATTEMPT}-w${FR_DB_WAVE}"
-          count=0
-          for label in empty drain; do
-            n=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$prefix-$label" --jq '[.artifacts[] | select(.expired == false)] | length' 2>/dev/null || echo 0)
-            if [[ "$n" =~ ^[1-9][0-9]*$ ]]; then count=1; break; fi
-          done
-          if [[ "$count" == 0 ]]; then
-            if [[ "$PHASE" == crawl ]]; then
-              coordinator="爬蟲 工作池中央伺服器 00"
-              if [[ "$FR_CRAWL_WAVE" == 1 ]]; then coordinator="接手 $coordinator"; elif [[ "$FR_CRAWL_WAVE" -gt 1 ]]; then coordinator="接手${FR_CRAWL_WAVE} $coordinator"; fi
-            else
-              coordinator="DB 工作池中央伺服器 00"
-              if [[ "$FR_DB_WAVE" -gt 0 ]]; then coordinator="接手 $coordinator"; fi
-            fi
-            status=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" --jq '.jobs[] | select(.name == "'"$coordinator"'") | .status' 2>/dev/null || true)
-            if [[ "$status" == completed ]]; then count=1; fi
-          fi
-          if [[ "$count" =~ ^[1-9][0-9]*$ ]]; then
-            echo "active=false" >> "$GITHUB_OUTPUT"
-            echo "工作池已清空或本輪已開始交接，無須再補機。" >> "$GITHUB_STEP_SUMMARY"
-          else
-            echo "active=true" >> "$GITHUB_OUTPUT"
-          fi
-      - name: 使用固定 FR 核心
-        if: ${{ steps.gate.outputs.active == 'true' && github.repository == 'fafagoback/FoodRadar-TW' }}
-        run: python3 frt/bootstrap.py
-      - name: ${{ github.repository == 'fafagoback/FoodRadar-TW' && '動態工作機（失敗時自動替補）' || '動態工作機（失敗即紅叉）' }}
-        if: ${{ steps.gate.outputs.active == 'true' }}
-        uses: ./.github/actions/fr-pool-worker
-        with:
-          phase: ${{ inputs.phase }}
-          index: ${{ inputs.index }}
-          epoch: ${{ inputs.epoch }}
-          history_run: ${{ inputs.history_run }}
-          raw_run: ${{ inputs.raw_run }}
-          has_current_raw: ${{ inputs.has_current_raw }}
-          has_legacy_index: ${{ inputs.has_legacy_index }}
-      - name: 失敗後判斷是否仍需替補
-        id: retry
-        if: ${{ !cancelled() && (failure() || github.repository == 'fafagoback/FoodRadar-TW') }}
-        env:
-          PHASE: ${{ inputs.phase }}
-          ATTEMPT_FAILED: ${{ job.status == 'failure' }}
-        run: |
-          if [[ "$ATTEMPT_FAILED" != true ]]; then echo "retry=false" >> "$GITHUB_OUTPUT"; exit 0; fi
-          echo '::warning::工作機執行失敗；依持久化工作池判斷是否啟動替補。'
-          echo '工作機本次嘗試失敗，最終結果以工作池及發布為準。' >> "$GITHUB_STEP_SUMMARY"
-          prefix="fr-runner-pool-${PHASE}-a${GITHUB_RUN_ATTEMPT}-w${FR_DB_WAVE}"
-          count=0
-          for label in empty drain; do
-            n=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$prefix-$label" --jq '[.artifacts[] | select(.expired == false)] | length' 2>/dev/null || echo 0)
-            if [[ "$n" =~ ^[1-9][0-9]*$ ]]; then count=1; break; fi
-          done
-          if [[ "$count" == 0 ]]; then
-            if [[ "$PHASE" == crawl ]]; then
-              coordinator="爬蟲 工作池中央伺服器 00"
-              if [[ "$FR_CRAWL_WAVE" == 1 ]]; then coordinator="接手 $coordinator"; elif [[ "$FR_CRAWL_WAVE" -gt 1 ]]; then coordinator="接手${FR_CRAWL_WAVE} $coordinator"; fi
-            else
-              coordinator="DB 工作池中央伺服器 00"
-              if [[ "$FR_DB_WAVE" -gt 0 ]]; then coordinator="接手 $coordinator"; fi
-            fi
-            status=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" --jq '.jobs[] | select(.name == "'"$coordinator"'") | .status' 2>/dev/null || true)
-            if [[ "$status" == completed ]]; then count=1; fi
-          fi
-          if [[ "$count" =~ ^[1-9][0-9]*$ ]]; then echo "retry=false" >> "$GITHUB_OUTPUT"; else echo "retry=true" >> "$GITHUB_OUTPUT"; fi
-  attempt_11:
-    name: 第 11 台
-    needs: attempt_10
-    if: ${{ !cancelled() && (needs.attempt_10.result == 'failure' || (github.repository == 'fafagoback/FoodRadar-TW' && needs.attempt_10.result == 'success' && needs.attempt_10.outputs.retry != 'false')) && needs.attempt_10.outputs.retry != 'false' }}
-    runs-on: ubuntu-latest
-    continue-on-error: ${{ github.repository == 'fafagoback/FoodRadar-TW' }}
-    timeout-minutes: 350
-    permissions:
-      actions: read
-      contents: write
-      id-token: write
-    outputs:
-      retry: ${{ steps.retry.outputs.retry }}
-    env:
-      FR_QUEUE_BACKEND: runner
-      FR_RUNNER_POOL_REPLACEMENT: '1'
-      FR_RUNNER_POOL_GENERATION: '11'
-      FR_RUNNER_POOL_CANDIDATES: '240'
-      FR_RUNNER_POOL_DIRECT_ONLY: '1'
-      FR_CRAWL_WAVE: ${{ inputs.wave }}
-      FR_DB_WAVE: ${{ inputs.wave }}
-      FR_DB_LOCAL_ONLY: '1'
-      FR_POOL_RESUME_RUN: ${{ inputs.resume_run }}
-      FR_DISCOVERY_SCOPE: ${{ github.repository == 'fafagoback/FoodRadar-TW' && 'custom' || 'single' }}
-      GH_TOKEN: ${{ github.token }}
-    steps:
-      - name: 取得程式碼
-        uses: actions/checkout@v4
-      - name: 已清空的工作池不啟動替補工作
-        id: gate
-        shell: bash
-        env:
-          PHASE: ${{ inputs.phase }}
-        run: |
-          prefix="fr-runner-pool-${PHASE}-a${GITHUB_RUN_ATTEMPT}-w${FR_DB_WAVE}"
-          count=0
-          for label in empty drain; do
-            n=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$prefix-$label" --jq '[.artifacts[] | select(.expired == false)] | length' 2>/dev/null || echo 0)
-            if [[ "$n" =~ ^[1-9][0-9]*$ ]]; then count=1; break; fi
-          done
-          if [[ "$count" == 0 ]]; then
-            if [[ "$PHASE" == crawl ]]; then
-              coordinator="爬蟲 工作池中央伺服器 00"
-              if [[ "$FR_CRAWL_WAVE" == 1 ]]; then coordinator="接手 $coordinator"; elif [[ "$FR_CRAWL_WAVE" -gt 1 ]]; then coordinator="接手${FR_CRAWL_WAVE} $coordinator"; fi
-            else
-              coordinator="DB 工作池中央伺服器 00"
-              if [[ "$FR_DB_WAVE" -gt 0 ]]; then coordinator="接手 $coordinator"; fi
-            fi
-            status=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" --jq '.jobs[] | select(.name == "'"$coordinator"'") | .status' 2>/dev/null || true)
-            if [[ "$status" == completed ]]; then count=1; fi
-          fi
-          if [[ "$count" =~ ^[1-9][0-9]*$ ]]; then
-            echo "active=false" >> "$GITHUB_OUTPUT"
-            echo "工作池已清空或本輪已開始交接，無須再補機。" >> "$GITHUB_STEP_SUMMARY"
-          else
-            echo "active=true" >> "$GITHUB_OUTPUT"
-          fi
-      - name: 使用固定 FR 核心
-        if: ${{ steps.gate.outputs.active == 'true' && github.repository == 'fafagoback/FoodRadar-TW' }}
-        run: python3 frt/bootstrap.py
-      - name: ${{ github.repository == 'fafagoback/FoodRadar-TW' && '動態工作機（失敗時自動替補）' || '動態工作機（失敗即紅叉）' }}
-        if: ${{ steps.gate.outputs.active == 'true' }}
-        uses: ./.github/actions/fr-pool-worker
-        with:
-          phase: ${{ inputs.phase }}
-          index: ${{ inputs.index }}
-          epoch: ${{ inputs.epoch }}
-          history_run: ${{ inputs.history_run }}
-          raw_run: ${{ inputs.raw_run }}
-          has_current_raw: ${{ inputs.has_current_raw }}
-          has_legacy_index: ${{ inputs.has_legacy_index }}
-      - name: 失敗後判斷是否仍需替補
-        id: retry
-        if: ${{ !cancelled() && (failure() || github.repository == 'fafagoback/FoodRadar-TW') }}
-        env:
-          PHASE: ${{ inputs.phase }}
-          ATTEMPT_FAILED: ${{ job.status == 'failure' }}
-        run: |
-          if [[ "$ATTEMPT_FAILED" != true ]]; then echo "retry=false" >> "$GITHUB_OUTPUT"; exit 0; fi
-          echo '::warning::工作機執行失敗；依持久化工作池判斷是否啟動替補。'
-          echo '工作機本次嘗試失敗，最終結果以工作池及發布為準。' >> "$GITHUB_STEP_SUMMARY"
-          prefix="fr-runner-pool-${PHASE}-a${GITHUB_RUN_ATTEMPT}-w${FR_DB_WAVE}"
-          count=0
-          for label in empty drain; do
-            n=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$prefix-$label" --jq '[.artifacts[] | select(.expired == false)] | length' 2>/dev/null || echo 0)
-            if [[ "$n" =~ ^[1-9][0-9]*$ ]]; then count=1; break; fi
-          done
-          if [[ "$count" == 0 ]]; then
-            if [[ "$PHASE" == crawl ]]; then
-              coordinator="爬蟲 工作池中央伺服器 00"
-              if [[ "$FR_CRAWL_WAVE" == 1 ]]; then coordinator="接手 $coordinator"; elif [[ "$FR_CRAWL_WAVE" -gt 1 ]]; then coordinator="接手${FR_CRAWL_WAVE} $coordinator"; fi
-            else
-              coordinator="DB 工作池中央伺服器 00"
-              if [[ "$FR_DB_WAVE" -gt 0 ]]; then coordinator="接手 $coordinator"; fi
-            fi
-            status=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" --jq '.jobs[] | select(.name == "'"$coordinator"'") | .status' 2>/dev/null || true)
-            if [[ "$status" == completed ]]; then count=1; fi
-          fi
-          if [[ "$count" =~ ^[1-9][0-9]*$ ]]; then echo "retry=false" >> "$GITHUB_OUTPUT"; else echo "retry=true" >> "$GITHUB_OUTPUT"; fi
-  attempt_12:
-    name: 第 12 台
-    needs: attempt_11
-    if: ${{ !cancelled() && (needs.attempt_11.result == 'failure' || (github.repository == 'fafagoback/FoodRadar-TW' && needs.attempt_11.result == 'success' && needs.attempt_11.outputs.retry != 'false')) && needs.attempt_11.outputs.retry != 'false' }}
-    runs-on: ubuntu-latest
-    continue-on-error: ${{ github.repository == 'fafagoback/FoodRadar-TW' }}
-    timeout-minutes: 350
-    permissions:
-      actions: read
-      contents: write
-      id-token: write
-    outputs:
-      retry: ${{ steps.retry.outputs.retry }}
-    env:
-      FR_QUEUE_BACKEND: runner
-      FR_RUNNER_POOL_REPLACEMENT: '1'
-      FR_RUNNER_POOL_GENERATION: '12'
-      FR_RUNNER_POOL_CANDIDATES: '240'
-      FR_RUNNER_POOL_DIRECT_ONLY: '1'
-      FR_CRAWL_WAVE: ${{ inputs.wave }}
-      FR_DB_WAVE: ${{ inputs.wave }}
-      FR_DB_LOCAL_ONLY: '1'
-      FR_POOL_RESUME_RUN: ${{ inputs.resume_run }}
-      FR_DISCOVERY_SCOPE: ${{ github.repository == 'fafagoback/FoodRadar-TW' && 'custom' || 'single' }}
-      GH_TOKEN: ${{ github.token }}
-    steps:
-      - name: 取得程式碼
-        uses: actions/checkout@v4
-      - name: 已清空的工作池不啟動替補工作
-        id: gate
-        shell: bash
-        env:
-          PHASE: ${{ inputs.phase }}
-        run: |
-          prefix="fr-runner-pool-${PHASE}-a${GITHUB_RUN_ATTEMPT}-w${FR_DB_WAVE}"
-          count=0
-          for label in empty drain; do
-            n=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$prefix-$label" --jq '[.artifacts[] | select(.expired == false)] | length' 2>/dev/null || echo 0)
-            if [[ "$n" =~ ^[1-9][0-9]*$ ]]; then count=1; break; fi
-          done
-          if [[ "$count" == 0 ]]; then
-            if [[ "$PHASE" == crawl ]]; then
-              coordinator="爬蟲 工作池中央伺服器 00"
-              if [[ "$FR_CRAWL_WAVE" == 1 ]]; then coordinator="接手 $coordinator"; elif [[ "$FR_CRAWL_WAVE" -gt 1 ]]; then coordinator="接手${FR_CRAWL_WAVE} $coordinator"; fi
-            else
-              coordinator="DB 工作池中央伺服器 00"
-              if [[ "$FR_DB_WAVE" -gt 0 ]]; then coordinator="接手 $coordinator"; fi
-            fi
-            status=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" --jq '.jobs[] | select(.name == "'"$coordinator"'") | .status' 2>/dev/null || true)
-            if [[ "$status" == completed ]]; then count=1; fi
-          fi
-          if [[ "$count" =~ ^[1-9][0-9]*$ ]]; then
-            echo "active=false" >> "$GITHUB_OUTPUT"
-            echo "工作池已清空或本輪已開始交接，無須再補機。" >> "$GITHUB_STEP_SUMMARY"
-          else
-            echo "active=true" >> "$GITHUB_OUTPUT"
-          fi
-      - name: 使用固定 FR 核心
-        if: ${{ steps.gate.outputs.active == 'true' && github.repository == 'fafagoback/FoodRadar-TW' }}
-        run: python3 frt/bootstrap.py
-      - name: ${{ github.repository == 'fafagoback/FoodRadar-TW' && '動態工作機（失敗時自動替補）' || '動態工作機（失敗即紅叉）' }}
-        if: ${{ steps.gate.outputs.active == 'true' }}
-        uses: ./.github/actions/fr-pool-worker
-        with:
-          phase: ${{ inputs.phase }}
-          index: ${{ inputs.index }}
-          epoch: ${{ inputs.epoch }}
-          history_run: ${{ inputs.history_run }}
-          raw_run: ${{ inputs.raw_run }}
-          has_current_raw: ${{ inputs.has_current_raw }}
-          has_legacy_index: ${{ inputs.has_legacy_index }}
-      - name: 失敗後判斷是否仍需替補
-        id: retry
-        if: ${{ !cancelled() && (failure() || github.repository == 'fafagoback/FoodRadar-TW') }}
-        env:
-          PHASE: ${{ inputs.phase }}
-          ATTEMPT_FAILED: ${{ job.status == 'failure' }}
-        run: |
-          if [[ "$ATTEMPT_FAILED" != true ]]; then echo "retry=false" >> "$GITHUB_OUTPUT"; exit 0; fi
-          echo '::warning::工作機執行失敗；依持久化工作池判斷是否啟動替補。'
-          echo '工作機本次嘗試失敗，最終結果以工作池及發布為準。' >> "$GITHUB_STEP_SUMMARY"
-          prefix="fr-runner-pool-${PHASE}-a${GITHUB_RUN_ATTEMPT}-w${FR_DB_WAVE}"
-          count=0
-          for label in empty drain; do
-            n=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$prefix-$label" --jq '[.artifacts[] | select(.expired == false)] | length' 2>/dev/null || echo 0)
-            if [[ "$n" =~ ^[1-9][0-9]*$ ]]; then count=1; break; fi
-          done
-          if [[ "$count" == 0 ]]; then
-            if [[ "$PHASE" == crawl ]]; then
-              coordinator="爬蟲 工作池中央伺服器 00"
-              if [[ "$FR_CRAWL_WAVE" == 1 ]]; then coordinator="接手 $coordinator"; elif [[ "$FR_CRAWL_WAVE" -gt 1 ]]; then coordinator="接手${FR_CRAWL_WAVE} $coordinator"; fi
-            else
-              coordinator="DB 工作池中央伺服器 00"
-              if [[ "$FR_DB_WAVE" -gt 0 ]]; then coordinator="接手 $coordinator"; fi
-            fi
-            status=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" --jq '.jobs[] | select(.name == "'"$coordinator"'") | .status' 2>/dev/null || true)
-            if [[ "$status" == completed ]]; then count=1; fi
-          fi
-          if [[ "$count" =~ ^[1-9][0-9]*$ ]]; then echo "retry=false" >> "$GITHUB_OUTPUT"; else echo "retry=true" >> "$GITHUB_OUTPUT"; fi
-  attempt_13:
-    name: 第 13 台
-    needs: attempt_12
-    if: ${{ !cancelled() && (needs.attempt_12.result == 'failure' || (github.repository == 'fafagoback/FoodRadar-TW' && needs.attempt_12.result == 'success' && needs.attempt_12.outputs.retry != 'false')) && needs.attempt_12.outputs.retry != 'false' }}
-    runs-on: ubuntu-latest
-    continue-on-error: ${{ github.repository == 'fafagoback/FoodRadar-TW' }}
-    timeout-minutes: 350
-    permissions:
-      actions: read
-      contents: write
-      id-token: write
-    outputs:
-      retry: ${{ steps.retry.outputs.retry }}
-    env:
-      FR_QUEUE_BACKEND: runner
-      FR_RUNNER_POOL_REPLACEMENT: '1'
-      FR_RUNNER_POOL_GENERATION: '13'
-      FR_RUNNER_POOL_CANDIDATES: '240'
-      FR_RUNNER_POOL_DIRECT_ONLY: '1'
-      FR_CRAWL_WAVE: ${{ inputs.wave }}
-      FR_DB_WAVE: ${{ inputs.wave }}
-      FR_DB_LOCAL_ONLY: '1'
-      FR_POOL_RESUME_RUN: ${{ inputs.resume_run }}
-      FR_DISCOVERY_SCOPE: ${{ github.repository == 'fafagoback/FoodRadar-TW' && 'custom' || 'single' }}
-      GH_TOKEN: ${{ github.token }}
-    steps:
-      - name: 取得程式碼
-        uses: actions/checkout@v4
-      - name: 已清空的工作池不啟動替補工作
-        id: gate
-        shell: bash
-        env:
-          PHASE: ${{ inputs.phase }}
-        run: |
-          prefix="fr-runner-pool-${PHASE}-a${GITHUB_RUN_ATTEMPT}-w${FR_DB_WAVE}"
-          count=0
-          for label in empty drain; do
-            n=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$prefix-$label" --jq '[.artifacts[] | select(.expired == false)] | length' 2>/dev/null || echo 0)
-            if [[ "$n" =~ ^[1-9][0-9]*$ ]]; then count=1; break; fi
-          done
-          if [[ "$count" == 0 ]]; then
-            if [[ "$PHASE" == crawl ]]; then
-              coordinator="爬蟲 工作池中央伺服器 00"
-              if [[ "$FR_CRAWL_WAVE" == 1 ]]; then coordinator="接手 $coordinator"; elif [[ "$FR_CRAWL_WAVE" -gt 1 ]]; then coordinator="接手${FR_CRAWL_WAVE} $coordinator"; fi
-            else
-              coordinator="DB 工作池中央伺服器 00"
-              if [[ "$FR_DB_WAVE" -gt 0 ]]; then coordinator="接手 $coordinator"; fi
-            fi
-            status=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" --jq '.jobs[] | select(.name == "'"$coordinator"'") | .status' 2>/dev/null || true)
-            if [[ "$status" == completed ]]; then count=1; fi
-          fi
-          if [[ "$count" =~ ^[1-9][0-9]*$ ]]; then
-            echo "active=false" >> "$GITHUB_OUTPUT"
-            echo "工作池已清空或本輪已開始交接，無須再補機。" >> "$GITHUB_STEP_SUMMARY"
-          else
-            echo "active=true" >> "$GITHUB_OUTPUT"
-          fi
-      - name: 使用固定 FR 核心
-        if: ${{ steps.gate.outputs.active == 'true' && github.repository == 'fafagoback/FoodRadar-TW' }}
-        run: python3 frt/bootstrap.py
-      - name: ${{ github.repository == 'fafagoback/FoodRadar-TW' && '動態工作機（失敗時自動替補）' || '動態工作機（失敗即紅叉）' }}
-        if: ${{ steps.gate.outputs.active == 'true' }}
-        uses: ./.github/actions/fr-pool-worker
-        with:
-          phase: ${{ inputs.phase }}
-          index: ${{ inputs.index }}
-          epoch: ${{ inputs.epoch }}
-          history_run: ${{ inputs.history_run }}
-          raw_run: ${{ inputs.raw_run }}
-          has_current_raw: ${{ inputs.has_current_raw }}
-          has_legacy_index: ${{ inputs.has_legacy_index }}
-      - name: 失敗後判斷是否仍需替補
-        id: retry
-        if: ${{ !cancelled() && (failure() || github.repository == 'fafagoback/FoodRadar-TW') }}
-        env:
-          PHASE: ${{ inputs.phase }}
-          ATTEMPT_FAILED: ${{ job.status == 'failure' }}
-        run: |
-          if [[ "$ATTEMPT_FAILED" != true ]]; then echo "retry=false" >> "$GITHUB_OUTPUT"; exit 0; fi
-          echo '::warning::工作機執行失敗；依持久化工作池判斷是否啟動替補。'
-          echo '工作機本次嘗試失敗，最終結果以工作池及發布為準。' >> "$GITHUB_STEP_SUMMARY"
-          prefix="fr-runner-pool-${PHASE}-a${GITHUB_RUN_ATTEMPT}-w${FR_DB_WAVE}"
-          count=0
-          for label in empty drain; do
-            n=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$prefix-$label" --jq '[.artifacts[] | select(.expired == false)] | length' 2>/dev/null || echo 0)
-            if [[ "$n" =~ ^[1-9][0-9]*$ ]]; then count=1; break; fi
-          done
-          if [[ "$count" == 0 ]]; then
-            if [[ "$PHASE" == crawl ]]; then
-              coordinator="爬蟲 工作池中央伺服器 00"
-              if [[ "$FR_CRAWL_WAVE" == 1 ]]; then coordinator="接手 $coordinator"; elif [[ "$FR_CRAWL_WAVE" -gt 1 ]]; then coordinator="接手${FR_CRAWL_WAVE} $coordinator"; fi
-            else
-              coordinator="DB 工作池中央伺服器 00"
-              if [[ "$FR_DB_WAVE" -gt 0 ]]; then coordinator="接手 $coordinator"; fi
-            fi
-            status=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" --jq '.jobs[] | select(.name == "'"$coordinator"'") | .status' 2>/dev/null || true)
-            if [[ "$status" == completed ]]; then count=1; fi
-          fi
-          if [[ "$count" =~ ^[1-9][0-9]*$ ]]; then echo "retry=false" >> "$GITHUB_OUTPUT"; else echo "retry=true" >> "$GITHUB_OUTPUT"; fi
-  attempt_14:
-    name: 第 14 台
-    needs: attempt_13
-    if: ${{ !cancelled() && (needs.attempt_13.result == 'failure' || (github.repository == 'fafagoback/FoodRadar-TW' && needs.attempt_13.result == 'success' && needs.attempt_13.outputs.retry != 'false')) && needs.attempt_13.outputs.retry != 'false' }}
-    runs-on: ubuntu-latest
-    continue-on-error: ${{ github.repository == 'fafagoback/FoodRadar-TW' }}
-    timeout-minutes: 350
-    permissions:
-      actions: read
-      contents: write
-      id-token: write
-    outputs:
-      retry: ${{ steps.retry.outputs.retry }}
-    env:
-      FR_QUEUE_BACKEND: runner
-      FR_RUNNER_POOL_REPLACEMENT: '1'
-      FR_RUNNER_POOL_GENERATION: '14'
-      FR_RUNNER_POOL_CANDIDATES: '240'
-      FR_RUNNER_POOL_DIRECT_ONLY: '1'
-      FR_CRAWL_WAVE: ${{ inputs.wave }}
-      FR_DB_WAVE: ${{ inputs.wave }}
-      FR_DB_LOCAL_ONLY: '1'
-      FR_POOL_RESUME_RUN: ${{ inputs.resume_run }}
-      FR_DISCOVERY_SCOPE: ${{ github.repository == 'fafagoback/FoodRadar-TW' && 'custom' || 'single' }}
-      GH_TOKEN: ${{ github.token }}
-    steps:
-      - name: 取得程式碼
-        uses: actions/checkout@v4
-      - name: 已清空的工作池不啟動替補工作
-        id: gate
-        shell: bash
-        env:
-          PHASE: ${{ inputs.phase }}
-        run: |
-          prefix="fr-runner-pool-${PHASE}-a${GITHUB_RUN_ATTEMPT}-w${FR_DB_WAVE}"
-          count=0
-          for label in empty drain; do
-            n=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$prefix-$label" --jq '[.artifacts[] | select(.expired == false)] | length' 2>/dev/null || echo 0)
-            if [[ "$n" =~ ^[1-9][0-9]*$ ]]; then count=1; break; fi
-          done
-          if [[ "$count" == 0 ]]; then
-            if [[ "$PHASE" == crawl ]]; then
-              coordinator="爬蟲 工作池中央伺服器 00"
-              if [[ "$FR_CRAWL_WAVE" == 1 ]]; then coordinator="接手 $coordinator"; elif [[ "$FR_CRAWL_WAVE" -gt 1 ]]; then coordinator="接手${FR_CRAWL_WAVE} $coordinator"; fi
-            else
-              coordinator="DB 工作池中央伺服器 00"
-              if [[ "$FR_DB_WAVE" -gt 0 ]]; then coordinator="接手 $coordinator"; fi
-            fi
-            status=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" --jq '.jobs[] | select(.name == "'"$coordinator"'") | .status' 2>/dev/null || true)
-            if [[ "$status" == completed ]]; then count=1; fi
-          fi
-          if [[ "$count" =~ ^[1-9][0-9]*$ ]]; then
-            echo "active=false" >> "$GITHUB_OUTPUT"
-            echo "工作池已清空或本輪已開始交接，無須再補機。" >> "$GITHUB_STEP_SUMMARY"
-          else
-            echo "active=true" >> "$GITHUB_OUTPUT"
-          fi
-      - name: 使用固定 FR 核心
-        if: ${{ steps.gate.outputs.active == 'true' && github.repository == 'fafagoback/FoodRadar-TW' }}
-        run: python3 frt/bootstrap.py
-      - name: ${{ github.repository == 'fafagoback/FoodRadar-TW' && '動態工作機（失敗時自動替補）' || '動態工作機（失敗即紅叉）' }}
-        if: ${{ steps.gate.outputs.active == 'true' }}
-        uses: ./.github/actions/fr-pool-worker
-        with:
-          phase: ${{ inputs.phase }}
-          index: ${{ inputs.index }}
-          epoch: ${{ inputs.epoch }}
-          history_run: ${{ inputs.history_run }}
-          raw_run: ${{ inputs.raw_run }}
-          has_current_raw: ${{ inputs.has_current_raw }}
-          has_legacy_index: ${{ inputs.has_legacy_index }}
-      - name: 失敗後判斷是否仍需替補
-        id: retry
-        if: ${{ !cancelled() && (failure() || github.repository == 'fafagoback/FoodRadar-TW') }}
-        env:
-          PHASE: ${{ inputs.phase }}
-          ATTEMPT_FAILED: ${{ job.status == 'failure' }}
-        run: |
-          if [[ "$ATTEMPT_FAILED" != true ]]; then echo "retry=false" >> "$GITHUB_OUTPUT"; exit 0; fi
-          echo '::warning::工作機執行失敗；依持久化工作池判斷是否啟動替補。'
-          echo '工作機本次嘗試失敗，最終結果以工作池及發布為準。' >> "$GITHUB_STEP_SUMMARY"
-          prefix="fr-runner-pool-${PHASE}-a${GITHUB_RUN_ATTEMPT}-w${FR_DB_WAVE}"
-          count=0
-          for label in empty drain; do
-            n=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$prefix-$label" --jq '[.artifacts[] | select(.expired == false)] | length' 2>/dev/null || echo 0)
-            if [[ "$n" =~ ^[1-9][0-9]*$ ]]; then count=1; break; fi
-          done
-          if [[ "$count" == 0 ]]; then
-            if [[ "$PHASE" == crawl ]]; then
-              coordinator="爬蟲 工作池中央伺服器 00"
-              if [[ "$FR_CRAWL_WAVE" == 1 ]]; then coordinator="接手 $coordinator"; elif [[ "$FR_CRAWL_WAVE" -gt 1 ]]; then coordinator="接手${FR_CRAWL_WAVE} $coordinator"; fi
-            else
-              coordinator="DB 工作池中央伺服器 00"
-              if [[ "$FR_DB_WAVE" -gt 0 ]]; then coordinator="接手 $coordinator"; fi
-            fi
-            status=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" --jq '.jobs[] | select(.name == "'"$coordinator"'") | .status' 2>/dev/null || true)
-            if [[ "$status" == completed ]]; then count=1; fi
-          fi
-          if [[ "$count" =~ ^[1-9][0-9]*$ ]]; then echo "retry=false" >> "$GITHUB_OUTPUT"; else echo "retry=true" >> "$GITHUB_OUTPUT"; fi
-  attempt_15:
-    name: 第 15 台
-    needs: attempt_14
-    if: ${{ !cancelled() && (needs.attempt_14.result == 'failure' || (github.repository == 'fafagoback/FoodRadar-TW' && needs.attempt_14.result == 'success' && needs.attempt_14.outputs.retry != 'false')) && needs.attempt_14.outputs.retry != 'false' }}
-    runs-on: ubuntu-latest
-    continue-on-error: ${{ github.repository == 'fafagoback/FoodRadar-TW' }}
-    timeout-minutes: 350
-    permissions:
-      actions: read
-      contents: write
-      id-token: write
-    outputs:
-      retry: ${{ steps.retry.outputs.retry }}
-    env:
-      FR_QUEUE_BACKEND: runner
-      FR_RUNNER_POOL_REPLACEMENT: '1'
-      FR_RUNNER_POOL_GENERATION: '15'
-      FR_RUNNER_POOL_CANDIDATES: '240'
-      FR_RUNNER_POOL_DIRECT_ONLY: '1'
-      FR_CRAWL_WAVE: ${{ inputs.wave }}
-      FR_DB_WAVE: ${{ inputs.wave }}
-      FR_DB_LOCAL_ONLY: '1'
-      FR_POOL_RESUME_RUN: ${{ inputs.resume_run }}
-      FR_DISCOVERY_SCOPE: ${{ github.repository == 'fafagoback/FoodRadar-TW' && 'custom' || 'single' }}
-      GH_TOKEN: ${{ github.token }}
-    steps:
-      - name: 取得程式碼
-        uses: actions/checkout@v4
-      - name: 已清空的工作池不啟動替補工作
-        id: gate
-        shell: bash
-        env:
-          PHASE: ${{ inputs.phase }}
-        run: |
-          prefix="fr-runner-pool-${PHASE}-a${GITHUB_RUN_ATTEMPT}-w${FR_DB_WAVE}"
-          count=0
-          for label in empty drain; do
-            n=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$prefix-$label" --jq '[.artifacts[] | select(.expired == false)] | length' 2>/dev/null || echo 0)
-            if [[ "$n" =~ ^[1-9][0-9]*$ ]]; then count=1; break; fi
-          done
-          if [[ "$count" == 0 ]]; then
-            if [[ "$PHASE" == crawl ]]; then
-              coordinator="爬蟲 工作池中央伺服器 00"
-              if [[ "$FR_CRAWL_WAVE" == 1 ]]; then coordinator="接手 $coordinator"; elif [[ "$FR_CRAWL_WAVE" -gt 1 ]]; then coordinator="接手${FR_CRAWL_WAVE} $coordinator"; fi
-            else
-              coordinator="DB 工作池中央伺服器 00"
-              if [[ "$FR_DB_WAVE" -gt 0 ]]; then coordinator="接手 $coordinator"; fi
-            fi
-            status=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" --jq '.jobs[] | select(.name == "'"$coordinator"'") | .status' 2>/dev/null || true)
-            if [[ "$status" == completed ]]; then count=1; fi
-          fi
-          if [[ "$count" =~ ^[1-9][0-9]*$ ]]; then
-            echo "active=false" >> "$GITHUB_OUTPUT"
-            echo "工作池已清空或本輪已開始交接，無須再補機。" >> "$GITHUB_STEP_SUMMARY"
-          else
-            echo "active=true" >> "$GITHUB_OUTPUT"
-          fi
-      - name: 使用固定 FR 核心
-        if: ${{ steps.gate.outputs.active == 'true' && github.repository == 'fafagoback/FoodRadar-TW' }}
-        run: python3 frt/bootstrap.py
-      - name: ${{ github.repository == 'fafagoback/FoodRadar-TW' && '動態工作機（失敗時自動替補）' || '動態工作機（失敗即紅叉）' }}
-        if: ${{ steps.gate.outputs.active == 'true' }}
-        uses: ./.github/actions/fr-pool-worker
-        with:
-          phase: ${{ inputs.phase }}
-          index: ${{ inputs.index }}
-          epoch: ${{ inputs.epoch }}
-          history_run: ${{ inputs.history_run }}
-          raw_run: ${{ inputs.raw_run }}
-          has_current_raw: ${{ inputs.has_current_raw }}
-          has_legacy_index: ${{ inputs.has_legacy_index }}
-      - name: 失敗後判斷是否仍需替補
-        id: retry
-        if: ${{ !cancelled() && (failure() || github.repository == 'fafagoback/FoodRadar-TW') }}
-        env:
-          PHASE: ${{ inputs.phase }}
-          ATTEMPT_FAILED: ${{ job.status == 'failure' }}
-        run: |
-          if [[ "$ATTEMPT_FAILED" != true ]]; then echo "retry=false" >> "$GITHUB_OUTPUT"; exit 0; fi
-          echo '::warning::工作機執行失敗；依持久化工作池判斷是否啟動替補。'
-          echo '工作機本次嘗試失敗，最終結果以工作池及發布為準。' >> "$GITHUB_STEP_SUMMARY"
-          prefix="fr-runner-pool-${PHASE}-a${GITHUB_RUN_ATTEMPT}-w${FR_DB_WAVE}"
-          count=0
-          for label in empty drain; do
-            n=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$prefix-$label" --jq '[.artifacts[] | select(.expired == false)] | length' 2>/dev/null || echo 0)
-            if [[ "$n" =~ ^[1-9][0-9]*$ ]]; then count=1; break; fi
-          done
-          if [[ "$count" == 0 ]]; then
-            if [[ "$PHASE" == crawl ]]; then
-              coordinator="爬蟲 工作池中央伺服器 00"
-              if [[ "$FR_CRAWL_WAVE" == 1 ]]; then coordinator="接手 $coordinator"; elif [[ "$FR_CRAWL_WAVE" -gt 1 ]]; then coordinator="接手${FR_CRAWL_WAVE} $coordinator"; fi
-            else
-              coordinator="DB 工作池中央伺服器 00"
-              if [[ "$FR_DB_WAVE" -gt 0 ]]; then coordinator="接手 $coordinator"; fi
-            fi
-            status=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" --jq '.jobs[] | select(.name == "'"$coordinator"'") | .status' 2>/dev/null || true)
-            if [[ "$status" == completed ]]; then count=1; fi
-          fi
-          if [[ "$count" =~ ^[1-9][0-9]*$ ]]; then echo "retry=false" >> "$GITHUB_OUTPUT"; else echo "retry=true" >> "$GITHUB_OUTPUT"; fi
-  attempt_16:
-    name: 第 16 台
-    needs: attempt_15
-    if: ${{ !cancelled() && (needs.attempt_15.result == 'failure' || (github.repository == 'fafagoback/FoodRadar-TW' && needs.attempt_15.result == 'success' && needs.attempt_15.outputs.retry != 'false')) && needs.attempt_15.outputs.retry != 'false' }}
-    runs-on: ubuntu-latest
-    continue-on-error: ${{ github.repository == 'fafagoback/FoodRadar-TW' }}
-    timeout-minutes: 350
-    permissions:
-      actions: read
-      contents: write
-      id-token: write
-    outputs:
-      retry: ${{ steps.retry.outputs.retry }}
-    env:
-      FR_QUEUE_BACKEND: runner
-      FR_RUNNER_POOL_REPLACEMENT: '1'
-      FR_RUNNER_POOL_GENERATION: '16'
-      FR_RUNNER_POOL_CANDIDATES: '240'
-      FR_RUNNER_POOL_DIRECT_ONLY: '1'
-      FR_CRAWL_WAVE: ${{ inputs.wave }}
-      FR_DB_WAVE: ${{ inputs.wave }}
-      FR_DB_LOCAL_ONLY: '1'
-      FR_POOL_RESUME_RUN: ${{ inputs.resume_run }}
-      FR_DISCOVERY_SCOPE: ${{ github.repository == 'fafagoback/FoodRadar-TW' && 'custom' || 'single' }}
-      GH_TOKEN: ${{ github.token }}
-    steps:
-      - name: 取得程式碼
-        uses: actions/checkout@v4
-      - name: 已清空的工作池不啟動替補工作
-        id: gate
-        shell: bash
-        env:
-          PHASE: ${{ inputs.phase }}
-        run: |
-          prefix="fr-runner-pool-${PHASE}-a${GITHUB_RUN_ATTEMPT}-w${FR_DB_WAVE}"
-          count=0
-          for label in empty drain; do
-            n=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$prefix-$label" --jq '[.artifacts[] | select(.expired == false)] | length' 2>/dev/null || echo 0)
-            if [[ "$n" =~ ^[1-9][0-9]*$ ]]; then count=1; break; fi
-          done
-          if [[ "$count" == 0 ]]; then
-            if [[ "$PHASE" == crawl ]]; then
-              coordinator="爬蟲 工作池中央伺服器 00"
-              if [[ "$FR_CRAWL_WAVE" == 1 ]]; then coordinator="接手 $coordinator"; elif [[ "$FR_CRAWL_WAVE" -gt 1 ]]; then coordinator="接手${FR_CRAWL_WAVE} $coordinator"; fi
-            else
-              coordinator="DB 工作池中央伺服器 00"
-              if [[ "$FR_DB_WAVE" -gt 0 ]]; then coordinator="接手 $coordinator"; fi
-            fi
-            status=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" --jq '.jobs[] | select(.name == "'"$coordinator"'") | .status' 2>/dev/null || true)
-            if [[ "$status" == completed ]]; then count=1; fi
-          fi
-          if [[ "$count" =~ ^[1-9][0-9]*$ ]]; then
-            echo "active=false" >> "$GITHUB_OUTPUT"
-            echo "工作池已清空或本輪已開始交接，無須再補機。" >> "$GITHUB_STEP_SUMMARY"
-          else
-            echo "active=true" >> "$GITHUB_OUTPUT"
-          fi
-      - name: 使用固定 FR 核心
-        if: ${{ steps.gate.outputs.active == 'true' && github.repository == 'fafagoback/FoodRadar-TW' }}
-        run: python3 frt/bootstrap.py
-      - name: ${{ github.repository == 'fafagoback/FoodRadar-TW' && '動態工作機（失敗時自動替補）' || '動態工作機（失敗即紅叉）' }}
-        if: ${{ steps.gate.outputs.active == 'true' }}
-        uses: ./.github/actions/fr-pool-worker
-        with:
-          phase: ${{ inputs.phase }}
-          index: ${{ inputs.index }}
-          epoch: ${{ inputs.epoch }}
-          history_run: ${{ inputs.history_run }}
-          raw_run: ${{ inputs.raw_run }}
-          has_current_raw: ${{ inputs.has_current_raw }}
-          has_legacy_index: ${{ inputs.has_legacy_index }}
-      - name: 失敗後判斷是否仍需替補
-        id: retry
-        if: ${{ !cancelled() && (failure() || github.repository == 'fafagoback/FoodRadar-TW') }}
-        env:
-          PHASE: ${{ inputs.phase }}
-          ATTEMPT_FAILED: ${{ job.status == 'failure' }}
-        run: |
-          if [[ "$ATTEMPT_FAILED" != true ]]; then echo "retry=false" >> "$GITHUB_OUTPUT"; exit 0; fi
-          echo '::warning::工作機執行失敗；依持久化工作池判斷是否啟動替補。'
-          echo '工作機本次嘗試失敗，最終結果以工作池及發布為準。' >> "$GITHUB_STEP_SUMMARY"
-          prefix="fr-runner-pool-${PHASE}-a${GITHUB_RUN_ATTEMPT}-w${FR_DB_WAVE}"
-          count=0
-          for label in empty drain; do
-            n=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$prefix-$label" --jq '[.artifacts[] | select(.expired == false)] | length' 2>/dev/null || echo 0)
-            if [[ "$n" =~ ^[1-9][0-9]*$ ]]; then count=1; break; fi
-          done
-          if [[ "$count" == 0 ]]; then
-            if [[ "$PHASE" == crawl ]]; then
-              coordinator="爬蟲 工作池中央伺服器 00"
-              if [[ "$FR_CRAWL_WAVE" == 1 ]]; then coordinator="接手 $coordinator"; elif [[ "$FR_CRAWL_WAVE" -gt 1 ]]; then coordinator="接手${FR_CRAWL_WAVE} $coordinator"; fi
-            else
-              coordinator="DB 工作池中央伺服器 00"
-              if [[ "$FR_DB_WAVE" -gt 0 ]]; then coordinator="接手 $coordinator"; fi
+              if [[ "$FR_DB_WAVE" == 2 ]]; then coordinator="接手 $coordinator"; elif [[ "$FR_DB_WAVE" -gt 2 ]]; then coordinator="接手${FR_DB_WAVE} $coordinator"; fi
             fi
             status=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" --jq '.jobs[] | select(.name == "'"$coordinator"'") | .status' 2>/dev/null || true)
             if [[ "$status" == completed ]]; then count=1; fi

@@ -10,17 +10,23 @@ from oidc_rpc import RPCTransientError
 
 SLOTS=15
 
-def pool_empty(prefix):
-    # Both markers prohibit new admission; only empty means all tasks are done.
+def wave_marker(prefix,label):
     with tempfile.TemporaryDirectory() as tmp:
-        try:return any(bool(artifact("recover",prefix+"-"+label,tmp)) for label in ("empty","drain"))
+        try:return bool(artifact("recover",prefix+"-"+label,tmp))
         except (RuntimeError,OSError,subprocess.TimeoutExpired):return False
+
+def pool_empty(prefix):
+    # Only the durable terminal marker denotes completed work.
+    return wave_marker(prefix,"empty")
+
+def pool_draining(prefix):
+    return wave_marker(prefix,"drain")
 
 def mark_empty(prefix):
     mark_wave_stop(prefix,"empty")
 
 def mark_wave_stop(prefix,label):
-    if label not in ("empty","drain"):raise ValueError("Invalid wave marker")
+    if label not in ("empty","drain","admitted"):raise ValueError("Invalid wave marker")
     with tempfile.TemporaryDirectory() as tmp:
         Path(tmp,label+".json").write_text("{}")
         result=artifact("upload",prefix+"-"+label,tmp)
@@ -61,7 +67,9 @@ class Registry:
     def dispatch(self,physical,rid,op,a):
         slot,generation=identity(physical)
         with self.lock:
-            if op in ("slot_probe","slot_confirm") and (self.draining or self.terminal()):return {"terminal":True}
+            if op in ("slot_probe","slot_confirm"):
+                if self.terminal():return {"terminal":True}
+                if self.draining:return {"wave_draining":True}
             if op=="slot_probe":
                 if generation<self.highest.get(slot,0):raise ValueError("stale generation")
                 nonce=a["nonce"]
@@ -199,6 +207,7 @@ class Worker:
         self.pending={};self.lock=threading.RLock();self.rtt=None
     def connect(self):
         if pool_empty(self.prefix):return False
+        if pool_draining(self.prefix):raise RuntimeError("Wave stopped for whole-pool restart")
         self.node=Peer(self.physical,self.scope,Path(tempfile.mkdtemp(prefix="fr-replace-worker-")))
         publish_signal(self.prefix,self.physical,self.node.dir)
         recovery=int(os.getenv("GITHUB_RUN_ATTEMPT","1"))>1 or int(os.getenv("FR_CRAWL_WAVE" if self.prefix.startswith("fr-runner-pool-crawl-") else "FR_DB_WAVE","0"))>0
@@ -217,12 +226,14 @@ class Worker:
             nonce=uuid.uuid4().hex;before=time.monotonic()
             reply=self.node.call("slot_probe",{"nonce":nonce},timeout=20 if i==0 else 6)
             if reply.get("terminal"):return False
+            if reply.get("wave_draining"):raise RuntimeError("Wave stopped for whole-pool restart")
             if reply["nonce"]!=nonce or not self.node.direct_live(0):raise ValueError("not direct")
             proofs.append(reply["proof"]);rtts.append((time.monotonic()-before)*1000)
         # Use the latter two probes for ranking/diagnostics; the first includes discovery.
         self.rtt=min(rtts[1:])
         a=self.node.call("slot_confirm",{"proofs":proofs,"rtt_ms":self.rtt},timeout=8)
         if a.get("terminal"):return False
+        if a.get("wave_draining"):raise RuntimeError("Wave stopped for whole-pool restart")
         if a!={"slot":self.slot,"generation":self.generation,"admitted":True}:raise ValueError("wrong admission")
         return True
     def post(self,op,a):

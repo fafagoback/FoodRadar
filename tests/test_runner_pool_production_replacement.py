@@ -51,6 +51,16 @@ class ProductionReplacementTests(unittest.TestCase):
                 self.assertEqual(p.status(),{"completed":1,"pending":1})
             finally:p.db.close()
 
+    def test_drain_marker_never_means_pool_empty(self):
+        from runner_pool.replacement import pool_empty, pool_draining
+        from unittest.mock import patch
+        with patch("runner_pool.replacement.artifact", side_effect=lambda op,name,path: name.endswith("-drain")):
+            self.assertFalse(pool_empty("prefix"))
+            self.assertTrue(pool_draining("prefix"))
+        with patch("runner_pool.replacement.artifact", side_effect=lambda op,name,path: name.endswith("-empty")):
+            self.assertTrue(pool_empty("prefix"))
+            self.assertFalse(pool_draining("prefix"))
+
     def test_startup_handoff_counts_distinct_failed_slots_before_admission(self):
         from runner_pool.service import startup_failed_slots
         rows={(1,1):("completed","failure"),(1,2):("completed","failure"),
