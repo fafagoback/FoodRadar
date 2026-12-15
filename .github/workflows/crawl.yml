@@ -1,5 +1,5 @@
 name: FoodRadar 01｜資料爬取與更新
-run-name: 'FoodRadar 01｜資料爬取與更新｜#${{ github.run_number }}${{ inputs.mode == ''verify'' && ''（離線測試）'' || '''' }}'
+run-name: "FoodRadar 01｜資料爬取與更新｜#${{ github.run_number }}${{ inputs.mode == 'verify' && '（離線測試）' || '' }}${{ inputs.handoff_from && format('｜承接 {0}', inputs.handoff_from) || inputs.source_run_number && format('｜承接 01 #{0}', inputs.source_run_number) || inputs.source_run_id && '｜承接 01（來源編號未提供）' || '' }}"
 on:
   push:
     branches: [main]
@@ -18,6 +18,14 @@ on:
         required: true
         options: [crawl, resume, replay, rebuild_db, resume_db16, verify]
         default: crawl
+      source_run_number:
+        description: '原始 01 任務編號（與 source_run_id 配對）'
+        type: string
+        required: false
+      handoff_from:
+        description: '觸發來源階段及任務編號'
+        type: string
+        required: false
       source_run_id:
         description: 'resume/replay 來源爬蟲 Run ID（不再呼叫 UE）'
         required: false
@@ -1035,8 +1043,9 @@ jobs:
         run: |
           set -euo pipefail
           key="$GITHUB_RUN_ID.$GITHUB_RUN_ATTEMPT"
-          title_suffix="｜交接 $key"
-          gh workflow run pages.yml --repo "$GITHUB_REPOSITORY" --ref main -f source_run_id="$GITHUB_RUN_ID" -f handoff_id="$key"
+          label="01 #$GITHUB_RUN_NUMBER（第${GITHUB_RUN_ATTEMPT}次）"
+          title_suffix="｜承接 $label"
+          gh workflow run pages.yml --repo "$GITHUB_REPOSITORY" --ref main -f source_run_id="$GITHUB_RUN_ID" -f handoff_id="$key" -f handoff_label="$label"
           website_run=""
           for _ in $(seq 1 60); do
             matches=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow pages.yml --branch main --event workflow_dispatch --limit 100 --json databaseId,displayTitle | jq -r --arg suffix "$title_suffix" '.[] | select(.displayTitle | endswith($suffix)) | .databaseId')
@@ -1084,7 +1093,7 @@ jobs:
         if: ${{ env.FR_DB16_ONLY == '1' && inputs.crawl_after_recovery }}
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh workflow run crawl.yml --repo "$GITHUB_REPOSITORY" --ref main -f mode=crawl
+        run: gh workflow run crawl.yml --repo "$GITHUB_REPOSITORY" --ref main -f mode=crawl -f handoff_from="01 #$GITHUB_RUN_NUMBER（第${GITHUB_RUN_ATTEMPT}次）"
 
   dispatch_requested_crawl_20261202:
     name: 本次指定正式爬蟲啟動

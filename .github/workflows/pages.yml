@@ -1,8 +1,12 @@
 name: FoodRadar 02｜網站部署
-run-name: 'FoodRadar 02｜網站部署｜#${{ github.run_number }}${{ inputs.handoff_id && format(''｜交接 {0}'', inputs.handoff_id) || '''' }}'
+run-name: "FoodRadar 02｜網站部署｜#${{ github.run_number }}${{ inputs.handoff_label && format('｜承接 {0}', inputs.handoff_label) || inputs.source_run_id && '｜承接 01（來源編號未提供）' || '' }}"
 on:
   workflow_dispatch:
     inputs:
+      handoff_label:
+        description: '來源 01 任務編號及執行次數'
+        type: string
+        required: false
       handoff_id:
         description: '01 本次 Run 與 attempt 的唯一交接識別碼'
         type: string
@@ -127,4 +131,5 @@ jobs:
         if: ${{ inputs.source_run_id != '' }}
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh workflow run fr-retention.yml --repo "$GITHUB_REPOSITORY" --ref main -f source_run_id="$GITHUB_RUN_ID"
+          ORIGIN_LABEL: ${{ inputs.handoff_label }}
+        run: gh workflow run fr-retention.yml --repo "$GITHUB_REPOSITORY" --ref main -f source_run_id="$GITHUB_RUN_ID" -f handoff_label="02 #$GITHUB_RUN_NUMBER（第${GITHUB_RUN_ATTEMPT}次）" -f origin_label="$ORIGIN_LABEL"

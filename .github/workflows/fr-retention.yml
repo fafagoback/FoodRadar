@@ -1,10 +1,18 @@
 name: FoodRadar 03｜儲存空間清理
-run-name: 'FoodRadar 03｜儲存空間清理｜#${{ github.run_number }}${{ inputs.dry_run && ''（僅盤點）'' || '''' }}'
+run-name: "FoodRadar 03｜儲存空間清理｜#${{ github.run_number }}${{ inputs.dry_run && '（僅盤點）' || '' }}${{ inputs.handoff_label && format('｜承接 {0}', inputs.handoff_label) || inputs.source_run_id && '｜承接 02（來源編號未提供）' || '' }}${{ inputs.origin_label && format('｜原始 {0}', inputs.origin_label) || '' }}"
 on:
   schedule:
     - cron: '0 19 * * *'
   workflow_dispatch:
     inputs:
+      handoff_label:
+        description: '來源 02 任務編號及執行次數'
+        type: string
+        required: false
+      origin_label:
+        description: '原始 01 任務編號及執行次數'
+        type: string
+        required: false
       source_run_id:
         description: '02 正式部署 Run ID（留空為獨立清理）'
         type: string

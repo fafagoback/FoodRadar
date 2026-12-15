@@ -1,12 +1,22 @@
 name: FoodRadar 04｜維持 REPO 活躍
-run-name: 'FoodRadar 04｜維持 REPO 活躍｜#${{ github.run_number }}'
+run-name: "FoodRadar 04｜維持 REPO 活躍｜#${{ github.run_number }}${{ inputs.handoff_from && format('｜承接 {0}', inputs.handoff_from) || '' }}"
 
 on:
   schedule:
     # 每週一 12:17（台灣時間），避開既有排程。
     - cron: '17 4 * * 1'
   workflow_dispatch:
+    inputs:
+      handoff_from:
+        description: '觸發來源階段及任務編號（獨立執行留空）'
+        type: string
+        required: false
   workflow_call:
+    inputs:
+      handoff_from:
+        description: '觸發來源階段及任務編號（獨立執行留空）'
+        type: string
+        required: false
 
 permissions:
   contents: write
