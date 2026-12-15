@@ -857,10 +857,107 @@ jobs:
       has_current_raw: ${{ needs.ingest.result == 'success' }}
       has_legacy_index: ${{ needs.db_plan.outputs.needs_raw_index == 'true' }}
 
+  db_recovery_plan_3:
+    name: DB 第3輪｜只接手未完成店家
+    needs: [db_seed, db_recovery_plan, db_recovery_workers, db_recovery_coordinator]
+    if: ${{ !cancelled() && needs.db_seed.result == 'success' && needs.db_recovery_plan.result == 'success' && needs.db_recovery_plan.outputs.active == 'true' && (needs.db_recovery_workers.result == 'success' || needs.db_recovery_workers.result == 'failure') }}
+    runs-on: ubuntu-latest
+    outputs:
+      active: ${{ steps.check.outputs.active }}
+    env:
+      FR_RUNNER_POOL_FILE: data/pool.sqlite
+    steps:
+      - uses: actions/checkout@v4
+      - name: 使用已安裝的共用執行環境
+        uses: ./.github/actions/fr-runtime
+        with:
+          profile: db
+          artifact-tools: 'false'
+      - uses: actions/download-artifact@v4
+        with:
+          name: frt-db-seeded-plan
+          path: data
+      - name: 取得 DB 工作池持久化名冊
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python scripts/load_runner_pool.py --phase db --output data/pool.sqlite --wave 2
+      - name: 檢查上傳後未確認或出錯店家（最多三次）
+        id: check
+        run: python src/fr_db/recover_db.py
+      - name: 保存 DB 工作池本機 SQLite 名冊
+        if: ${{ steps.check.outputs.active == 'true' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: fr-runner-pool-db-a${{ github.run_attempt }}-w3-seed
+          path: data/pool.sqlite
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 3
+
+
+  db_recovery_coordinator_3:
+    name: 接手3 DB 工作池中央伺服器 00
+    needs: [db_seed, db_recovery_plan_3]
+    if: ${{ !cancelled() && needs.db_seed.result == 'success' && needs.db_recovery_plan_3.result == 'success' && needs.db_recovery_plan_3.outputs.active == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    permissions:
+      contents: read
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      FR_RUNNER_POOL_FILE: data/pool.sqlite
+      FR_DB_WAVE: '3'
+      FR_RUNNER_POOL_JOB_PREFIX: '接手3 DB 工作機 '
+      FR_RUNNER_POOL_REPLACEMENT: '1'
+      FR_RUNNER_POOL_GENERATIONS: '16'
+      FR_RUNNER_POOL_CANDIDATES: '240'
+      FR_RUNNER_POOL_DIRECT_ONLY: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - name: 使用已安裝的共用執行環境
+        uses: ./.github/actions/fr-runtime
+        with:
+          profile: crawl
+          artifact-tools: 'true'
+      - uses: actions/download-artifact@v4
+        with:
+          name: fr-runner-pool-db-a${{ github.run_attempt }}-w3-seed
+          path: data
+      - name: 執行本機 SQLite 動態工作池
+        uses: ./.github/actions/fr-dynamic-crawl
+        with:
+          phase: pool-db
+          index: 0
+
+  db_recovery_workers_3:
+    name: "接手3 DB 工作機 ${{ matrix.index }}"
+    needs: [db_seed, db_recovery_plan_3, db_plan, ingest]
+    if: ${{ !cancelled() && needs.db_seed.result == 'success' && needs.db_recovery_plan_3.result == 'success' && needs.db_recovery_plan_3.outputs.active == 'true' }}
+    strategy:
+      fail-fast: false
+      max-parallel: 15
+      matrix:
+        index: [1,2,3,4,5,6,7,8,9,10,11,12,13,14,15]
+    permissions:
+      contents: write
+      actions: read
+      id-token: write
+    uses: ./.github/workflows/pool-worker.yml
+    with:
+      phase: db
+      index: ${{ matrix.index }}
+      wave: 3
+      resume_run: ${{ (inputs.mode == 'resume' || inputs.mode == 'resume_db16') && inputs.source_run_id || '' }}
+      history_run: ${{ needs.db_plan.outputs.history_run_id || github.run_id }}
+      raw_run: ${{ needs.ingest.outputs.raw_run_id || github.run_id }}
+      has_current_raw: ${{ needs.ingest.result == 'success' }}
+      has_legacy_index: ${{ needs.db_plan.outputs.needs_raw_index == 'true' }}
+
   db_merge:
     name: DB 16｜驗收、合併、壓縮及 HF 發布
-    needs: [db_plan, db_seed, db_workers, db_recovery_plan, db_recovery_workers, db_recovery_coordinator]
-    if: ${{ !cancelled() && ((github.event_name == 'workflow_dispatch' && inputs.mode == 'resume_db16') || (needs.db_plan.result == 'success' && needs.db_plan.outputs.active == 'true' && needs.db_seed.result == 'success' && needs.db_recovery_plan.result == 'success' && (needs.db_recovery_plan.outputs.active == 'false' || (needs.db_recovery_plan.outputs.active == 'true' && (needs.db_recovery_workers.result == 'success' || needs.db_recovery_workers.result == 'failure'))))) }}
+    needs: [db_plan, db_seed, db_workers, db_recovery_plan, db_recovery_workers, db_recovery_coordinator, db_recovery_plan_3, db_recovery_workers_3, db_recovery_coordinator_3]
+    if: ${{ !cancelled() && ((github.event_name == 'workflow_dispatch' && inputs.mode == 'resume_db16') || (needs.db_plan.result == 'success' && needs.db_plan.outputs.active == 'true' && needs.db_seed.result == 'success' && needs.db_recovery_plan.result == 'success' && (needs.db_recovery_plan.outputs.active == 'false' || (needs.db_recovery_plan_3.result == 'success' && (needs.db_recovery_plan_3.outputs.active == 'false' || (needs.db_recovery_workers_3.result == 'success' || needs.db_recovery_workers_3.result == 'failure')))))) }}
     concurrency:
       group: foodradar-database-publisher
       cancel-in-progress: false
@@ -903,7 +1000,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: python scripts/load_runner_pool.py --phase db --output data/pool.sqlite --source-run "${{ inputs.mode == 'resume_db16' && inputs.source_run_id || github.run_id }}"
       - name: 核對完整且持久化的店家登記（接續或有工作機失敗）
-        if: ${{ inputs.mode == 'resume_db16' || needs.db_workers.result == 'failure' || needs.db_recovery_workers.result == 'failure' }}
+        if: ${{ !cancelled() }}
         timeout-minutes: 5
         run: |
           PYTHONPATH=src python - <<'PY'
