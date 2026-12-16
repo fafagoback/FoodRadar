@@ -13,6 +13,17 @@ def require_failure_budget(failed: int, total: int):
         raise ValueError(f"Total store failure rate exceeds 5%: {failed}/{total} ({100*failed/total:.4f}%)")
 
 
+def check_scope_budget(scope, scheduled, failed, partial):
+    discovered = scope["discovered"]
+    if (scheduled + len(set(scope["excluded"])) != discovered or
+            len(set(scope["excluded"])) != len(scope["excluded"]) or
+            failed + partial > scheduled):
+        raise ValueError("Invalid scoped capture counts")
+    require_failure_budget(failed, scheduled)
+    if not failure_budget_allows(partial, discovered):
+        raise ValueError(f"Incomplete catalog rate exceeds 5% of discovery: {partial}/{discovered}")
+
+
 def validate_partial_manifest(meta, *, enforce_budget=True):
     stores = meta.get("stores")
     if not isinstance(stores, list):

@@ -58,6 +58,8 @@ def load_raw_index(plan,batch,receipt):
                 or manifest.get("index_path")!=receipt["index"]["path"]
                 or manifest.get("index_sha256")!=receipt["index"]["sha256"]):
             raise ValueError("Direct Raw manifest provenance mismatch")
+        if bool(manifest.get("crawl_scope")) != bool(receipt.get("scoped")):
+            raise ValueError("Scoped roster differs from immutable manifest")
         tasks,_=manifest_tasks(manifest)
         if set(tasks)!=set(obj["stores"]):
             raise ValueError("Manifest and direct Raw index roster mismatch")

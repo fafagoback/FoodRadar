@@ -56,22 +56,25 @@ def compute_task(store_id,batches,indices,readers,prior=None,
                          "_banner":int(bool(doc and str(doc.get("closedMessage") or "").strip()))}
     old=inputs.history(store_id) if inputs else (
         load_shop(store_id,history_index,history_reader) if history_index is not None else None)
-    # Stores outside every selected scope need only calendar-based maintenance.
+    # Keep the last real offer and observation timestamp when a scope has
+    # no new document. Never recalculate discounts as if it had been observed.
+    staged = getattr(inputs, "plan", {}).get("staged", {})
+    omitted = {b for b, d, excluded in snapshots if excluded and staged.get(b, {}).get("scoped")}
     if (old is not None and retention_at is not None and snapshots
-            and all(excluded and not coverage[batch] for batch, _, excluded in snapshots)):
-        from db_store_result import retain_shop, weekly_shop
+            and len(omitted) == len(snapshots)):
+        from db_store_result import retain_shop
         if old[0]["store_uuid"] != store_id:
             raise ValueError("Historical store identity mismatch")
         shop, retention = retain_shop(old, retention_at)
-        if shop:
-            weekly_shop(*shop, snapshots[-1][0])
         return {"store_uuid":store_id, "shop":shop, "counts":coverage, "retention":retention}
+    if omitted:
+        snapshots = [entry for entry in snapshots if entry[0] not in omitted]
     result=compute_store(store_id,snapshots,prior_shop=old,
                          prior_metadata=prior.get("metadata") if prior else None,
                          prior_batches=prior.get("batches",()) if prior else (),
                          retention_at=retention_at)
     for batch,counters in coverage.items():
-        result["counts"][batch].update(counters)
+        result["counts"].setdefault(batch, {}).update(counters)
     return result
 
 
