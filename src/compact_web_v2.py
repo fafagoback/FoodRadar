@@ -344,7 +344,10 @@ def _predict_vd_pct(ev_str, disp_c, mq_eff_val, p_val, eff_val):
     return 0.0
 
 
-def _pack_v3_records(src: _OverlaySource, pools: _TokenPools, *, store_sort_key=None):
+def _pack_v3_records(src: _OverlaySource, pools: _TokenPools, *, store_sort_key=None, static_columns=None):
+    # Static geo cells do not consume product UUID or catalog lineage tables.
+    static = static_columns is not None
+    encode_column = static_columns if static else col_encode
     tok = pools.tok_or_neg1
     active_entries = []
     for shop_idx, s in enumerate(src.f_shops):
@@ -385,7 +388,7 @@ def _pack_v3_records(src: _OverlaySource, pools: _TokenPools, *, store_sort_key=
     all_descs: set[str] = set()
     shop_uuids_cache: dict[int, tuple[list, list]] = {}
 
-    for ch_idx, group in enumerate(chunk_groups):
+    for ch_idx, group in enumerate(() if static else chunk_groups):
         for _, _, _, s, ordered_sprods in group:
             store_id = int(s[0])
             sid = src.store_rows[store_id]
@@ -448,7 +451,7 @@ def _pack_v3_records(src: _OverlaySource, pools: _TokenPools, *, store_sort_key=
             store_id = int(s[0])
             sid = src.store_rows[store_id]
             _, prows = src.raw_stores[sid]
-            puuids, luuids = shop_uuids_cache[store_id]
+            puuids, luuids = ((), ()) if static else shop_uuids_cache[store_id]
             for u in puuids:
                 if u not in shared_uuid_map:
                     in_chunk_puuid_cnt[u] += 1
@@ -487,7 +490,7 @@ def _pack_v3_records(src: _OverlaySource, pools: _TokenPools, *, store_sort_key=
             st_status = 1 if src.get_s(header, "status") == "active" else 0
             st_mstreak = int(src.get_s(header, "missing_streak", 0) or 0)
 
-            puuids, luuids = shop_uuids_cache[store_id]
+            puuids, luuids = ((), ()) if static else shop_uuids_cache[store_id]
             luuid_local_idx = {u: i for i, u in enumerate(luuids)}
             local_map = [
                 (n_rep + shared_uuid_map[u]) if u in shared_uuid_map else chunk_rep_map[u]
@@ -513,14 +516,15 @@ def _pack_v3_records(src: _OverlaySource, pools: _TokenPools, *, store_sort_key=
                 new_pid = pools.pid_remap[int(p[3])]
                 rel_orig, rel_eff, rel_qty, rel_promo = src.price_rows[int(p[3])]
 
-                u = puuids[new_ord]
-                if u not in shared_uuid_map and u not in chunk_rep_map:
-                    puuid_is_seq[new_ord >> 3] |= 1 << (new_ord & 7)
-                    chunk_seq_uuids.append(u)
-                elif u in shared_uuid_map:
-                    puuid_nonseq_refs.append(n_rep + shared_uuid_map[u])
-                else:
-                    puuid_nonseq_refs.append(chunk_rep_map[u])
+                if not static:
+                    u = puuids[new_ord]
+                    if u not in shared_uuid_map and u not in chunk_rep_map:
+                        puuid_is_seq[new_ord >> 3] |= 1 << (new_ord & 7)
+                        chunk_seq_uuids.append(u)
+                    elif u in shared_uuid_map:
+                        puuid_nonseq_refs.append(n_rep + shared_uuid_map[u])
+                    else:
+                        puuid_nonseq_refs.append(chunk_rep_map[u])
 
                 dv = src.get_p(r, "description")
                 if dv is None:
@@ -632,13 +636,14 @@ def _pack_v3_records(src: _OverlaySource, pools: _TokenPools, *, store_sort_key=
                 cols_data["d_pct_ex"].append(0 if enc_d_pct == enc_sd_pct else [enc_d_pct])
                 cols_data["d_amt_ex"].append(0 if enc_d_amt == enc_sd_amt else [enc_d_amt])
 
-                cols_data["pdir"].append(tok(src.get_p(r, "price_direction"), pools.pdir_map))
-                cols_data["pchg_amt"].append(num_enc(src.get_p(r, "price_change_amount")))
-                cols_data["pchg_pct"].append(num_enc(src.get_p(r, "price_change_percent")))
-                cols_data["ar_ref"].append(num_enc(src.get_p(r, "archive_reference_price")))
-                cols_data["ar_pct"].append(num_enc(src.get_p(r, "archive_discount_pct")))
-                cols_data["ar_amt"].append(num_enc(src.get_p(r, "archive_discount_amount")))
-                cols_data["ar_cnt"].append(int(src.get_p(r, "archive_evidence_count") or 0))
+                if not static:
+                    cols_data["pdir"].append(tok(src.get_p(r, "price_direction"), pools.pdir_map))
+                    cols_data["pchg_amt"].append(num_enc(src.get_p(r, "price_change_amount")))
+                    cols_data["pchg_pct"].append(num_enc(src.get_p(r, "price_change_percent")))
+                    cols_data["ar_ref"].append(num_enc(src.get_p(r, "archive_reference_price")))
+                    cols_data["ar_pct"].append(num_enc(src.get_p(r, "archive_discount_pct")))
+                    cols_data["ar_amt"].append(num_enc(src.get_p(r, "archive_discount_amount")))
+                    cols_data["ar_cnt"].append(int(src.get_p(r, "archive_evidence_count") or 0))
 
                 disp_raw = cw.get("display_original_price_cents") if "display_original_price_cents" in cw else None
                 raw_vd = src.get_p(r, "verified_discount_pct")
@@ -660,29 +665,30 @@ def _pack_v3_records(src: _OverlaySource, pools: _TokenPools, *, store_sort_key=
                 cols_data["cw_npromo"].append(opt_cw_enc(cw, "native_promo_type", lambda v: pools.npromo_map[str(v)]))
                 cols_data["cw_avail"].append(opt_cw_enc(cw, "availability_state", lambda v: pools.avail_map[str(v)]))
                 cols_data["cw_clabel"].append(opt_cw_enc(cw, "cart_promo_label", lambda v: pools.clabel_map[str(v)]))
-                cols_data["cw_puuid"].append(opt_cw_enc(cw, "promotion_uuid", intern_lu))
-                cols_data["cw_cuuid"].append(opt_cw_enc(cw, "cart_campaign_uuid", intern_lu))
+                if not static:
+                    cols_data["cw_puuid"].append(opt_cw_enc(cw, "promotion_uuid", intern_lu))
+                    cols_data["cw_cuuid"].append(opt_cw_enc(cw, "cart_campaign_uuid", intern_lu))
 
-                secs_enc = opt_cw_enc(cw, "section_uuids", lambda arr: [intern_lu(u) for u in arr])
-                if isinstance(secs_enc, list) and len(secs_enc) == 1:
-                    secs_enc = secs_enc[0]
-                sec_key = tuple(secs_enc) if isinstance(secs_enc, list) else secs_enc
-                if sec_key not in sec_combo_map:
-                    sec_combo_map[sec_key] = len(sec_combos)
-                    sec_combos.append(secs_enc)
-                cols_data["cw_secs"].append(sec_combo_map[sec_key])
+                    secs_enc = opt_cw_enc(cw, "section_uuids", lambda arr: [intern_lu(u) for u in arr])
+                    if isinstance(secs_enc, list) and len(secs_enc) == 1:
+                        secs_enc = secs_enc[0]
+                    sec_key = tuple(secs_enc) if isinstance(secs_enc, list) else secs_enc
+                    if sec_key not in sec_combo_map:
+                        sec_combo_map[sec_key] = len(sec_combos)
+                        sec_combos.append(secs_enc)
+                    cols_data["cw_secs"].append(sec_combo_map[sec_key])
 
-                if "subsection_uuids" not in cw:
-                    cols_data["cw_subsecs"].append(-1)
-                elif cw["subsection_uuids"] is None:
-                    cols_data["cw_subsecs"].append(-2)
-                elif "section_uuids" in cw and cw["subsection_uuids"] == cw["section_uuids"]:
-                    cols_data["cw_subsecs"].append(-3)
-                else:
-                    cols_data["cw_subsecs"].append([intern_lu(u) for u in cw["subsection_uuids"]])
+                    if "subsection_uuids" not in cw:
+                        cols_data["cw_subsecs"].append(-1)
+                    elif cw["subsection_uuids"] is None:
+                        cols_data["cw_subsecs"].append(-2)
+                    elif "section_uuids" in cw and cw["subsection_uuids"] == cw["section_uuids"]:
+                        cols_data["cw_subsecs"].append(-3)
+                    else:
+                        cols_data["cw_subsecs"].append([intern_lu(u) for u in cw["subsection_uuids"]])
 
-                extra_cw = {k: v for k, v in cw.items() if k not in KNOWN_CW_KEYS}
-                cols_data["cw_extra"].append(json.dumps(extra_cw, ensure_ascii=False, sort_keys=True) if extra_cw else None)
+                    extra_cw = {k: v for k, v in cw.items() if k not in KNOWN_CW_KEYS}
+                    cols_data["cw_extra"].append(json.dumps(extra_cw, ensure_ascii=False, sort_keys=True) if extra_cw else None)
 
                 if old_ord in ph_map:
                     ph_items.append((new_ord, ph_map[old_ord], enc_p))
@@ -690,48 +696,48 @@ def _pack_v3_records(src: _OverlaySource, pools: _TokenPools, *, store_sort_key=
             cols_packed = [
                 bytes(puuid_is_seq),
                 leb128_encode(puuid_nonseq_refs),
-                col_encode(local_map, allow_split_ex=True),
-                col_encode(cols_data["desc_refs"], allow_split_ex=True),
-                col_encode(cols_data["price_ex"], allow_split_ex=True),
-                col_encode(cols_data["mq_p_ex"], allow_split_ex=True),
-                col_encode(cols_data["mq_eff_ex"], allow_split_ex=True),
-                col_encode(cols_data["eff_p"], allow_split_ex=True),
-                col_encode(cols_data["qty_ex"], allow_split_ex=True),
-                col_encode(cols_data["mq_qty_ex"], allow_split_ex=True),
-                col_encode(cols_data["ptype_ex"], allow_split_ex=True),
-                col_encode(cols_data["mq_ptype_ex"], allow_split_ex=True),
-                col_encode(cols_data["order_url"], allow_split_ex=True),
-                col_encode(cols_data["first_ex"], allow_split_ex=True),
-                col_encode(cols_data["listed_ex"], allow_split_ex=True),
-                col_encode(cols_data["last"], allow_split_ex=True),
-                col_encode(cols_data["mstreak"], allow_split_ex=True),
-                col_encode(cols_data["rprices"], allow_split_ex=True),
-                col_encode(cols_data["bflags"], allow_split_ex=True),
-                col_encode(cols_data["ev_status"], allow_split_ex=True),
-                col_encode(cols_data["ref_p"], allow_split_ex=True),
-                col_encode(cols_data["sd_ref"], allow_split_ex=True),
-                col_encode(cols_data["sd_pct_ex"], allow_split_ex=True),
-                col_encode(cols_data["sd_amt_ex"], allow_split_ex=True),
-                col_encode(cols_data["d_pct_ex"], allow_split_ex=True),
-                col_encode(cols_data["d_amt_ex"], allow_split_ex=True),
-                col_encode(cols_data["pdir"], allow_split_ex=True),
-                col_encode(cols_data["pchg_amt"], allow_split_ex=True),
-                col_encode(cols_data["pchg_pct"], allow_split_ex=True),
-                col_encode(cols_data["ar_ref"], allow_split_ex=True),
-                col_encode(cols_data["ar_pct"], allow_split_ex=True),
-                col_encode(cols_data["ar_amt"], allow_split_ex=True),
-                col_encode(cols_data["ar_cnt"], allow_split_ex=True),
-                col_encode(cols_data["vd_pct_ex"], allow_split_ex=True),
-                col_encode(cols_data["cw_disp"], allow_split_ex=True),
-                col_encode(cols_data["cw_npromo"], allow_split_ex=True),
-                col_encode(cols_data["cw_avail"], allow_split_ex=True),
-                col_encode(cols_data["cw_clabel"], allow_split_ex=True),
-                col_encode(cols_data["cw_puuid"], allow_split_ex=True),
-                col_encode(cols_data["cw_cuuid"], allow_split_ex=True),
+                encode_column(local_map, allow_split_ex=True),
+                encode_column(cols_data["desc_refs"], allow_split_ex=True),
+                encode_column(cols_data["price_ex"], allow_split_ex=True),
+                encode_column(cols_data["mq_p_ex"], allow_split_ex=True),
+                encode_column(cols_data["mq_eff_ex"], allow_split_ex=True),
+                encode_column(cols_data["eff_p"], allow_split_ex=True),
+                encode_column(cols_data["qty_ex"], allow_split_ex=True),
+                encode_column(cols_data["mq_qty_ex"], allow_split_ex=True),
+                encode_column(cols_data["ptype_ex"], allow_split_ex=True),
+                encode_column(cols_data["mq_ptype_ex"], allow_split_ex=True),
+                encode_column(cols_data["order_url"], allow_split_ex=True),
+                encode_column(cols_data["first_ex"], allow_split_ex=True),
+                encode_column(cols_data["listed_ex"], allow_split_ex=True),
+                encode_column(cols_data["last"], allow_split_ex=True),
+                encode_column(cols_data["mstreak"], allow_split_ex=True),
+                encode_column(cols_data["rprices"], allow_split_ex=True),
+                encode_column(cols_data["bflags"], allow_split_ex=True),
+                encode_column(cols_data["ev_status"], allow_split_ex=True),
+                encode_column(cols_data["ref_p"], allow_split_ex=True),
+                encode_column(cols_data["sd_ref"], allow_split_ex=True),
+                encode_column(cols_data["sd_pct_ex"], allow_split_ex=True),
+                encode_column(cols_data["sd_amt_ex"], allow_split_ex=True),
+                encode_column(cols_data["d_pct_ex"], allow_split_ex=True),
+                encode_column(cols_data["d_amt_ex"], allow_split_ex=True),
+                encode_column(cols_data["pdir"], allow_split_ex=True),
+                encode_column(cols_data["pchg_amt"], allow_split_ex=True),
+                encode_column(cols_data["pchg_pct"], allow_split_ex=True),
+                encode_column(cols_data["ar_ref"], allow_split_ex=True),
+                encode_column(cols_data["ar_pct"], allow_split_ex=True),
+                encode_column(cols_data["ar_amt"], allow_split_ex=True),
+                encode_column(cols_data["ar_cnt"], allow_split_ex=True),
+                encode_column(cols_data["vd_pct_ex"], allow_split_ex=True),
+                encode_column(cols_data["cw_disp"], allow_split_ex=True),
+                encode_column(cols_data["cw_npromo"], allow_split_ex=True),
+                encode_column(cols_data["cw_avail"], allow_split_ex=True),
+                encode_column(cols_data["cw_clabel"], allow_split_ex=True),
+                encode_column(cols_data["cw_puuid"], allow_split_ex=True),
+                encode_column(cols_data["cw_cuuid"], allow_split_ex=True),
                 sec_combos,
-                col_encode(cols_data["cw_secs"], allow_split_ex=True),
-                col_encode(cols_data["cw_subsecs"], allow_split_ex=True),
-                col_encode(cols_data["cw_extra"], allow_split_ex=True),
+                encode_column(cols_data["cw_secs"], allow_split_ex=True),
+                encode_column(cols_data["cw_subsecs"], allow_split_ex=True),
+                encode_column(cols_data["cw_extra"], allow_split_ex=True),
             ]
             chunk_recs.append([[st_first, st_last, st_open, st_status, st_mstreak], cols_packed])
 
@@ -769,14 +775,14 @@ def _pack_v3_records(src: _OverlaySource, pools: _TokenPools, *, store_sort_key=
                             ex_raw.append([menu, kind, buy, free, received, original, payable])
                 hist_records.append([
                     shop_masks,
-                    col_encode(ords, allow_split_ex=True),
-                    col_encode(nvars, allow_split_ex=True),
-                    col_encode(mids, allow_split_ex=True),
-                    col_encode(menus, allow_split_ex=True),
-                    col_encode(ex_m, allow_split_ex=True),
-                    col_encode(ex_p, allow_split_ex=True),
-                    col_encode(ex_buy, allow_split_ex=True),
-                    col_encode(ex_free, allow_split_ex=True),
+                    encode_column(ords, allow_split_ex=True),
+                    encode_column(nvars, allow_split_ex=True),
+                    encode_column(mids, allow_split_ex=True),
+                    encode_column(menus, allow_split_ex=True),
+                    encode_column(ex_m, allow_split_ex=True),
+                    encode_column(ex_p, allow_split_ex=True),
+                    encode_column(ex_buy, allow_split_ex=True),
+                    encode_column(ex_free, allow_split_ex=True),
                     ex_raw,
                 ])
 
