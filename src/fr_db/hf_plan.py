@@ -180,6 +180,8 @@ def plan(mode, through_batch, target, rebuild=False):
                                "frames":frames_desc,"index":index_desc}
         else:
             legacy_batches.append(batch)
+        if manifest.get("crawl_scope"):
+            direct_raw[batch]["scoped"] = True
         discovery_starts[batch]=manifest.get("discovery_started_at")
         tasks,_=manifest_tasks(manifest)
         rosters[batch]=set(tasks)
