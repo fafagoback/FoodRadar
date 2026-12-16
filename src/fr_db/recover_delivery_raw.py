@@ -125,7 +125,8 @@ def recover(manifest, index, points, reader, identity):
     if sum(r["pages"] for r in reports)!=manifest["feed_pages"]:
         raise ValueError("Original Feed total page count differs")
     expected={str(uuid.UUID(s["store_uuid"])) for s in manifest["stores"]}
-    if set(discovered)!=expected:
+    from discovery_evidence import scheduled_ids
+    if set(scheduled_ids(sorted(discovered), manifest.get("crawl_scope"))) != expected:
         raise ValueError("Recovered Feed roster differs from immutable Raw store roster")
     proof={"batch_id":batch,"archive_sha256":manifest["archive_sha256"],
            "plan":points,"reports":reports,"checks":{k:checks[k] for k in sorted(names)}}

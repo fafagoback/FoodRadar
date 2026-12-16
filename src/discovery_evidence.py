@@ -214,6 +214,15 @@ def read_manifest(path):
     return doc
 
 
+def scheduled_ids(ids, schedule):
+    if not schedule:
+        return ids
+    excluded = set(schedule["excluded"])
+    if len(ids) != schedule["discovered"] or not excluded.issubset(ids) or len(excluded) != len(schedule["excluded"]):
+        raise ValueError("Schedule differs from verified Feed")
+    return [sid for sid in ids if sid not in excluded]
+
+
 def write_worker_roster(discovery_path, output_path, *, epoch=""):
     """Write minimal per-store request roster (no Feed HTTP bodies) for the 15 crawl workers."""
     import zstandard as zstd
@@ -224,6 +233,9 @@ def write_worker_roster(discovery_path, output_path, *, epoch=""):
         stores = reconstruct_stores(doc, src.parent / "raw")
     # Preserve the exact request context and fallback metadata; only omit Feed bodies.
     minimal = stores
+    if doc.get("crawl_scope"):
+        selected = set(scheduled_ids([s["store_uuid"] for s in stores], doc["crawl_scope"]))
+        minimal = [s for s in stores if s["store_uuid"] in selected]
     roster = {
         "format": "foodradar-worker-roster-v1",
         "run_id": doc["run_id"],

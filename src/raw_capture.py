@@ -292,6 +292,8 @@ def archive_and_upload(root: Path, config: dict, batch: str,
         "raw_content_digest": raw_content_digest,
         "captured_count": len(names),
     }
+    if config.get("crawl_scope"):
+        record["crawl_scope"] = config["crawl_scope"]
     if discovery_started_at:
         record["discovery_started_at"] = discovery_started_at
     if prepared_archive is None:

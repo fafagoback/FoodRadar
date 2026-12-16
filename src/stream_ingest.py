@@ -575,6 +575,8 @@ def run(source_run_id=None):
     except Exception:
         discovery_seconds=None
     phase_metrics={"discovery_started_at":discovery_started_at,"discovery_seconds":discovery_seconds,"artifact_download_seconds":round(download_seconds,3),"raw_stream_prepare_seconds":round(time.monotonic()-ingest_started,3)}
+    if shared.get("crawl_scope"):
+        config["crawl_scope"] = shared["crawl_scope"]
     verified=merge_shards(config, parts, count=15, discovery_file=discovery_file, upload_raw=existing is None,
                  prepared_archive=archive_path, prepared_index=index_path, verified_checks=checks_by_worker,
                  batch_override=batch, expected_store_ids=ids, phase_metrics=phase_metrics)

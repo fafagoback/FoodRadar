@@ -59,7 +59,8 @@ def shared_identity(path):
     ids = sorted(s["store_uuid"] for s in shared["stores"])
     if not ids or len(ids) != len(set(ids)):
         raise ValueError("Invalid discovered roster")
-    return shared, digest, ids
+    from discovery_evidence import scheduled_ids
+    return shared, digest, scheduled_ids(ids, shared.get('crawl_scope'))
 
 
 def verify_queue(state, shared, digest, ids):
