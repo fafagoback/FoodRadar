@@ -1,0 +1,642 @@
+<!DOCTYPE html>
+<html lang="zh-TW" class="light">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+
+  <title>省錢怪獸｜拒絕假買一送一，比較實質歷史優惠價格</title>
+  <!-- FOODRADAR SEO START -->
+  <meta name="description" content="拒絕假買一送一！省錢怪獸追蹤 Uber Eats 歷史優惠價格，以最後商品價格除以取得數量，換算實質單價，幫您比較買一送一、商品降價與外送優惠。">
+  <meta name="robots" content="noindex, follow">
+  <meta property="og:type" content="website">
+  <meta property="og:locale" content="zh_TW">
+  <meta property="og:site_name" content="省錢怪獸">
+  <meta property="og:title" content="省錢怪獸｜拒絕假買一送一，比較實質歷史優惠價格">
+  <meta property="og:description" content="拒絕假買一送一！省錢怪獸追蹤 Uber Eats 歷史優惠價格，以最後商品價格除以取得數量，換算實質單價，幫您比較買一送一、商品降價與外送優惠。">
+  <meta property="og:url" content="https://fafagoback.github.io/FoodRadar/">
+  <meta property="og:image" content="https://fafagoback.github.io/FoodRadar/favicon.png">
+  <meta name="twitter:card" content="summary">
+  <meta name="twitter:title" content="省錢怪獸｜拒絕假買一送一，比較實質歷史優惠價格">
+  <meta name="twitter:description" content="拒絕假買一送一！省錢怪獸追蹤 Uber Eats 歷史優惠價格，以最後商品價格除以取得數量，換算實質單價，幫您比較買一送一、商品降價與外送優惠。">
+  <meta name="twitter:image" content="https://fafagoback.github.io/FoodRadar/favicon.png">
+  <!-- FOODRADAR SEO END -->
+  <script>
+    // Check exactly once on a new document, never while browsing or on tab focus.
+    window.__APP_LOAD_TIME__ = '__FOODRADAR_RELEASE__';
+    window.__FR_ENTRY_READY__ = (async function () {
+      const current = window.__APP_LOAD_TIME__;
+      if (!current || current.startsWith('__')) return true;
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 3000);
+      try {
+        const endpoint = new URL('version.json', location.href);
+        endpoint.searchParams.set('_t', String(Date.now()));
+        const response = await fetch(endpoint, {cache:'no-store', signal:controller.signal});
+        if (!response.ok) return true;
+        const info = await response.json();
+        const latest = info.version;
+        if (typeof latest !== 'string' || !/^[a-zA-Z0-9_-]{1,100}$/.test(latest) || latest === current) return true;
+        const target = new URL(location.href);
+        // One redirect per target version; never enter a reload loop during CDN propagation.
+        if (target.searchParams.get('_frv') === latest) return true;
+        target.searchParams.set('_frv', latest);
+        target.searchParams.set('_frt', String(Date.now()));
+        location.replace(target.href);
+        return false;
+      } catch (_) { return true; }
+      finally { clearTimeout(timeout); }
+    })();
+  </script>
+
+  <!-- Tailwind CSS CDN -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    tailwind.config = {
+      darkMode: 'class',
+      theme: {
+        extend: {
+          colors: {
+            brand: {
+              50: '#ecfdf5',
+              100: '#d1fae5',
+              500: '#10b981',
+              600: '#059669',
+              700: '#047857',
+            },
+            uber: '#06C167'
+          }
+        }
+      }
+    }
+  </script>
+
+  <!-- Lucide Icons -->
+  <script defer src="https://unpkg.com/lucide@latest"></script>
+
+  <!-- Chart.js CDN -->
+  <script defer src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+
+  <!-- 網站圖示 Favicon 與 Apple Touch Icon -->
+  <link rel="icon" type="image/svg+xml" href="monster-coin.svg">
+  
+  
+  
+  <link rel="stylesheet" href="style.css">
+
+</head>
+
+<body class="bg-slate-50 dark:bg-slate-950 text-slate-800 dark:text-slate-100 min-h-screen transition-colors duration-200 antialiased flex flex-col">
+
+  <!-- ================================================================= -->
+  <!-- 頂部導航列 (Navbar) -->
+  <!-- ================================================================= -->
+  <header class="sticky top-0 z-40 bg-white/80 dark:bg-slate-900/80 backdrop-blur-md border-b border-slate-200 dark:border-slate-800">
+    <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between">
+
+      <!-- 品牌標誌與標題 -->
+      <div class="flex items-center space-x-3">
+        <img src="monster-coin.svg" alt="省錢怪獸 LOGO" class="monster-logo" width="48" height="48" decoding="async">
+        <div>
+          <h1 class="text-lg font-bold tracking-tight text-slate-900 dark:text-white">省錢怪獸</h1>
+        </div>
+      </div>
+
+      <!-- 右側資訊與操作按鈕 -->
+      <div class="flex items-center space-x-2 sm:space-x-3">
+        <span id="inline-feedback" class="header-feedback" role="status" aria-live="polite" aria-atomic="true"></span>
+        <!-- 批次時間標籤 -->
+        <div class="hidden md:flex items-center space-x-1.5 px-3 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800/80 text-xs text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700">
+          <i data-lucide="clock" class="w-3.5 h-3.5 text-emerald-500"></i>
+          
+          <strong id="batch-time-text" class="font-mono text-emerald-600 dark:text-emerald-400">讀取中…</strong>
+        </div>
+
+        <button type="button" id="btn-global-search" class="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium border border-slate-300 dark:border-slate-700 rounded-none hover:text-red-600" aria-label="全部商品搜尋" title="查詢全部已收錄商品">
+          <i data-lucide="search" class="w-4 h-4"></i>
+          <span>全部商品搜尋</span>
+        </button>
+
+        <!-- 重新整理/更新資料按鈕 -->
+        <button id="btn-refresh" class="inline-flex items-center space-x-1.5 px-3 py-1.5 text-xs font-medium rounded-lg bg-emerald-50 text-emerald-700 hover:bg-emerald-100 dark:bg-emerald-950/50 dark:text-emerald-300 dark:hover:bg-emerald-900/50 border border-emerald-200 dark:border-emerald-800 transition-all active:scale-95">
+          <i data-lucide="refresh-cw" class="w-3.5 h-3.5" id="refresh-icon"></i>
+          <span class="hidden sm:inline">更新資料</span>
+        </button>
+
+        <!-- 深色 / 淺色模式切換 -->
+        <button id="theme-toggle" class="p-2 rounded-lg text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors" title="切換深淺色主題">
+          <i data-lucide="moon" class="w-5 h-5 hidden dark:block"></i>
+          <i data-lucide="sun" class="w-5 h-5 block dark:hidden text-amber-500"></i>
+        </button>
+      </div>
+
+    </div>
+  </header>
+
+  <!-- ================================================================= -->
+  <!-- 核心主容器 -->
+  <!-- ================================================================= -->
+  <main class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-6 flex-1 w-full">
+
+
+    <!-- 1. 頂部四大關鍵數據卡片 (Quick Metrics) -->
+    <div class="grid grid-cols-2 lg:grid-cols-4 gap-4">
+
+      <!-- 卡片 1: 今日大特價 -->
+      <div id="stat-card-discount" class="radar-card cursor-pointer bg-white dark:bg-slate-900 p-4 sm:p-5 rounded-2xl border border-red-100 dark:border-red-950/50 shadow-sm hover:border-red-300 dark:hover:border-red-800 relative overflow-hidden group">
+        <div class="absolute top-0 right-0 w-24 h-24 bg-red-500/5 rounded-full -mr-6 -mt-6 group-hover:scale-125 transition-transform duration-500"></div>
+        <div class="flex items-center justify-between">
+          <span class="text-xs font-semibold tracking-wider text-red-600 dark:text-red-400 uppercase flex items-center gap-1">
+            <i data-lucide="flame" class="w-3.5 h-3.5"></i>
+            7 天低價 ≥ 30%
+          </span>
+          <span class="p-2 rounded-xl bg-red-50 dark:bg-red-950/80 text-red-600 dark:text-red-400">
+            <i data-lucide="trending-down" class="w-4 h-4"></i>
+          </span>
+        </div>
+        <div class="mt-3 flex items-baseline justify-between">
+          <div class="text-2xl sm:text-3xl font-black text-slate-900 dark:text-white" id="stat-big-discounts">讀取中…</div>
+          <span class="text-xs text-red-500 font-medium flex items-center" id="stat-max-savings">計算中...</span>
+        </div>
+      </div>
+
+      <!-- 卡片 2: 新進駐店家 -->
+      <div id="stat-card-stores" class="radar-card cursor-pointer bg-white dark:bg-slate-900 p-4 sm:p-5 rounded-2xl border border-emerald-100 dark:border-emerald-950/50 shadow-sm hover:border-emerald-300 dark:hover:border-emerald-800 relative overflow-hidden group">
+        <div class="absolute top-0 right-0 w-24 h-24 bg-emerald-500/5 rounded-full -mr-6 -mt-6 group-hover:scale-125 transition-transform duration-500"></div>
+        <div class="flex items-center justify-between">
+          <span class="text-xs font-semibold tracking-wider text-emerald-600 dark:text-emerald-400 uppercase flex items-center gap-1">
+            <i data-lucide="store" class="w-3.5 h-3.5"></i>
+            新進駐店家
+          </span>
+          <span class="p-2 rounded-xl bg-emerald-50 dark:bg-emerald-950/80 text-emerald-600 dark:text-emerald-400">
+            <i data-lucide="sparkles" class="w-4 h-4"></i>
+          </span>
+        </div>
+        <div class="mt-3 flex items-baseline justify-between">
+          <div class="text-2xl sm:text-3xl font-black text-slate-900 dark:text-white" id="stat-new-stores">讀取中…</div>
+          <span class="text-xs text-slate-500 dark:text-slate-400" id="stat-total-stores">計算中...</span>
+        </div>
+      </div>
+
+      <!-- 卡片 3: 老店新菜 -->
+      <div id="stat-card-products" class="radar-card cursor-pointer bg-white dark:bg-slate-900 p-4 sm:p-5 rounded-2xl border border-blue-100 dark:border-blue-950/50 shadow-sm hover:border-blue-300 dark:hover:border-blue-800 relative overflow-hidden group">
+        <div class="absolute top-0 right-0 w-24 h-24 bg-blue-500/5 rounded-full -mr-6 -mt-6 group-hover:scale-125 transition-transform duration-500"></div>
+        <div class="flex items-center justify-between">
+          <span class="text-xs font-semibold tracking-wider text-blue-600 dark:text-blue-400 uppercase flex items-center gap-1">
+            <i data-lucide="utensils" class="w-3.5 h-3.5"></i>
+            老店新菜
+          </span>
+          <span class="p-2 rounded-xl bg-blue-50 dark:bg-blue-950/80 text-blue-600 dark:text-blue-400">
+            <i data-lucide="plus-circle" class="w-4 h-4"></i>
+          </span>
+        </div>
+        <div class="mt-3 flex items-baseline justify-between">
+          <div class="text-2xl sm:text-3xl font-black text-slate-900 dark:text-white" id="stat-new-products">讀取中…</div>
+        </div>
+      </div>
+
+      <!-- 卡片 4: 折扣活動 -->
+      <div id="stat-card-promos" class="radar-card cursor-pointer bg-white dark:bg-slate-900 p-4 sm:p-5 rounded-2xl border border-purple-100 dark:border-purple-950/50 shadow-sm hover:border-purple-300 dark:hover:border-purple-800 relative overflow-hidden group">
+        <div class="absolute top-0 right-0 w-24 h-24 bg-purple-500/5 rounded-full -mr-6 -mt-6 group-hover:scale-125 transition-transform duration-500"></div>
+        <div class="flex items-center justify-between">
+          <span class="text-xs font-semibold tracking-wider text-purple-600 dark:text-purple-400 uppercase flex items-center gap-1">
+            <i data-lucide="gift" class="w-3.5 h-3.5"></i>
+            折扣活動 / 促銷
+          </span>
+          <span class="p-2 rounded-xl bg-purple-50 dark:bg-purple-950/80 text-purple-600 dark:text-purple-400">
+            <i data-lucide="tag" class="w-4 h-4"></i>
+          </span>
+        </div>
+        <div class="mt-3 flex items-baseline justify-between">
+          <div class="text-2xl sm:text-3xl font-black text-slate-900 dark:text-white" id="stat-promotions">讀取中…</div>
+          
+        </div>
+      </div>
+
+    </div>
+
+    <!-- Internal navigation targets used by the dashboard cards; no duplicate visible tab bar. -->
+    <div hidden style="display:none" aria-hidden="true">
+      <button type="button" class="nav-tab active" data-target="tab-discounts" tabindex="-1">7 天低價</button>
+      <button type="button" class="nav-tab" data-target="tab-stores" tabindex="-1">店家搜尋與新店</button>
+      <button type="button" class="nav-tab" data-target="tab-products" tabindex="-1">老店新菜</button>
+      <button type="button" class="nav-tab" data-target="tab-promos" tabindex="-1">折扣活動</button>
+      <button type="button" class="nav-tab" data-target="tab-global-search" tabindex="-1">商品搜尋</button>
+    </div>
+
+    <!-- ================================================================= -->
+    <!-- 3. TAB 1: 7 天低價 -->
+    <!-- ================================================================= -->
+    <section id="tab-discounts" class="tab-content space-y-5">
+
+      <!-- 篩選與控制面板 -->
+      <div class="bg-white dark:bg-slate-900 p-4 sm:p-5 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm space-y-4">
+        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 discount-filter-row">
+
+          <!-- 關鍵字搜尋 -->
+          <div class="relative">
+            <i data-lucide="search" class="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400"></i>
+            <input type="text" id="discount-search-input" placeholder="搜尋特價菜色或店家..." class="w-full pl-10 pr-4 py-2 text-sm rounded-xl bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 focus:outline-none focus:ring-2 focus:ring-red-500 text-slate-800 dark:text-slate-100">
+          </div>
+
+          <!-- 折扣幅度選單 -->
+          <div class="relative">
+            <select id="discount-pct-select" class="w-full min-w-0 p-[7px] text-sm rounded-xl bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-100">
+              <option value="20">降幅 20% 以上</option>
+              <option value="30" selected>降幅 30% 以上</option>
+              <option value="40">降幅 40% 以上</option>
+              <option value="50">降幅 50% 以上</option>
+            </select>
+          </div>
+
+          <!-- 最低現省金額選單 -->
+          <div class="relative">
+            <select id="discount-savings-select" class="w-full min-w-0 p-[7px] text-sm rounded-xl bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-100">
+              <option value="0" selected>現省金額不限</option>
+              <option value="20">現省 $20 以上</option>
+              <option value="50">現省 $50 以上</option>
+              <option value="100">現省 $100 以上</option>
+            </select>
+          </div>
+
+          <!-- 排序選單 -->
+          <div class="flex items-center gap-2 min-w-0" data-sort-control="discount">
+            <label for="discount-sort-select" class="text-xs font-semibold text-slate-600 dark:text-slate-300 shrink-0">排序：</label>
+            <select id="discount-sort-select" aria-label="排序欄位" class="flex-1 min-w-0 px-2 py-2 text-sm rounded-xl bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-100">
+              <option value="price">實質單價</option>
+              <option value="discount" selected>折扣幅度</option>
+              <option value="store_name">店家名稱</option>
+              <option value="product_name">商品名稱</option>
+              <option value="savings">現省金額</option>
+            </select>
+            <button id="discount-sort-direction" type="button" aria-label="切換排序方向" data-direction="desc" class="shrink-0 whitespace-nowrap px-2.5 py-2 text-sm font-semibold rounded-xl bg-emerald-50 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">↓ 倒序</button>
+          </div>
+          <button type="button" id="discount-copy-button" class="discount-copy-button" aria-label="複製目前顯示的優惠表格">複製表格</button>
+        </div>
+      </div>
+
+
+      <!-- 特價卡片展示區 -->
+      <div class="swiss-table-wrap">
+        <table class="swiss-deals-table" aria-label="七天低價商品">
+          <colgroup><col class="col-store"><col class="col-product"><col class="col-prices"><col class="col-discount"><col class="col-saving"><col class="col-actions"></colgroup>
+          <thead><tr><th scope="col">店家</th><th scope="col">商品</th><th scope="col">價格變化</th><th scope="col">降幅</th><th scope="col">現省</th><th scope="col">操作</th></tr></thead>
+          <tbody id="discounts-grid"></tbody>
+        </table>
+      </div>
+
+      <!-- 分頁導航 -->
+      <div id="discounts-pagination" class="py-2"></div>
+
+      <!-- 查無資料提示 -->
+      <div id="discounts-empty" class="hidden py-16 text-center">
+        <div class="w-16 h-16 rounded-full bg-red-100 dark:bg-red-950/50 flex items-center justify-center text-red-500 mx-auto mb-3">
+          <i data-lucide="tag" class="w-8 h-8"></i>
+        </div>
+        <h3 class="text-base font-bold text-slate-800 dark:text-slate-200">目前沒有符合該條件的特價商品</h3>
+        <p class="text-xs text-slate-500 dark:text-slate-400 mt-1">可調整篩選條件，或查看「折扣活動」。</p>
+      </div>
+
+    </section>
+
+    <!-- ================================================================= -->
+    <!-- 4. TAB 2: 新進店家速報 (New Stores) -->
+    <!-- ================================================================= -->
+    <section id="tab-stores" class="tab-content hidden space-y-5">
+      <span id="new-stores-counter" hidden style="display:none" aria-hidden="true"></span>
+
+      <!-- 店家篩選工具列 -->
+      <div class="bg-white dark:bg-slate-900 p-4 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm">
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 swiss-list-filters">
+          <!-- 關鍵字搜尋 -->
+          <div>
+            <div class="relative">
+              <i data-lucide="search" class="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400"></i>
+              <input type="text" id="store-search-input" placeholder="搜尋店家名稱或地址..." class="w-full pl-10 pr-4 py-2 text-sm rounded-xl bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 focus:outline-none focus:ring-2 focus:ring-emerald-500 text-slate-800 dark:text-slate-100">
+            </div>
+          </div>
+          <div class="relative">
+            <select id="store-scope-select" aria-label="店家範圍" class="w-full min-w-0 p-[7px] text-sm rounded-xl bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-100">
+              <option value="new" selected>近七日新店家</option>
+              <option value="all">全部已採集店家</option>
+            </select>
+          </div>
+
+          <!-- 縣市選單 -->
+          <div class="relative">
+            <select id="store-city-select" class="w-full min-w-0 p-[7px] text-sm rounded-xl bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-100">
+              <option value="全部" selected>🗺️ 全部縣市</option>
+              <option value="台北市">📍 台北市</option>
+              <option value="新北市">📍 新北市</option>
+              <option value="桃園市">📍 桃園市</option>
+              <option value="台中市">📍 台中市</option>
+              <option value="台南市">📍 台南市</option>
+              <option value="高雄市">📍 高雄市</option>
+              <option value="新竹市">📍 新竹市 / 縣</option>
+              <option value="彰化縣">📍 彰化縣</option>
+              <option value="基隆市">📍 基隆市</option>
+              <option value="宜蘭縣">📍 宜蘭縣</option>
+              <option value="花蓮縣">📍 花蓮縣</option>
+              <option value="屏東縣">📍 屏東縣</option>
+              <option value="苗栗縣">📍 苗栗縣</option>
+              <option value="雲林縣">📍 雲林縣</option>
+              <option value="嘉義市">📍 嘉義市 / 縣</option>
+              <option value="南投縣">📍 南投縣</option>
+              <option value="台東縣">📍 台東縣</option>
+              <option value="澎湖縣">📍 澎湖縣 / 金門</option>
+            </select>
+          </div>
+
+          <!-- 排序選單 -->
+          <div class="flex items-center gap-2 min-w-0" data-sort-control="store">
+            <label for="store-sort-select" class="text-xs font-semibold text-slate-600 dark:text-slate-300 shrink-0">排序：</label>
+            <select id="store-sort-select" aria-label="排序欄位" class="flex-1 min-w-0 px-2 py-2 text-sm rounded-xl bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-100">
+              <option value="store_name">店家名稱</option>
+              <option value="new" selected>首次發現日期</option>
+              <option value="rating">店家評分</option>
+              <option value="reviews">評論數</option>
+              <option value="items">菜單品項</option>
+            </select>
+            <button id="store-sort-direction" type="button" aria-label="切換排序方向" data-direction="desc" class="shrink-0 whitespace-nowrap px-2.5 py-2 text-sm font-semibold rounded-xl bg-emerald-50 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">↓ 倒序</button>
+          </div>
+          <button type="button" class="discount-copy-button" data-copy-grid="new-stores-grid">複製表格</button>
+        </div>
+      </div>
+
+      <div class="swiss-table-wrap swiss-list-wrap"><table class="swiss-deals-table swiss-list-table" aria-label="新進駐店家"><colgroup><col style="width:20%"><col style="width:25%"><col style="width:14%"><col style="width:13%"><col style="width:12%"><col style="width:8%"><col style="width:8%"></colgroup><thead><tr><th scope="col">店家</th><th scope="col">地址</th><th scope="col">餐飲類型</th><th scope="col">首次發現日期</th><th scope="col">評分（評論數）</th><th scope="col">菜單品項</th><th scope="col">操作</th></tr></thead><tbody id="new-stores-grid"></tbody></table></div>
+
+      <!-- 分頁導航 -->
+      <div id="new-stores-pagination" class="py-2"></div>
+
+      <div id="new-stores-empty" class="hidden py-16 text-center bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800">
+        <div class="w-16 h-16 rounded-full bg-emerald-100 dark:bg-emerald-950/50 flex items-center justify-center text-emerald-500 mx-auto mb-3">
+          <i data-lucide="store" class="w-8 h-8"></i>
+        </div>
+        <h3 class="text-base font-bold text-slate-800 dark:text-slate-200">查無相符店家</h3>
+        <p class="text-xs text-slate-500 dark:text-slate-400 mt-1">請嘗試變更搜尋關鍵字或切換地區篩選</p>
+      </div>
+    </section>
+
+    <!-- ================================================================= -->
+    <!-- 5. TAB 3: 老店新菜 (New Products) -->
+    <!-- ================================================================= -->
+    <section id="tab-products" class="tab-content hidden space-y-5">
+      <span id="new-products-counter" hidden style="display:none" aria-hidden="true"></span>
+      <div class="bg-white dark:bg-slate-900 p-4 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm">
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 swiss-list-filters">
+          <div class="relative"><i data-lucide="search" class="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400"></i>
+        <input type="search" id="product-search-input" aria-label="搜尋新上架商品或店家" autocomplete="off" placeholder="輸入菜色或店家名稱…"
+          class="w-full pl-10 pr-4 py-2 text-sm rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 focus:outline-none focus:ring-2 focus:ring-blue-500 text-slate-800 dark:text-slate-100"></div>
+          <div class="relative"><select id="product-days-select" aria-label="商品上架期間" class="w-full min-w-0 px-2 py-2 text-sm border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-100"><option value="7">近 7 天</option><option value="3">近 3 天</option><option value="1">近 24 小時</option></select></div>
+          <div class="relative"><select id="product-price-select" aria-label="實質單價區間" class="w-full min-w-0 px-2 py-2 text-sm border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-100"><option value="all">價格不限</option><option value="0-100">未滿 $100</option><option value="100-200">$100–199</option><option value="200-500">$200–499</option><option value="500-">$500 以上</option></select></div>
+          <div class="relative"><select id="product-promo-select" aria-label="優惠狀態" class="w-full min-w-0 px-2 py-2 text-sm border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-100"><option value="all">優惠不限</option><option value="yes">有優惠</option><option value="no">無優惠</option></select></div>
+          <div class="flex items-center gap-2 min-w-0" data-sort-control="product">
+            <label for="product-sort-select" class="text-xs font-semibold text-slate-600 dark:text-slate-300 shrink-0">排序：</label>
+            <select id="product-sort-select" aria-label="排序欄位" class="flex-1 min-w-0 px-2 py-2 text-sm rounded-xl bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-100">
+              <option value="price">實質單價</option>
+              <option value="discount">折扣幅度</option>
+              <option value="store_name">店家名稱</option>
+              <option value="product_name">商品名稱</option>
+              <option value="new" selected>上架日期</option>
+            </select>
+            <button id="product-sort-direction" type="button" aria-label="切換排序方向" data-direction="desc" class="shrink-0 whitespace-nowrap px-2.5 py-2 text-sm font-semibold rounded-xl bg-emerald-50 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">↓ 倒序</button>
+          </div>
+          <button type="button" class="discount-copy-button" data-copy-grid="new-products-grid">複製表格</button>
+        </div>
+      </div>
+
+      <div class="swiss-table-wrap swiss-list-wrap"><table class="swiss-deals-table swiss-list-table" aria-label="老店新菜"><colgroup><col style="width:17%"><col style="width:23%"><col style="width:10%"><col style="width:13%"><col style="width:14%"><col style="width:15%"><col style="width:8%"></colgroup><thead><tr><th scope="col">店家</th><th scope="col">商品</th><th scope="col">實質單價</th><th scope="col">商品上架日期</th><th scope="col">店家首次發現日期</th><th scope="col">優惠／說明</th><th scope="col">操作</th></tr></thead><tbody id="new-products-grid"></tbody></table></div>
+
+      <!-- 分頁導航 -->
+      <div id="new-products-pagination" class="py-2"></div>
+
+      <div id="new-products-empty" class="hidden py-16 text-center bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800">
+        <div class="w-16 h-16 rounded-full bg-blue-100 dark:bg-blue-950/50 flex items-center justify-center text-blue-500 mx-auto mb-3">
+          <i data-lucide="coffee" class="w-8 h-8"></i>
+        </div>
+        <h3 class="text-base font-bold text-slate-800 dark:text-slate-200">目前沒有新菜色</h3>
+        <p class="text-xs text-slate-500 dark:text-slate-400 mt-1">老店菜單維持既有品項</p>
+      </div>
+    </section>
+
+    <!-- ================================================================= -->
+    <!-- 6. TAB 4: 折扣活動 (Promotions) -->
+    <!-- ================================================================= -->
+    <section id="tab-promos" class="tab-content hidden space-y-5">
+      <span id="promos-counter" hidden style="display:none" aria-hidden="true"></span>
+
+      <!-- 促銷活動篩選工具列 -->
+      <div class="bg-white dark:bg-slate-900 p-4 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm">
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 swiss-list-filters">
+          <!-- 關鍵字搜尋 -->
+          <div class="relative">
+            <i data-lucide="search" class="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400"></i>
+            <input type="text" id="promo-search-input" placeholder="搜尋特惠菜色或店家..." class="w-full pl-10 pr-4 py-2 text-sm rounded-xl bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 focus:outline-none focus:ring-2 focus:ring-purple-500 text-slate-800 dark:text-slate-100">
+          </div>
+
+          <!-- 活動型態選單 -->
+          <div class="relative">
+            <select id="promo-type-select" class="w-full min-w-0 p-[7px] text-sm rounded-xl bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-100">
+              <option value="全部" selected>🎁 全部優惠型態</option>
+              <option value="平台優惠">🏷️ 平台標示優惠</option>
+              <option value="實質降價30">📉 省錢怪獸 實質降價 30%+</option>
+              <option value="買一送一">🔥 同品買 X 送 Y</option>
+              <option value="折">🏷️ 折數優惠</option>
+            </select>
+          </div>
+
+          <!-- 排序選單 -->
+          <div class="flex items-center gap-2 min-w-0" data-sort-control="promo">
+            <label for="promo-sort-select" class="text-xs font-semibold text-slate-600 dark:text-slate-300 shrink-0">排序：</label>
+            <select id="promo-sort-select" aria-label="排序欄位" class="flex-1 min-w-0 px-2 py-2 text-sm rounded-xl bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-100">
+              <option value="price" selected>實質單價</option>
+              <option value="discount">折扣幅度</option>
+              <option value="store_name">店家名稱</option>
+              <option value="product_name">商品名稱</option>
+              <option value="rating">店家評分</option>
+            </select>
+            <button id="promo-sort-direction" type="button" aria-label="切換排序方向" data-direction="asc" class="shrink-0 whitespace-nowrap px-2.5 py-2 text-sm font-semibold rounded-xl bg-emerald-50 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">↑ 正序</button>
+          </div>
+          <button type="button" class="discount-copy-button" data-copy-grid="promos-grid">複製表格</button>
+        </div>
+      </div>
+
+      <div class="swiss-table-wrap swiss-list-wrap"><table class="swiss-deals-table swiss-list-table" aria-label="折扣活動"><colgroup><col style="width:17%"><col style="width:22%"><col style="width:20%"><col style="width:17%"><col style="width:16%"><col style="width:8%"></colgroup><thead><tr><th scope="col">店家</th><th scope="col">商品</th><th scope="col">平台售價／參考價</th><th scope="col">優惠售價／單件成本</th><th scope="col">優惠內容</th><th scope="col">操作</th></tr></thead><tbody id="promos-grid"></tbody></table></div>
+
+      <!-- 分頁導航 -->
+      <div id="promos-pagination" class="py-2"></div>
+
+      <div id="promos-empty" class="hidden py-16 text-center bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800">
+        <div class="w-16 h-16 rounded-full bg-purple-100 dark:bg-purple-950/50 flex items-center justify-center text-purple-500 mx-auto mb-3">
+          <i data-lucide="gift" class="w-8 h-8"></i>
+        </div>
+        <h3 class="text-base font-bold text-slate-800 dark:text-slate-200">查無符合條件的促銷商品</h3>
+        <p class="text-xs text-slate-500 dark:text-slate-400 mt-1">請嘗試切換其他活動型態或關鍵字</p>
+      </div>
+    </section>
+
+    <!-- ================================================================= -->
+    <!-- 7. TAB 5: 全庫商品即時檢索 (Global Search & Catalog) -->
+    <!-- ================================================================= -->
+    <section id="tab-global-search" class="tab-content hidden space-y-5">
+
+      <!-- 搜尋工具列 (v7.0 湖倉百萬級篩選) -->
+      <div class="bg-white dark:bg-slate-900 p-4 sm:p-5 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm space-y-4">
+        <div class="grid swiss-list-filters">
+          <!-- 關鍵字搜尋 -->
+          <div class="relative">
+            <i data-lucide="search" class="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400"></i>
+            <input type="text" id="global-search-input" placeholder="搜尋全部商品或店家名稱..." class="w-full pl-10 pr-4 py-2 text-sm rounded-xl bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 focus:outline-none focus:ring-2 focus:ring-emerald-500 text-slate-800 dark:text-slate-100">
+          </div>
+
+          <!-- 縣市選單 -->
+          <div class="relative">
+            <select id="global-city-select" class="w-full px-3.5 py-2 text-sm rounded-xl bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 focus:outline-none focus:ring-2 focus:ring-emerald-500 text-slate-800 dark:text-slate-100 appearance-none pr-8">
+              <option value="全部" selected>🗺️ 全部縣市</option>
+              <option value="台北市">📍 台北市</option>
+              <option value="新北市">📍 新北市</option>
+              <option value="桃園市">📍 桃園市</option>
+              <option value="台中市">📍 台中市</option>
+              <option value="台南市">📍 台南市</option>
+              <option value="高雄市">📍 高雄市</option>
+              <option value="新竹市">📍 新竹市 / 縣</option>
+              <option value="彰化縣">📍 彰化縣</option>
+              <option value="基隆市">📍 基隆市</option>
+              <option value="宜蘭縣">📍 宜蘭縣</option>
+              <option value="花蓮縣">📍 花蓮縣</option>
+              <option value="屏東縣">📍 屏東縣</option>
+              <option value="苗栗縣">📍 苗栗縣</option>
+              <option value="雲林縣">📍 雲林縣</option>
+              <option value="嘉義市">📍 嘉義市 / 縣</option>
+              <option value="南投縣">📍 南投縣</option>
+              <option value="台東縣">📍 台東縣</option>
+              <option value="澎湖縣">📍 澎湖縣 / 金門</option>
+            </select>
+            <i data-lucide="chevron-down" class="w-4 h-4 absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none"></i>
+          </div>
+
+          <div class="relative"><select id="global-days-select" aria-label="商品上架期間" class="w-full min-w-0 px-2 py-2 text-sm border border-slate-200 dark:border-slate-700"><option value="0">上架不限</option><option value="7">近 7 天</option><option value="3">近 3 天</option><option value="1">近 24 小時</option></select></div>
+          <div class="relative"><select id="global-price-select" aria-label="實質單價區間" class="w-full min-w-0 px-2 py-2 text-sm border border-slate-200 dark:border-slate-700"><option value="all">價格不限</option><option value="0-100">未滿 $100</option><option value="100-200">$100–199</option><option value="200-500">$200–499</option><option value="500-">$500 以上</option></select></div>
+          <div class="relative"><select id="global-promo-select" aria-label="優惠狀態" class="w-full min-w-0 px-2 py-2 text-sm border border-slate-200 dark:border-slate-700"><option value="all">優惠不限</option><option value="yes">有優惠</option><option value="no">無優惠</option></select></div>
+          <!-- 排序選單 -->
+          <div class="flex items-center gap-2 min-w-0" data-sort-control="global">
+            <label for="global-sort-select" class="text-xs font-semibold text-slate-600 dark:text-slate-300 shrink-0">排序：</label>
+            <select id="global-sort-select" aria-label="排序欄位" class="flex-1 min-w-0 px-2 py-2 text-sm rounded-xl bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-100">
+              <option value="price" selected>實質單價</option>
+              <option value="discount">折扣幅度</option>
+              <option value="store_name">店家名稱</option>
+              <option value="product_name">商品名稱</option>
+              <option value="rating">店家評分</option>
+              <option value="promo_first">優惠活動優先</option>
+            </select>
+            <button id="global-sort-direction" type="button" aria-label="切換排序方向" data-direction="asc" class="shrink-0 whitespace-nowrap px-2.5 py-2 text-sm font-semibold rounded-xl bg-emerald-50 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">↑ 正序</button>
+          </div>
+          <button type="button" class="discount-copy-button" data-copy-grid="global-products-grid">複製表格</button>
+        </div>
+      </div>
+
+      <!-- 全品清單 -->
+      <div class="swiss-table-wrap swiss-list-wrap"><table class="swiss-deals-table swiss-list-table" aria-label="全部商品"><colgroup><col style="width:17%"><col style="width:22%"><col style="width:10%"><col style="width:8%"><col style="width:12%"><col style="width:14%"><col style="width:9%"><col style="width:8%"></colgroup><thead><tr><th scope="col">店家</th><th scope="col">商品</th><th scope="col">實質單價</th><th scope="col">地區</th><th scope="col">商品上架日期</th><th scope="col">優惠／說明</th><th scope="col">商品狀態</th><th scope="col">操作</th></tr></thead><tbody id="global-products-grid"></tbody></table></div>
+
+      <!-- 分頁導航 -->
+      <div id="global-pagination" class="flex items-center justify-center space-x-2 py-4">
+        <!-- JS 動態分頁按鈕 -->
+      </div>
+
+    </section>
+
+  </main>
+
+  <!-- ================================================================= -->
+  <!-- 價格走勢圖彈窗 (Price Trend Modal) -->
+  <!-- ================================================================= -->
+  <div id="price-history-modal" role="dialog" aria-modal="true" aria-labelledby="modal-product-name" class="fixed inset-0 z-50 hidden items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm">
+    <div class="modal-content bg-white dark:bg-slate-900 rounded-3xl max-w-2xl w-full p-6 shadow-2xl border border-slate-200 dark:border-slate-800 space-y-4">
+
+      <!-- 彈窗頂部 -->
+      <div class="flex items-start justify-between">
+        <div>
+          <span class="text-xs font-semibold text-emerald-600 dark:text-emerald-400 uppercase tracking-wider" id="modal-store-name">店家名稱</span>
+          <h3 class="text-lg font-bold text-slate-900 dark:text-white mt-0.5" id="modal-product-name">商品名稱</h3>
+        </div>
+        <button id="modal-close-btn" aria-label="關閉價格歷史" class="p-2 rounded-xl text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors">
+          <i data-lucide="x" class="w-5 h-5"></i>
+        </button>
+      </div>
+
+      <!-- 折線圖容器 -->
+      <div class="relative h-64 w-full bg-slate-50 dark:bg-slate-950/50 rounded-2xl p-4 border border-slate-100 dark:border-slate-800">
+        <canvas id="priceHistoryChart"></canvas>
+      </div>
+
+      <!-- 歷程表格 -->
+      <div class="max-h-40 overflow-y-auto rounded-xl border border-slate-100 dark:border-slate-800">
+        <table class="w-full text-xs text-left">
+          <thead class="bg-slate-50 dark:bg-slate-800 text-slate-500 dark:text-slate-400 sticky top-0">
+            <tr>
+              <th class="px-3 py-2">日期</th>
+              <th class="px-3 py-2">標價</th>
+              <th class="px-3 py-2">促銷型態</th>
+              <th class="px-3 py-2 text-right">實質單價</th>
+            </tr>
+          </thead>
+          <tbody id="modal-history-tbody" class="divide-y divide-slate-100 dark:divide-slate-800">
+            <!-- 動態插入 -->
+          </tbody>
+        </table>
+      </div>
+
+      <!-- 彈窗底部操作 -->
+      <div class="flex items-center justify-end pt-2 border-t border-slate-100 dark:border-slate-800">
+        
+        <a id="modal-order-btn" href="#" target="_blank" rel="noopener noreferrer" class="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold bg-emerald-600 hover:bg-emerald-700 text-white shadow-md shadow-emerald-600/20 transition-all">
+          <span>🛒 前往下單</span>
+          <i data-lucide="external-link" class="w-3.5 h-3.5"></i>
+        </a>
+      </div>
+
+    </div>
+  </div>
+
+  <!-- FOODRADAR SEO INFO START -->
+  <section aria-labelledby="seo-about-title" class="mx-auto w-full max-w-7xl px-4 py-4 text-sm leading-relaxed">
+    <h2 id="seo-about-title" class="font-semibold">拒絕假買一送一，比較實質歷史優惠價格</h2>
+    <p>省錢怪獸追蹤 Uber Eats 商品歷史價格，以最後商品價格除以取得數量，換算實質單價，協助比較優惠，而非只看促銷標籤。</p>
+    <details><summary>如何比較買一送一的實質價格？</summary><p>例如兩份商品合計 180 元，實質單價為 90 元；再與過去單價比較。運費、服務費及個人優惠以平台結帳為準。</p></details>
+    <details><summary>省錢怪獸與 Uber Eats 有關係嗎？</summary><p>省錢怪獸是獨立價格資訊工具，實際價格、優惠及供應情況以 Uber Eats 顯示為準。</p></details>
+  </section>
+  <!-- FOODRADAR SEO INFO END -->
+  <!-- 底部 Footer -->
+  <footer class="mt-auto border-t border-slate-200 dark:border-slate-800 bg-white/50 dark:bg-slate-900/50 py-4 text-center text-xs text-slate-400">
+    <p>© 2026 省錢怪獸</p>
+  </footer>
+
+  <!-- 提示已整合至頁首的非遮擋式狀態列 -->
+
+  <script src="config.js"></script>
+  <script src="data-contract.js"></script>
+  <script src="app-pricing.js"></script>
+  <script src="app-ui.js"></script>
+  <script src="app-history.js"></script>
+  <script src="app.js"></script>
+  <!-- 清理舊版 service worker；保留瀏覽器往返快取，不自動重整 -->
+  <script>
+    (function() {
+      if ('serviceWorker' in navigator) {
+        navigator.serviceWorker.getRegistrations().then(function(registrations) {
+          for (var i = 0; i < registrations.length; i++) {
+            registrations[i].unregister();
+          }
+        }).catch(function() {});
+      }
+    })();
+  </script>
+<script>
+(function(){
+
+  document.getElementById('btn-global-search')?.addEventListener('click',()=>switchTab('tab-global-search'));
+  document.getElementById('discount-copy-button')?.addEventListener('click',()=>copyDiscountTable());
+  document.querySelectorAll('[data-copy-grid]').forEach(button=>button.addEventListener('click',()=>copyListTable(button.dataset.copyGrid)));
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,160 @@
+name: FoodRadar 03｜儲存空間清理
+run-name: "FoodRadar 03｜儲存空間清理｜#${{ github.run_number }}${{ inputs.dry_run && '（僅盤點）' || '' }}${{ inputs.handoff_label && format('｜承接 {0}', inputs.handoff_label) || inputs.source_run_id && '｜承接 02（來源編號未提供）' || '' }}${{ inputs.origin_label && format('｜原始 {0}', inputs.origin_label) || '' }}"
+on:
+  schedule:
+    - cron: '0 19 * * *'
+  workflow_dispatch:
+    inputs:
+      handoff_label:
+        description: '來源 02 任務編號及執行次數'
+        type: string
+        required: false
+      origin_label:
+        description: '原始 01 任務編號及執行次數'
+        type: string
+        required: false
+      source_run_id:
+        description: '02 正式部署 Run ID（留空為獨立清理）'
+        type: string
+        required: false
+      dry_run:
+        description: '只盤點，不刪除資料包'
+        type: boolean
+        default: false
+permissions:
+  contents: read
+  actions: write
+concurrency:
+  # Do not rewrite HF history while Pages/SQLite serves a pending release.
+  group: foodradar-pages-deployment
+  cancel-in-progress: false
+jobs:
+  cleanup:
+    name: 盤點並清理已無用途的歷史資料包
+    if: ${{ github.ref == 'refs/heads/main' }}
+    concurrency:
+      group: foodradar-database-publisher
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - name: 取得程式碼
+        uses: actions/checkout@v4
+      - name: 清理前統一檢查（每日排程只作備援）
+        id: safety
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FR_CLEANUP_DRY_RUN: ${{ inputs.dry_run || false }}
+          REQUIRED_CLEANUP: ${{ inputs.source_run_id != '' }}
+        run: |
+          python3 - <<'PY'
+          import os,sys
+          from datetime import datetime,timezone,timedelta
+          sys.path.insert(0,"scripts")
+          from cleanup_artifacts import active_crawl,active_deploy,api,jobs_for
+          dry=os.environ["FR_CLEANUP_DRY_RUN"]=="true"
+          busy=not dry and (active_crawl() or active_deploy())
+          recent=False
+          if not dry and not busy and os.environ["GITHUB_EVENT_NAME"]=="schedule":
+              cutoff=datetime.now(timezone.utc)-timedelta(hours=12)
+              for flow in ("crawl.yml","fr-retention.yml"):
+                  result=api(f"/actions/workflows/{flow}/runs?branch=main&status=success&per_page=5")
+                  for run in (result or {}).get("workflow_runs",[]):
+                      if str(run["id"])==os.environ["GITHUB_RUN_ID"]:
+                          continue
+                      for job in jobs_for(run["id"]):
+                          for step in job.get("steps",[]):
+                              if step.get("name")=="確認本次清理確實完成" and step.get("conclusion")=="success":
+                                  stamp=step.get("completed_at")
+                                  if stamp and datetime.fromisoformat(stamp.replace("Z","+00:00"))>=cutoff:
+                                      recent=True
+                                      break
+                      if recent:break
+                  if recent:break
+          allowed=not busy and not recent
+          with open(os.environ["GITHUB_OUTPUT"],"a") as f:
+              f.write("allowed="+str(allowed).lower()+"\n")
+          if not allowed:
+              reason="其他 01／02 尚在執行" if busy else "近12小時已有成功的03清理"
+              with open(os.environ["GITHUB_STEP_SUMMARY"],"a") as f:
+                  f.write("本次略過重複／不安全清理："+reason+"。\n")
+              if os.environ["REQUIRED_CLEANUP"]=="true":
+                  raise RuntimeError("完整流程的03未清理，禁止標記成功")
+          PY
+      - name: 安裝 HF 清理所需套件
+        if: ${{ steps.safety.outputs.allowed == 'true' }}
+        run: python3 -m pip install -r requirements-retention.txt
+      - name: 只清理已從 main 移除、完全停止的舊版 Workflows 與其執行紀錄
+        if: ${{ steps.safety.outputs.allowed == 'true' && inputs.dry_run != true }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/prune_legacy_fr_workflows.py
+
+      - name: 清理歷史 Artifact 並產生中文報告
+        if: ${{ steps.safety.outputs.allowed == 'true' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FR_CLEANUP_DRY_RUN: ${{ inputs.dry_run || false }}
+        run: python3 -u scripts/cleanup_artifacts.py
+
+      - name: 刪除 HF 未被 current/preview 指標引用的舊 SQLite 版本
+        if: ${{ steps.safety.outputs.allowed == 'true' }}
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          FR_CLEANUP_DRY_RUN: ${{ inputs.dry_run || false }}
+        run: |
+          if [[ "$FR_CLEANUP_DRY_RUN" == true ]]; then
+            python3 scripts/cleanup_sqlite_previews.py
+          else
+            python3 scripts/cleanup_sqlite_previews.py --apply
+          fi
+
+      - name: HF Raw 僅保留 60 天，清除歷史提交及舊檔案版本
+        id: raw_cleanup
+        if: ${{ steps.safety.outputs.allowed == 'true' }}
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+          FR_CLEANUP_DRY_RUN: ${{ inputs.dry_run || false }}
+        shell: bash
+        run: |
+          if [[ "$FR_CLEANUP_DRY_RUN" == true ]]; then
+            python3 - <<'PY'
+          import os,sys
+          sys.path.insert(0,"src")
+          from huggingface_hub import HfApi
+          from hf_retention import REPO,cleanup
+          api=HfApi(token=os.environ["HF_TOKEN"])
+          if api.file_exists(REPO,"State/current/receipt.json",repo_type="dataset"):
+              sys.path.insert(0,"src/fr_db")
+              from hf_cleanup import cleanup as shared_cleanup
+              shared_cleanup(api=api,apply=False)
+          else:
+              cleanup(api,dry=True)
+          PY
+          else
+            python3 - <<'PY'
+          import os,sys
+          sys.path.insert(0,"src")
+          from huggingface_hub import HfApi
+          from hf_retention import REPO,cleanup
+          api=HfApi(token=os.environ["HF_TOKEN"])
+          if api.file_exists(REPO,"State/current/receipt.json",repo_type="dataset"):
+              sys.path.insert(0,"src/fr_db")
+              from hf_cleanup import cleanup as shared_cleanup
+              shared_cleanup(api=api,apply=True)
+              done=True
+          else:
+              done=cleanup(api)
+          with open(os.environ["GITHUB_OUTPUT"],"a") as f:
+              f.write("completed="+str(done is True).lower()+"\n")
+          PY
+          fi
+      - name: 確認本次清理確實完成
+        if: ${{ steps.raw_cleanup.outputs.completed == 'true' }}
+        run: echo '03 已完成全部清理' >> "$GITHUB_STEP_SUMMARY"
+      - name: 完整流程清理不得跳過
+        if: ${{ inputs.source_run_id != '' && steps.raw_cleanup.outputs.completed != 'true' }}
+        run: |
+          echo "::error::03 清理未完成，禁止完整爬蟲流程標綠"
+          exit 1

@@ -1,0 +1,12 @@
+name: FR persistent shared-pool worker
+description: Run an admitted worker or coordinator; nonzero worker exit remains a failed Job.
+inputs:
+  index:
+    description: Worker index
+    required: true
+  phase:
+    description: crawl, db, pool-crawl or pool-db
+    required: true
+runs:
+  using: node20
+  main: main.cjs

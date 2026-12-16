@@ -1,0 +1,106 @@
+[
+  {
+    "name": "desktop",
+    "title": "省錢怪獸",
+    "viewport": 1440,
+    "pageWidth": 1440,
+    "chips": {
+      "x": 53,
+      "y": 378.5,
+      "width": 985.4,
+      "height": 38,
+      "right": 1038.4,
+      "bottom": 416.5
+    },
+    "sort": {
+      "x": 1050.4,
+      "y": 376.5,
+      "width": 336.6,
+      "height": 42,
+      "right": 1387,
+      "bottom": 418.5
+    },
+    "table": {
+      "x": 32,
+      "y": 459.5,
+      "width": 1376,
+      "height": 4499,
+      "right": 1408,
+      "bottom": 4958.5
+    },
+    "filters": {
+      "x": 53,
+      "y": 318.5,
+      "width": 686.2,
+      "height": 42,
+      "right": 739.2,
+      "bottom": 360.5
+    },
+    "sortBesideCategories": true,
+    "sortAboveTable": true,
+    "visibleRows": 50,
+    "tableHeaders": [
+      "店家",
+      "商品",
+      "價格變化",
+      "降幅",
+      "現省",
+      "操作"
+    ],
+    "sortControls": 3,
+    "copyButton": true,
+    "errors": []
+  },
+  {
+    "name": "mobile",
+    "title": "省錢怪獸",
+    "viewport": 390,
+    "pageWidth": 390,
+    "chips": {
+      "x": 31,
+      "y": 476.3,
+      "width": 105,
+      "height": 38,
+      "right": 136,
+      "bottom": 514.3
+    },
+    "sort": {
+      "x": 142,
+      "y": 474.3,
+      "width": 217,
+      "height": 42,
+      "right": 359,
+      "bottom": 516.3
+    },
+    "table": {
+      "x": 14,
+      "y": 553.3,
+      "width": 362,
+      "height": 7677,
+      "right": 376,
+      "bottom": 8230.3
+    },
+    "filters": {
+      "x": 31,
+      "y": 362.3,
+      "width": 328,
+      "height": 42,
+      "right": 359,
+      "bottom": 404.3
+    },
+    "sortBesideCategories": true,
+    "sortAboveTable": true,
+    "visibleRows": 50,
+    "tableHeaders": [
+      "店家",
+      "商品",
+      "價格變化",
+      "降幅",
+      "現省",
+      "操作"
+    ],
+    "sortControls": 3,
+    "copyButton": true,
+    "errors": []
+  }
+]
