@@ -1,4 +1,9 @@
 import unittest
+import json
+import os
+import shutil
+import subprocess
+import tempfile
 from pathlib import Path
 import yaml
 class RunnerPoolWorkflowTests(unittest.TestCase):
@@ -56,7 +61,13 @@ class RunnerPoolWorkflowTests(unittest.TestCase):
         if not reusable.exists():reusable=root/"frt/.upstream-workflows/pool-worker.yml"
         chain=yaml.load(reusable.read_text(),Loader=yaml.BaseLoader)
         self.assertEqual(set(chain["on"]),{"workflow_call"})
-        self.assertEqual(len(chain["jobs"]),16)
+        self.assertEqual(len(chain["jobs"]),17)
+        group=chain["jobs"]["slot_result"]
+        self.assertEqual(group["needs"],[f"attempt_{i}" for i in range(1,17)])
+        self.assertIn("!cancelled()",group["if"])
+        self.assertIn("no_work",group["if"])
+        self.assertIn('"$result" == uploaded',group["steps"][0]["run"])
+        self.assertIn("i=16; i>=1",group["steps"][0]["run"])
         for i in range(1,17):
             a=chain["jobs"][f"attempt_{i}"]
             self.assertEqual(a["continue-on-error"],"${{ github.repository == 'fafagoback/FoodRadar-TW' }}")
@@ -65,16 +76,17 @@ class RunnerPoolWorkflowTests(unittest.TestCase):
             self.assertIn('echo "retry=false"',retry["run"])
             self.assertIn("ATTEMPT_FAILED",retry["env"])
             worker=next(step for step in a["steps"] if step.get("id")=="worker")
-            marker=next(step for step in a["steps"] if step.get("id")=="attempt_failed")
-            self.assertIn("inputs.phase == 'crawl'",worker["continue-on-error"])
-            self.assertEqual(marker["name"],"FR_INTERNAL_ATTEMPT_FAILED")
-            self.assertLess(a["steps"].index(marker),a["steps"].index(retry))
-            self.assertIn("steps.worker.outcome == 'failure'",marker["if"])
-            self.assertIn("steps.attempt_failed.outcome == 'success'",retry["env"]["ATTEMPT_FAILED"])
+            self.assertNotIn("continue-on-error",worker)
+            self.assertNotIn("FR_INTERNAL_ATTEMPT_FAILED",str(a["steps"]))
+            self.assertEqual(retry["env"]["ATTEMPT_FAILED"],"${{ job.status == 'failure' }}")
+            self.assertEqual(a["outputs"]["slot_result"],"${{ steps.slot_result.outputs.result }}")
             final=a["steps"][-1]
-            self.assertEqual(final["run"],"exit 1")
-            self.assertIn("steps.attempt_failed.outcome == 'success'",final["if"])
-            self.assertIn("steps.retry.outputs.retry != 'true'" if i<16 else "&& (true)",final["if"])
+            self.assertEqual(final["id"],"slot_result")
+            self.assertIn("job.status",final["env"]["ATTEMPT_STATUS"])
+            self.assertIn("steps.worker.outcome",final["env"]["WORKER_OUTCOME"])
+            self.assertIn("uploaded|no_work",final["run"])
+            self.assertIn("result=failed",final["run"])
+            self.assertIn("result=no_work",final["run"])
             self.assertEqual(a["env"]["FR_RUNNER_POOL_GENERATION"],str(i))
             if i>1:
                 self.assertEqual(a["needs"],f"attempt_{i-1}")
@@ -104,3 +116,41 @@ class RunnerPoolWorkflowTests(unittest.TestCase):
         self.assertNotIn("fr_clear_task_pool.py",str(j["discover_once"]))
         self.assertIn("load_runner_pool.py",str(j["ingest"]))
         self.assertIn("load_runner_pool.py",str(j["db_merge"]))
+
+    def test_logical_slot_result_uses_last_executed_attempt(self):
+        root=Path(__file__).resolve().parents[1]
+        chain=yaml.load((root/".github/workflows/pool-worker.yml").read_text(),Loader=yaml.BaseLoader)
+        script=chain["jobs"]["slot_result"]["steps"][0]["run"]
+        self.assertIsNotNone(shutil.which("jq"))
+        for first,second,expected in [
+            ("failed","uploaded",0), ("failed","failed",1),
+            ("uploaded","failed",1), ("failed","",1),
+        ]:
+            with self.subTest(first=first,second=second):
+                jobs={f"attempt_{i}":{"result":"skipped","outputs":{}} for i in range(1,17)}
+                jobs["attempt_1"]={"result":"failure" if first=="failed" else "success","outputs":{"slot_result":first}}
+                if second:
+                    jobs["attempt_2"]={"result":"success" if second=="uploaded" else "failure","outputs":{"slot_result":second}}
+                with tempfile.TemporaryDirectory() as temp:
+                    p=subprocess.run(["bash","-c",script],env={**os.environ,"ATTEMPTS":json.dumps(jobs),"GITHUB_STEP_SUMMARY":temp+"/summary"},capture_output=True,text=True)
+                    self.assertEqual(p.returncode,expected,p.stdout+p.stderr)
+
+    def test_attempt_result_does_not_mask_failure_or_invent_upload(self):
+        root=Path(__file__).resolve().parents[1]
+        chain=yaml.load((root/".github/workflows/pool-worker.yml").read_text(),Loader=yaml.BaseLoader)
+        script=chain["jobs"]["attempt_1"]["steps"][-1]["run"]
+        for status,outcome,gate,receipt,expected in [
+            ("failure","failure","true","uploaded","failed"),
+            ("success","success","true","uploaded","uploaded"),
+            ("success","success","true",None,"failed"),
+            ("success","success","true","no_work","no_work"),
+            ("success","skipped","false",None,"no_work"),
+            ("success","skipped","true",None,"failed"),
+        ]:
+            with self.subTest(status=status,receipt=receipt), tempfile.TemporaryDirectory() as temp:
+                if receipt is not None:
+                    (Path(temp)/"frt-crawl-slot-result").write_text(receipt+"\n")
+                out=Path(temp)/"output"
+                p=subprocess.run(["bash","-c",script],env={**os.environ,"ATTEMPT_STATUS":status,"WORKER_OUTCOME":outcome,"GATE_ACTIVE":gate,"RUNNER_TEMP":temp,"GITHUB_OUTPUT":str(out)},capture_output=True,text=True)
+                self.assertEqual(p.returncode,0,p.stdout+p.stderr)
+                self.assertEqual(out.read_text().strip(),"result="+expected)
