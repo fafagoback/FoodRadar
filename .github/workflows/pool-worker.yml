@@ -56,9 +56,13 @@ jobs:
       GH_TOKEN: ${{ github.token }}
     steps:
       - name: 取得程式碼
+        id: checkout
+        continue-on-error: ${{ github.repository == 'fafagoback/FoodRadar-TW' && inputs.phase == 'crawl' }}
         uses: actions/checkout@v4
       - name: 核對本輪完成、整組停止及替補資格
         id: gate
+        if: ${{ steps.checkout.outcome == 'success' }}
+        continue-on-error: ${{ github.repository == 'fafagoback/FoodRadar-TW' && inputs.phase == 'crawl' }}
         shell: bash
         env:
           PHASE: ${{ inputs.phase }}
@@ -92,10 +96,14 @@ jobs:
           fi
           echo "active=true" >> "$GITHUB_OUTPUT"
       - name: 使用固定 FR 核心
+        id: bootstrap
+        continue-on-error: ${{ github.repository == 'fafagoback/FoodRadar-TW' && inputs.phase == 'crawl' }}
         if: ${{ steps.gate.outputs.active == 'true' && github.repository == 'fafagoback/FoodRadar-TW' }}
         run: python3 frt/bootstrap.py
       - name: ${{ github.repository == 'fafagoback/FoodRadar-TW' && '動態工作機（失敗時自動替補）' || '動態工作機（失敗即紅叉）' }}
-        if: ${{ steps.gate.outputs.active == 'true' }}
+        id: worker
+        continue-on-error: ${{ github.repository == 'fafagoback/FoodRadar-TW' && inputs.phase == 'crawl' }}
+        if: ${{ steps.gate.outputs.active == 'true' && (github.repository != 'fafagoback/FoodRadar-TW' || steps.bootstrap.outcome == 'success') }}
         uses: ./.github/actions/fr-pool-worker
         with:
           phase: ${{ inputs.phase }}
@@ -105,12 +113,19 @@ jobs:
           raw_run: ${{ inputs.raw_run }}
           has_current_raw: ${{ inputs.has_current_raw }}
           has_legacy_index: ${{ inputs.has_legacy_index }}
+      # Expose the real attempt failure before waiting for the coordinator.
+      # A handled step failure alone is not visible as failure in the Jobs API.
+      - name: FR_INTERNAL_ATTEMPT_FAILED
+        id: attempt_failed
+        if: ${{ !cancelled() && github.repository == 'fafagoback/FoodRadar-TW' && inputs.phase == 'crawl' && (failure() || steps.checkout.outcome == 'failure' || steps.gate.outcome == 'failure' || steps.bootstrap.outcome == 'failure' || steps.worker.outcome == 'failure') }}
+        shell: bash
+        run: echo '::warning::本次工作機異常，保留故障紀錄並依既有規則判斷替補。'
       - name: 失敗後判斷是否仍需替補
         id: retry
         if: ${{ !cancelled() && (failure() || github.repository == 'fafagoback/FoodRadar-TW') }}
         env:
           PHASE: ${{ inputs.phase }}
-          ATTEMPT_FAILED: ${{ job.status == 'failure' }}
+          ATTEMPT_FAILED: ${{ job.status == 'failure' || steps.attempt_failed.outcome == 'success' || steps.checkout.outcome == 'failure' || steps.gate.outcome == 'failure' || steps.bootstrap.outcome == 'failure' || steps.worker.outcome == 'failure' }}
         run: |
           if [[ "$ATTEMPT_FAILED" != true ]]; then echo "retry=false" >> "$GITHUB_OUTPUT"; exit 0; fi
           echo '::warning::工作機執行失敗；等待本輪接手決策。'
@@ -139,6 +154,10 @@ jobs:
             if (( SECONDS >= deadline )); then echo "retry=false" >> "$GITHUB_OUTPUT"; exit 0; fi
             sleep 10
           done
+      - name: 本組最終失敗（無後續替補）
+        if: ${{ !cancelled() && github.repository == 'fafagoback/FoodRadar-TW' && inputs.phase == 'crawl' && ((steps.attempt_failed.outcome == 'success' && (steps.retry.outputs.retry != 'true')) || false) }}
+        shell: bash
+        run: exit 1
   attempt_2:
     name: 第 2 台
     needs: attempt_1
@@ -166,9 +185,13 @@ jobs:
       GH_TOKEN: ${{ github.token }}
     steps:
       - name: 取得程式碼
+        id: checkout
+        continue-on-error: ${{ github.repository == 'fafagoback/FoodRadar-TW' && inputs.phase == 'crawl' }}
         uses: actions/checkout@v4
       - name: 核對本輪完成、整組停止及替補資格
         id: gate
+        if: ${{ steps.checkout.outcome == 'success' }}
+        continue-on-error: ${{ github.repository == 'fafagoback/FoodRadar-TW' && inputs.phase == 'crawl' }}
         shell: bash
         env:
           PHASE: ${{ inputs.phase }}
@@ -202,10 +225,14 @@ jobs:
           fi
           echo "active=true" >> "$GITHUB_OUTPUT"
       - name: 使用固定 FR 核心
+        id: bootstrap
+        continue-on-error: ${{ github.repository == 'fafagoback/FoodRadar-TW' && inputs.phase == 'crawl' }}
         if: ${{ steps.gate.outputs.active == 'true' && github.repository == 'fafagoback/FoodRadar-TW' }}
         run: python3 frt/bootstrap.py
       - name: ${{ github.repository == 'fafagoback/FoodRadar-TW' && '動態工作機（失敗時自動替補）' || '動態工作機（失敗即紅叉）' }}
-        if: ${{ steps.gate.outputs.active == 'true' }}
+        id: worker
+        continue-on-error: ${{ github.repository == 'fafagoback/FoodRadar-TW' && inputs.phase == 'crawl' }}
+        if: ${{ steps.gate.outputs.active == 'true' && (github.repository != 'fafagoback/FoodRadar-TW' || steps.bootstrap.outcome == 'success') }}
         uses: ./.github/actions/fr-pool-worker
         with:
           phase: ${{ inputs.phase }}
@@ -215,12 +242,19 @@ jobs:
           raw_run: ${{ inputs.raw_run }}
           has_current_raw: ${{ inputs.has_current_raw }}
           has_legacy_index: ${{ inputs.has_legacy_index }}
+      # Expose the real attempt failure before waiting for the coordinator.
+      # A handled step failure alone is not visible as failure in the Jobs API.
+      - name: FR_INTERNAL_ATTEMPT_FAILED
+        id: attempt_failed
+        if: ${{ !cancelled() && github.repository == 'fafagoback/FoodRadar-TW' && inputs.phase == 'crawl' && (failure() || steps.checkout.outcome == 'failure' || steps.gate.outcome == 'failure' || steps.bootstrap.outcome == 'failure' || steps.worker.outcome == 'failure') }}
+        shell: bash
+        run: echo '::warning::本次工作機異常，保留故障紀錄並依既有規則判斷替補。'
       - name: 失敗後判斷是否仍需替補
         id: retry
         if: ${{ !cancelled() && (failure() || github.repository == 'fafagoback/FoodRadar-TW') }}
         env:
           PHASE: ${{ inputs.phase }}
-          ATTEMPT_FAILED: ${{ job.status == 'failure' }}
+          ATTEMPT_FAILED: ${{ job.status == 'failure' || steps.attempt_failed.outcome == 'success' || steps.checkout.outcome == 'failure' || steps.gate.outcome == 'failure' || steps.bootstrap.outcome == 'failure' || steps.worker.outcome == 'failure' }}
         run: |
           if [[ "$ATTEMPT_FAILED" != true ]]; then echo "retry=false" >> "$GITHUB_OUTPUT"; exit 0; fi
           echo '::warning::工作機執行失敗；等待本輪接手決策。'
@@ -249,6 +283,10 @@ jobs:
             if (( SECONDS >= deadline )); then echo "retry=false" >> "$GITHUB_OUTPUT"; exit 0; fi
             sleep 10
           done
+      - name: 本組最終失敗（無後續替補）
+        if: ${{ !cancelled() && github.repository == 'fafagoback/FoodRadar-TW' && inputs.phase == 'crawl' && ((steps.attempt_failed.outcome == 'success' && (steps.retry.outputs.retry != 'true')) || (steps.gate.outcome == 'success' && steps.gate.outputs.active == 'false')) }}
+        shell: bash
+        run: exit 1
   attempt_3:
     name: 第 3 台
     needs: attempt_2
@@ -276,9 +314,13 @@ jobs:
       GH_TOKEN: ${{ github.token }}
     steps:
       - name: 取得程式碼
+        id: checkout
+        continue-on-error: ${{ github.repository == 'fafagoback/FoodRadar-TW' && inputs.phase == 'crawl' }}
         uses: actions/checkout@v4
       - name: 核對本輪完成、整組停止及替補資格
         id: gate
+        if: ${{ steps.checkout.outcome == 'success' }}
+        continue-on-error: ${{ github.repository == 'fafagoback/FoodRadar-TW' && inputs.phase == 'crawl' }}
         shell: bash
         env:
           PHASE: ${{ inputs.phase }}
@@ -312,10 +354,14 @@ jobs:
           fi
           echo "active=true" >> "$GITHUB_OUTPUT"
       - name: 使用固定 FR 核心
+        id: bootstrap
+        continue-on-error: ${{ github.repository == 'fafagoback/FoodRadar-TW' && inputs.phase == 'crawl' }}
         if: ${{ steps.gate.outputs.active == 'true' && github.repository == 'fafagoback/FoodRadar-TW' }}
         run: python3 frt/bootstrap.py
       - name: ${{ github.repository == 'fafagoback/FoodRadar-TW' && '動態工作機（失敗時自動替補）' || '動態工作機（失敗即紅叉）' }}
-        if: ${{ steps.gate.outputs.active == 'true' }}
+        id: worker
+        continue-on-error: ${{ github.repository == 'fafagoback/FoodRadar-TW' && inputs.phase == 'crawl' }}
+        if: ${{ steps.gate.outputs.active == 'true' && (github.repository != 'fafagoback/FoodRadar-TW' || steps.bootstrap.outcome == 'success') }}
         uses: ./.github/actions/fr-pool-worker
         with:
           phase: ${{ inputs.phase }}
@@ -325,12 +371,19 @@ jobs:
           raw_run: ${{ inputs.raw_run }}
           has_current_raw: ${{ inputs.has_current_raw }}
           has_legacy_index: ${{ inputs.has_legacy_index }}
+      # Expose the real attempt failure before waiting for the coordinator.
+      # A handled step failure alone is not visible as failure in the Jobs API.
+      - name: FR_INTERNAL_ATTEMPT_FAILED
+        id: attempt_failed
+        if: ${{ !cancelled() && github.repository == 'fafagoback/FoodRadar-TW' && inputs.phase == 'crawl' && (failure() || steps.checkout.outcome == 'failure' || steps.gate.outcome == 'failure' || steps.bootstrap.outcome == 'failure' || steps.worker.outcome == 'failure') }}
+        shell: bash
+        run: echo '::warning::本次工作機異常，保留故障紀錄並依既有規則判斷替補。'
       - name: 失敗後判斷是否仍需替補
         id: retry
         if: ${{ !cancelled() && (failure() || github.repository == 'fafagoback/FoodRadar-TW') }}
         env:
           PHASE: ${{ inputs.phase }}
-          ATTEMPT_FAILED: ${{ job.status == 'failure' }}
+          ATTEMPT_FAILED: ${{ job.status == 'failure' || steps.attempt_failed.outcome == 'success' || steps.checkout.outcome == 'failure' || steps.gate.outcome == 'failure' || steps.bootstrap.outcome == 'failure' || steps.worker.outcome == 'failure' }}
         run: |
           if [[ "$ATTEMPT_FAILED" != true ]]; then echo "retry=false" >> "$GITHUB_OUTPUT"; exit 0; fi
           echo '::warning::工作機執行失敗；等待本輪接手決策。'
@@ -359,6 +412,10 @@ jobs:
             if (( SECONDS >= deadline )); then echo "retry=false" >> "$GITHUB_OUTPUT"; exit 0; fi
             sleep 10
           done
+      - name: 本組最終失敗（無後續替補）
+        if: ${{ !cancelled() && github.repository == 'fafagoback/FoodRadar-TW' && inputs.phase == 'crawl' && ((steps.attempt_failed.outcome == 'success' && (steps.retry.outputs.retry != 'true')) || (steps.gate.outcome == 'success' && steps.gate.outputs.active == 'false')) }}
+        shell: bash
+        run: exit 1
   attempt_4:
     name: 第 4 台
     needs: attempt_3
@@ -386,9 +443,13 @@ jobs:
       GH_TOKEN: ${{ github.token }}
     steps:
       - name: 取得程式碼
+        id: checkout
+        continue-on-error: ${{ github.repository == 'fafagoback/FoodRadar-TW' && inputs.phase == 'crawl' }}
         uses: actions/checkout@v4
       - name: 核對本輪完成、整組停止及替補資格
         id: gate
+        if: ${{ steps.checkout.outcome == 'success' }}
+        continue-on-error: ${{ github.repository == 'fafagoback/FoodRadar-TW' && inputs.phase == 'crawl' }}
         shell: bash
         env:
           PHASE: ${{ inputs.phase }}
@@ -422,10 +483,14 @@ jobs:
           fi
           echo "active=true" >> "$GITHUB_OUTPUT"
       - name: 使用固定 FR 核心
+        id: bootstrap
+        continue-on-error: ${{ github.repository == 'fafagoback/FoodRadar-TW' && inputs.phase == 'crawl' }}
         if: ${{ steps.gate.outputs.active == 'true' && github.repository == 'fafagoback/FoodRadar-TW' }}
         run: python3 frt/bootstrap.py
       - name: ${{ github.repository == 'fafagoback/FoodRadar-TW' && '動態工作機（失敗時自動替補）' || '動態工作機（失敗即紅叉）' }}
-        if: ${{ steps.gate.outputs.active == 'true' }}
+        id: worker
+        continue-on-error: ${{ github.repository == 'fafagoback/FoodRadar-TW' && inputs.phase == 'crawl' }}
+        if: ${{ steps.gate.outputs.active == 'true' && (github.repository != 'fafagoback/FoodRadar-TW' || steps.bootstrap.outcome == 'success') }}
         uses: ./.github/actions/fr-pool-worker
         with:
           phase: ${{ inputs.phase }}
@@ -435,12 +500,19 @@ jobs:
           raw_run: ${{ inputs.raw_run }}
           has_current_raw: ${{ inputs.has_current_raw }}
           has_legacy_index: ${{ inputs.has_legacy_index }}
+      # Expose the real attempt failure before waiting for the coordinator.
+      # A handled step failure alone is not visible as failure in the Jobs API.
+      - name: FR_INTERNAL_ATTEMPT_FAILED
+        id: attempt_failed
+        if: ${{ !cancelled() && github.repository == 'fafagoback/FoodRadar-TW' && inputs.phase == 'crawl' && (failure() || steps.checkout.outcome == 'failure' || steps.gate.outcome == 'failure' || steps.bootstrap.outcome == 'failure' || steps.worker.outcome == 'failure') }}
+        shell: bash
+        run: echo '::warning::本次工作機異常，保留故障紀錄並依既有規則判斷替補。'
       - name: 失敗後判斷是否仍需替補
         id: retry
         if: ${{ !cancelled() && (failure() || github.repository == 'fafagoback/FoodRadar-TW') }}
         env:
           PHASE: ${{ inputs.phase }}
-          ATTEMPT_FAILED: ${{ job.status == 'failure' }}
+          ATTEMPT_FAILED: ${{ job.status == 'failure' || steps.attempt_failed.outcome == 'success' || steps.checkout.outcome == 'failure' || steps.gate.outcome == 'failure' || steps.bootstrap.outcome == 'failure' || steps.worker.outcome == 'failure' }}
         run: |
           if [[ "$ATTEMPT_FAILED" != true ]]; then echo "retry=false" >> "$GITHUB_OUTPUT"; exit 0; fi
           echo '::warning::工作機執行失敗；等待本輪接手決策。'
@@ -469,6 +541,10 @@ jobs:
             if (( SECONDS >= deadline )); then echo "retry=false" >> "$GITHUB_OUTPUT"; exit 0; fi
             sleep 10
           done
+      - name: 本組最終失敗（無後續替補）
+        if: ${{ !cancelled() && github.repository == 'fafagoback/FoodRadar-TW' && inputs.phase == 'crawl' && ((steps.attempt_failed.outcome == 'success' && (steps.retry.outputs.retry != 'true')) || (steps.gate.outcome == 'success' && steps.gate.outputs.active == 'false')) }}
+        shell: bash
+        run: exit 1
   attempt_5:
     name: 第 5 台
     needs: attempt_4
@@ -496,9 +572,13 @@ jobs:
       GH_TOKEN: ${{ github.token }}
     steps:
       - name: 取得程式碼
+        id: checkout
+        continue-on-error: ${{ github.repository == 'fafagoback/FoodRadar-TW' && inputs.phase == 'crawl' }}
         uses: actions/checkout@v4
       - name: 核對本輪完成、整組停止及替補資格
         id: gate
+        if: ${{ steps.checkout.outcome == 'success' }}
+        continue-on-error: ${{ github.repository == 'fafagoback/FoodRadar-TW' && inputs.phase == 'crawl' }}
         shell: bash
         env:
           PHASE: ${{ inputs.phase }}
@@ -532,10 +612,14 @@ jobs:
           fi
           echo "active=true" >> "$GITHUB_OUTPUT"
       - name: 使用固定 FR 核心
+        id: bootstrap
+        continue-on-error: ${{ github.repository == 'fafagoback/FoodRadar-TW' && inputs.phase == 'crawl' }}
         if: ${{ steps.gate.outputs.active == 'true' && github.repository == 'fafagoback/FoodRadar-TW' }}
         run: python3 frt/bootstrap.py
       - name: ${{ github.repository == 'fafagoback/FoodRadar-TW' && '動態工作機（失敗時自動替補）' || '動態工作機（失敗即紅叉）' }}
-        if: ${{ steps.gate.outputs.active == 'true' }}
+        id: worker
+        continue-on-error: ${{ github.repository == 'fafagoback/FoodRadar-TW' && inputs.phase == 'crawl' }}
+        if: ${{ steps.gate.outputs.active == 'true' && (github.repository != 'fafagoback/FoodRadar-TW' || steps.bootstrap.outcome == 'success') }}
         uses: ./.github/actions/fr-pool-worker
         with:
           phase: ${{ inputs.phase }}
@@ -545,12 +629,19 @@ jobs:
           raw_run: ${{ inputs.raw_run }}
           has_current_raw: ${{ inputs.has_current_raw }}
           has_legacy_index: ${{ inputs.has_legacy_index }}
+      # Expose the real attempt failure before waiting for the coordinator.
+      # A handled step failure alone is not visible as failure in the Jobs API.
+      - name: FR_INTERNAL_ATTEMPT_FAILED
+        id: attempt_failed
+        if: ${{ !cancelled() && github.repository == 'fafagoback/FoodRadar-TW' && inputs.phase == 'crawl' && (failure() || steps.checkout.outcome == 'failure' || steps.gate.outcome == 'failure' || steps.bootstrap.outcome == 'failure' || steps.worker.outcome == 'failure') }}
+        shell: bash
+        run: echo '::warning::本次工作機異常，保留故障紀錄並依既有規則判斷替補。'
       - name: 失敗後判斷是否仍需替補
         id: retry
         if: ${{ !cancelled() && (failure() || github.repository == 'fafagoback/FoodRadar-TW') }}
         env:
           PHASE: ${{ inputs.phase }}
-          ATTEMPT_FAILED: ${{ job.status == 'failure' }}
+          ATTEMPT_FAILED: ${{ job.status == 'failure' || steps.attempt_failed.outcome == 'success' || steps.checkout.outcome == 'failure' || steps.gate.outcome == 'failure' || steps.bootstrap.outcome == 'failure' || steps.worker.outcome == 'failure' }}
         run: |
           if [[ "$ATTEMPT_FAILED" != true ]]; then echo "retry=false" >> "$GITHUB_OUTPUT"; exit 0; fi
           echo '::warning::工作機執行失敗；等待本輪接手決策。'
@@ -579,6 +670,10 @@ jobs:
             if (( SECONDS >= deadline )); then echo "retry=false" >> "$GITHUB_OUTPUT"; exit 0; fi
             sleep 10
           done
+      - name: 本組最終失敗（無後續替補）
+        if: ${{ !cancelled() && github.repository == 'fafagoback/FoodRadar-TW' && inputs.phase == 'crawl' && ((steps.attempt_failed.outcome == 'success' && (steps.retry.outputs.retry != 'true')) || (steps.gate.outcome == 'success' && steps.gate.outputs.active == 'false')) }}
+        shell: bash
+        run: exit 1
   attempt_6:
     name: 第 6 台
     needs: attempt_5
@@ -606,9 +701,13 @@ jobs:
       GH_TOKEN: ${{ github.token }}
     steps:
       - name: 取得程式碼
+        id: checkout
+        continue-on-error: ${{ github.repository == 'fafagoback/FoodRadar-TW' && inputs.phase == 'crawl' }}
         uses: actions/checkout@v4
       - name: 核對本輪完成、整組停止及替補資格
         id: gate
+        if: ${{ steps.checkout.outcome == 'success' }}
+        continue-on-error: ${{ github.repository == 'fafagoback/FoodRadar-TW' && inputs.phase == 'crawl' }}
         shell: bash
         env:
           PHASE: ${{ inputs.phase }}
@@ -642,10 +741,14 @@ jobs:
           fi
           echo "active=true" >> "$GITHUB_OUTPUT"
       - name: 使用固定 FR 核心
+        id: bootstrap
+        continue-on-error: ${{ github.repository == 'fafagoback/FoodRadar-TW' && inputs.phase == 'crawl' }}
         if: ${{ steps.gate.outputs.active == 'true' && github.repository == 'fafagoback/FoodRadar-TW' }}
         run: python3 frt/bootstrap.py
       - name: ${{ github.repository == 'fafagoback/FoodRadar-TW' && '動態工作機（失敗時自動替補）' || '動態工作機（失敗即紅叉）' }}
-        if: ${{ steps.gate.outputs.active == 'true' }}
+        id: worker
+        continue-on-error: ${{ github.repository == 'fafagoback/FoodRadar-TW' && inputs.phase == 'crawl' }}
+        if: ${{ steps.gate.outputs.active == 'true' && (github.repository != 'fafagoback/FoodRadar-TW' || steps.bootstrap.outcome == 'success') }}
         uses: ./.github/actions/fr-pool-worker
         with:
           phase: ${{ inputs.phase }}
@@ -655,12 +758,19 @@ jobs:
           raw_run: ${{ inputs.raw_run }}
           has_current_raw: ${{ inputs.has_current_raw }}
           has_legacy_index: ${{ inputs.has_legacy_index }}
+      # Expose the real attempt failure before waiting for the coordinator.
+      # A handled step failure alone is not visible as failure in the Jobs API.
+      - name: FR_INTERNAL_ATTEMPT_FAILED
+        id: attempt_failed
+        if: ${{ !cancelled() && github.repository == 'fafagoback/FoodRadar-TW' && inputs.phase == 'crawl' && (failure() || steps.checkout.outcome == 'failure' || steps.gate.outcome == 'failure' || steps.bootstrap.outcome == 'failure' || steps.worker.outcome == 'failure') }}
+        shell: bash
+        run: echo '::warning::本次工作機異常，保留故障紀錄並依既有規則判斷替補。'
       - name: 失敗後判斷是否仍需替補
         id: retry
         if: ${{ !cancelled() && (failure() || github.repository == 'fafagoback/FoodRadar-TW') }}
         env:
           PHASE: ${{ inputs.phase }}
-          ATTEMPT_FAILED: ${{ job.status == 'failure' }}
+          ATTEMPT_FAILED: ${{ job.status == 'failure' || steps.attempt_failed.outcome == 'success' || steps.checkout.outcome == 'failure' || steps.gate.outcome == 'failure' || steps.bootstrap.outcome == 'failure' || steps.worker.outcome == 'failure' }}
         run: |
           if [[ "$ATTEMPT_FAILED" != true ]]; then echo "retry=false" >> "$GITHUB_OUTPUT"; exit 0; fi
           echo '::warning::工作機執行失敗；等待本輪接手決策。'
@@ -689,6 +799,10 @@ jobs:
             if (( SECONDS >= deadline )); then echo "retry=false" >> "$GITHUB_OUTPUT"; exit 0; fi
             sleep 10
           done
+      - name: 本組最終失敗（無後續替補）
+        if: ${{ !cancelled() && github.repository == 'fafagoback/FoodRadar-TW' && inputs.phase == 'crawl' && ((steps.attempt_failed.outcome == 'success' && (steps.retry.outputs.retry != 'true')) || (steps.gate.outcome == 'success' && steps.gate.outputs.active == 'false')) }}
+        shell: bash
+        run: exit 1
   attempt_7:
     name: 第 7 台
     needs: attempt_6
@@ -716,9 +830,13 @@ jobs:
       GH_TOKEN: ${{ github.token }}
     steps:
       - name: 取得程式碼
+        id: checkout
+        continue-on-error: ${{ github.repository == 'fafagoback/FoodRadar-TW' && inputs.phase == 'crawl' }}
         uses: actions/checkout@v4
       - name: 核對本輪完成、整組停止及替補資格
         id: gate
+        if: ${{ steps.checkout.outcome == 'success' }}
+        continue-on-error: ${{ github.repository == 'fafagoback/FoodRadar-TW' && inputs.phase == 'crawl' }}
         shell: bash
         env:
           PHASE: ${{ inputs.phase }}
@@ -752,10 +870,14 @@ jobs:
           fi
           echo "active=true" >> "$GITHUB_OUTPUT"
       - name: 使用固定 FR 核心
+        id: bootstrap
+        continue-on-error: ${{ github.repository == 'fafagoback/FoodRadar-TW' && inputs.phase == 'crawl' }}
         if: ${{ steps.gate.outputs.active == 'true' && github.repository == 'fafagoback/FoodRadar-TW' }}
         run: python3 frt/bootstrap.py
       - name: ${{ github.repository == 'fafagoback/FoodRadar-TW' && '動態工作機（失敗時自動替補）' || '動態工作機（失敗即紅叉）' }}
-        if: ${{ steps.gate.outputs.active == 'true' }}
+        id: worker
+        continue-on-error: ${{ github.repository == 'fafagoback/FoodRadar-TW' && inputs.phase == 'crawl' }}
+        if: ${{ steps.gate.outputs.active == 'true' && (github.repository != 'fafagoback/FoodRadar-TW' || steps.bootstrap.outcome == 'success') }}
         uses: ./.github/actions/fr-pool-worker
         with:
           phase: ${{ inputs.phase }}
@@ -765,12 +887,19 @@ jobs:
           raw_run: ${{ inputs.raw_run }}
           has_current_raw: ${{ inputs.has_current_raw }}
           has_legacy_index: ${{ inputs.has_legacy_index }}
+      # Expose the real attempt failure before waiting for the coordinator.
+      # A handled step failure alone is not visible as failure in the Jobs API.
+      - name: FR_INTERNAL_ATTEMPT_FAILED
+        id: attempt_failed
+        if: ${{ !cancelled() && github.repository == 'fafagoback/FoodRadar-TW' && inputs.phase == 'crawl' && (failure() || steps.checkout.outcome == 'failure' || steps.gate.outcome == 'failure' || steps.bootstrap.outcome == 'failure' || steps.worker.outcome == 'failure') }}
+        shell: bash
+        run: echo '::warning::本次工作機異常，保留故障紀錄並依既有規則判斷替補。'
       - name: 失敗後判斷是否仍需替補
         id: retry
         if: ${{ !cancelled() && (failure() || github.repository == 'fafagoback/FoodRadar-TW') }}
         env:
           PHASE: ${{ inputs.phase }}
-          ATTEMPT_FAILED: ${{ job.status == 'failure' }}
+          ATTEMPT_FAILED: ${{ job.status == 'failure' || steps.attempt_failed.outcome == 'success' || steps.checkout.outcome == 'failure' || steps.gate.outcome == 'failure' || steps.bootstrap.outcome == 'failure' || steps.worker.outcome == 'failure' }}
         run: |
           if [[ "$ATTEMPT_FAILED" != true ]]; then echo "retry=false" >> "$GITHUB_OUTPUT"; exit 0; fi
           echo '::warning::工作機執行失敗；等待本輪接手決策。'
@@ -799,6 +928,10 @@ jobs:
             if (( SECONDS >= deadline )); then echo "retry=false" >> "$GITHUB_OUTPUT"; exit 0; fi
             sleep 10
           done
+      - name: 本組最終失敗（無後續替補）
+        if: ${{ !cancelled() && github.repository == 'fafagoback/FoodRadar-TW' && inputs.phase == 'crawl' && ((steps.attempt_failed.outcome == 'success' && (steps.retry.outputs.retry != 'true')) || (steps.gate.outcome == 'success' && steps.gate.outputs.active == 'false')) }}
+        shell: bash
+        run: exit 1
   attempt_8:
     name: 第 8 台
     needs: attempt_7
@@ -826,9 +959,13 @@ jobs:
       GH_TOKEN: ${{ github.token }}
     steps:
       - name: 取得程式碼
+        id: checkout
+        continue-on-error: ${{ github.repository == 'fafagoback/FoodRadar-TW' && inputs.phase == 'crawl' }}
         uses: actions/checkout@v4
       - name: 核對本輪完成、整組停止及替補資格
         id: gate
+        if: ${{ steps.checkout.outcome == 'success' }}
+        continue-on-error: ${{ github.repository == 'fafagoback/FoodRadar-TW' && inputs.phase == 'crawl' }}
         shell: bash
         env:
           PHASE: ${{ inputs.phase }}
@@ -862,10 +999,14 @@ jobs:
           fi
           echo "active=true" >> "$GITHUB_OUTPUT"
       - name: 使用固定 FR 核心
+        id: bootstrap
+        continue-on-error: ${{ github.repository == 'fafagoback/FoodRadar-TW' && inputs.phase == 'crawl' }}
         if: ${{ steps.gate.outputs.active == 'true' && github.repository == 'fafagoback/FoodRadar-TW' }}
         run: python3 frt/bootstrap.py
       - name: ${{ github.repository == 'fafagoback/FoodRadar-TW' && '動態工作機（失敗時自動替補）' || '動態工作機（失敗即紅叉）' }}
-        if: ${{ steps.gate.outputs.active == 'true' }}
+        id: worker
+        continue-on-error: ${{ github.repository == 'fafagoback/FoodRadar-TW' && inputs.phase == 'crawl' }}
+        if: ${{ steps.gate.outputs.active == 'true' && (github.repository != 'fafagoback/FoodRadar-TW' || steps.bootstrap.outcome == 'success') }}
         uses: ./.github/actions/fr-pool-worker
         with:
           phase: ${{ inputs.phase }}
@@ -875,12 +1016,19 @@ jobs:
           raw_run: ${{ inputs.raw_run }}
           has_current_raw: ${{ inputs.has_current_raw }}
           has_legacy_index: ${{ inputs.has_legacy_index }}
+      # Expose the real attempt failure before waiting for the coordinator.
+      # A handled step failure alone is not visible as failure in the Jobs API.
+      - name: FR_INTERNAL_ATTEMPT_FAILED
+        id: attempt_failed
+        if: ${{ !cancelled() && github.repository == 'fafagoback/FoodRadar-TW' && inputs.phase == 'crawl' && (failure() || steps.checkout.outcome == 'failure' || steps.gate.outcome == 'failure' || steps.bootstrap.outcome == 'failure' || steps.worker.outcome == 'failure') }}
+        shell: bash
+        run: echo '::warning::本次工作機異常，保留故障紀錄並依既有規則判斷替補。'
       - name: 失敗後判斷是否仍需替補
         id: retry
         if: ${{ !cancelled() && (failure() || github.repository == 'fafagoback/FoodRadar-TW') }}
         env:
           PHASE: ${{ inputs.phase }}
-          ATTEMPT_FAILED: ${{ job.status == 'failure' }}
+          ATTEMPT_FAILED: ${{ job.status == 'failure' || steps.attempt_failed.outcome == 'success' || steps.checkout.outcome == 'failure' || steps.gate.outcome == 'failure' || steps.bootstrap.outcome == 'failure' || steps.worker.outcome == 'failure' }}
         run: |
           if [[ "$ATTEMPT_FAILED" != true ]]; then echo "retry=false" >> "$GITHUB_OUTPUT"; exit 0; fi
           echo '::warning::工作機執行失敗；等待本輪接手決策。'
@@ -909,6 +1057,10 @@ jobs:
             if (( SECONDS >= deadline )); then echo "retry=false" >> "$GITHUB_OUTPUT"; exit 0; fi
             sleep 10
           done
+      - name: 本組最終失敗（無後續替補）
+        if: ${{ !cancelled() && github.repository == 'fafagoback/FoodRadar-TW' && inputs.phase == 'crawl' && ((steps.attempt_failed.outcome == 'success' && (steps.retry.outputs.retry != 'true')) || (steps.gate.outcome == 'success' && steps.gate.outputs.active == 'false')) }}
+        shell: bash
+        run: exit 1
   attempt_9:
     name: 第 9 台
     needs: attempt_8
@@ -936,9 +1088,13 @@ jobs:
       GH_TOKEN: ${{ github.token }}
     steps:
       - name: 取得程式碼
+        id: checkout
+        continue-on-error: ${{ github.repository == 'fafagoback/FoodRadar-TW' && inputs.phase == 'crawl' }}
         uses: actions/checkout@v4
       - name: 核對本輪完成、整組停止及替補資格
         id: gate
+        if: ${{ steps.checkout.outcome == 'success' }}
+        continue-on-error: ${{ github.repository == 'fafagoback/FoodRadar-TW' && inputs.phase == 'crawl' }}
         shell: bash
         env:
           PHASE: ${{ inputs.phase }}
@@ -972,10 +1128,14 @@ jobs:
           fi
           echo "active=true" >> "$GITHUB_OUTPUT"
       - name: 使用固定 FR 核心
+        id: bootstrap
+        continue-on-error: ${{ github.repository == 'fafagoback/FoodRadar-TW' && inputs.phase == 'crawl' }}
         if: ${{ steps.gate.outputs.active == 'true' && github.repository == 'fafagoback/FoodRadar-TW' }}
         run: python3 frt/bootstrap.py
       - name: ${{ github.repository == 'fafagoback/FoodRadar-TW' && '動態工作機（失敗時自動替補）' || '動態工作機（失敗即紅叉）' }}
-        if: ${{ steps.gate.outputs.active == 'true' }}
+        id: worker
+        continue-on-error: ${{ github.repository == 'fafagoback/FoodRadar-TW' && inputs.phase == 'crawl' }}
+        if: ${{ steps.gate.outputs.active == 'true' && (github.repository != 'fafagoback/FoodRadar-TW' || steps.bootstrap.outcome == 'success') }}
         uses: ./.github/actions/fr-pool-worker
         with:
           phase: ${{ inputs.phase }}
@@ -985,12 +1145,19 @@ jobs:
           raw_run: ${{ inputs.raw_run }}
           has_current_raw: ${{ inputs.has_current_raw }}
           has_legacy_index: ${{ inputs.has_legacy_index }}
+      # Expose the real attempt failure before waiting for the coordinator.
+      # A handled step failure alone is not visible as failure in the Jobs API.
+      - name: FR_INTERNAL_ATTEMPT_FAILED
+        id: attempt_failed
+        if: ${{ !cancelled() && github.repository == 'fafagoback/FoodRadar-TW' && inputs.phase == 'crawl' && (failure() || steps.checkout.outcome == 'failure' || steps.gate.outcome == 'failure' || steps.bootstrap.outcome == 'failure' || steps.worker.outcome == 'failure') }}
+        shell: bash
+        run: echo '::warning::本次工作機異常，保留故障紀錄並依既有規則判斷替補。'
       - name: 失敗後判斷是否仍需替補
         id: retry
         if: ${{ !cancelled() && (failure() || github.repository == 'fafagoback/FoodRadar-TW') }}
         env:
           PHASE: ${{ inputs.phase }}
-          ATTEMPT_FAILED: ${{ job.status == 'failure' }}
+          ATTEMPT_FAILED: ${{ job.status == 'failure' || steps.attempt_failed.outcome == 'success' || steps.checkout.outcome == 'failure' || steps.gate.outcome == 'failure' || steps.bootstrap.outcome == 'failure' || steps.worker.outcome == 'failure' }}
         run: |
           if [[ "$ATTEMPT_FAILED" != true ]]; then echo "retry=false" >> "$GITHUB_OUTPUT"; exit 0; fi
           echo '::warning::工作機執行失敗；等待本輪接手決策。'
@@ -1019,6 +1186,10 @@ jobs:
             if (( SECONDS >= deadline )); then echo "retry=false" >> "$GITHUB_OUTPUT"; exit 0; fi
             sleep 10
           done
+      - name: 本組最終失敗（無後續替補）
+        if: ${{ !cancelled() && github.repository == 'fafagoback/FoodRadar-TW' && inputs.phase == 'crawl' && ((steps.attempt_failed.outcome == 'success' && (steps.retry.outputs.retry != 'true')) || (steps.gate.outcome == 'success' && steps.gate.outputs.active == 'false')) }}
+        shell: bash
+        run: exit 1
   attempt_10:
     name: 第 10 台
     needs: attempt_9
@@ -1046,9 +1217,13 @@ jobs:
       GH_TOKEN: ${{ github.token }}
     steps:
       - name: 取得程式碼
+        id: checkout
+        continue-on-error: ${{ github.repository == 'fafagoback/FoodRadar-TW' && inputs.phase == 'crawl' }}
         uses: actions/checkout@v4
       - name: 核對本輪完成、整組停止及替補資格
         id: gate
+        if: ${{ steps.checkout.outcome == 'success' }}
+        continue-on-error: ${{ github.repository == 'fafagoback/FoodRadar-TW' && inputs.phase == 'crawl' }}
         shell: bash
         env:
           PHASE: ${{ inputs.phase }}
@@ -1082,10 +1257,14 @@ jobs:
           fi
           echo "active=true" >> "$GITHUB_OUTPUT"
       - name: 使用固定 FR 核心
+        id: bootstrap
+        continue-on-error: ${{ github.repository == 'fafagoback/FoodRadar-TW' && inputs.phase == 'crawl' }}
         if: ${{ steps.gate.outputs.active == 'true' && github.repository == 'fafagoback/FoodRadar-TW' }}
         run: python3 frt/bootstrap.py
       - name: ${{ github.repository == 'fafagoback/FoodRadar-TW' && '動態工作機（失敗時自動替補）' || '動態工作機（失敗即紅叉）' }}
-        if: ${{ steps.gate.outputs.active == 'true' }}
+        id: worker
+        continue-on-error: ${{ github.repository == 'fafagoback/FoodRadar-TW' && inputs.phase == 'crawl' }}
+        if: ${{ steps.gate.outputs.active == 'true' && (github.repository != 'fafagoback/FoodRadar-TW' || steps.bootstrap.outcome == 'success') }}
         uses: ./.github/actions/fr-pool-worker
         with:
           phase: ${{ inputs.phase }}
@@ -1095,12 +1274,19 @@ jobs:
           raw_run: ${{ inputs.raw_run }}
           has_current_raw: ${{ inputs.has_current_raw }}
           has_legacy_index: ${{ inputs.has_legacy_index }}
+      # Expose the real attempt failure before waiting for the coordinator.
+      # A handled step failure alone is not visible as failure in the Jobs API.
+      - name: FR_INTERNAL_ATTEMPT_FAILED
+        id: attempt_failed
+        if: ${{ !cancelled() && github.repository == 'fafagoback/FoodRadar-TW' && inputs.phase == 'crawl' && (failure() || steps.checkout.outcome == 'failure' || steps.gate.outcome == 'failure' || steps.bootstrap.outcome == 'failure' || steps.worker.outcome == 'failure') }}
+        shell: bash
+        run: echo '::warning::本次工作機異常，保留故障紀錄並依既有規則判斷替補。'
       - name: 失敗後判斷是否仍需替補
         id: retry
         if: ${{ !cancelled() && (failure() || github.repository == 'fafagoback/FoodRadar-TW') }}
         env:
           PHASE: ${{ inputs.phase }}
-          ATTEMPT_FAILED: ${{ job.status == 'failure' }}
+          ATTEMPT_FAILED: ${{ job.status == 'failure' || steps.attempt_failed.outcome == 'success' || steps.checkout.outcome == 'failure' || steps.gate.outcome == 'failure' || steps.bootstrap.outcome == 'failure' || steps.worker.outcome == 'failure' }}
         run: |
           if [[ "$ATTEMPT_FAILED" != true ]]; then echo "retry=false" >> "$GITHUB_OUTPUT"; exit 0; fi
           echo '::warning::工作機執行失敗；等待本輪接手決策。'
@@ -1129,6 +1315,10 @@ jobs:
             if (( SECONDS >= deadline )); then echo "retry=false" >> "$GITHUB_OUTPUT"; exit 0; fi
             sleep 10
           done
+      - name: 本組最終失敗（無後續替補）
+        if: ${{ !cancelled() && github.repository == 'fafagoback/FoodRadar-TW' && inputs.phase == 'crawl' && ((steps.attempt_failed.outcome == 'success' && (steps.retry.outputs.retry != 'true')) || (steps.gate.outcome == 'success' && steps.gate.outputs.active == 'false')) }}
+        shell: bash
+        run: exit 1
   attempt_11:
     name: 第 11 台
     needs: attempt_10
@@ -1156,9 +1346,13 @@ jobs:
       GH_TOKEN: ${{ github.token }}
     steps:
       - name: 取得程式碼
+        id: checkout
+        continue-on-error: ${{ github.repository == 'fafagoback/FoodRadar-TW' && inputs.phase == 'crawl' }}
         uses: actions/checkout@v4
       - name: 核對本輪完成、整組停止及替補資格
         id: gate
+        if: ${{ steps.checkout.outcome == 'success' }}
+        continue-on-error: ${{ github.repository == 'fafagoback/FoodRadar-TW' && inputs.phase == 'crawl' }}
         shell: bash
         env:
           PHASE: ${{ inputs.phase }}
@@ -1192,10 +1386,14 @@ jobs:
           fi
           echo "active=true" >> "$GITHUB_OUTPUT"
       - name: 使用固定 FR 核心
+        id: bootstrap
+        continue-on-error: ${{ github.repository == 'fafagoback/FoodRadar-TW' && inputs.phase == 'crawl' }}
         if: ${{ steps.gate.outputs.active == 'true' && github.repository == 'fafagoback/FoodRadar-TW' }}
         run: python3 frt/bootstrap.py
       - name: ${{ github.repository == 'fafagoback/FoodRadar-TW' && '動態工作機（失敗時自動替補）' || '動態工作機（失敗即紅叉）' }}
-        if: ${{ steps.gate.outputs.active == 'true' }}
+        id: worker
+        continue-on-error: ${{ github.repository == 'fafagoback/FoodRadar-TW' && inputs.phase == 'crawl' }}
+        if: ${{ steps.gate.outputs.active == 'true' && (github.repository != 'fafagoback/FoodRadar-TW' || steps.bootstrap.outcome == 'success') }}
         uses: ./.github/actions/fr-pool-worker
         with:
           phase: ${{ inputs.phase }}
@@ -1205,12 +1403,19 @@ jobs:
           raw_run: ${{ inputs.raw_run }}
           has_current_raw: ${{ inputs.has_current_raw }}
           has_legacy_index: ${{ inputs.has_legacy_index }}
+      # Expose the real attempt failure before waiting for the coordinator.
+      # A handled step failure alone is not visible as failure in the Jobs API.
+      - name: FR_INTERNAL_ATTEMPT_FAILED
+        id: attempt_failed
+        if: ${{ !cancelled() && github.repository == 'fafagoback/FoodRadar-TW' && inputs.phase == 'crawl' && (failure() || steps.checkout.outcome == 'failure' || steps.gate.outcome == 'failure' || steps.bootstrap.outcome == 'failure' || steps.worker.outcome == 'failure') }}
+        shell: bash
+        run: echo '::warning::本次工作機異常，保留故障紀錄並依既有規則判斷替補。'
       - name: 失敗後判斷是否仍需替補
         id: retry
         if: ${{ !cancelled() && (failure() || github.repository == 'fafagoback/FoodRadar-TW') }}
         env:
           PHASE: ${{ inputs.phase }}
-          ATTEMPT_FAILED: ${{ job.status == 'failure' }}
+          ATTEMPT_FAILED: ${{ job.status == 'failure' || steps.attempt_failed.outcome == 'success' || steps.checkout.outcome == 'failure' || steps.gate.outcome == 'failure' || steps.bootstrap.outcome == 'failure' || steps.worker.outcome == 'failure' }}
         run: |
           if [[ "$ATTEMPT_FAILED" != true ]]; then echo "retry=false" >> "$GITHUB_OUTPUT"; exit 0; fi
           echo '::warning::工作機執行失敗；等待本輪接手決策。'
@@ -1239,6 +1444,10 @@ jobs:
             if (( SECONDS >= deadline )); then echo "retry=false" >> "$GITHUB_OUTPUT"; exit 0; fi
             sleep 10
           done
+      - name: 本組最終失敗（無後續替補）
+        if: ${{ !cancelled() && github.repository == 'fafagoback/FoodRadar-TW' && inputs.phase == 'crawl' && ((steps.attempt_failed.outcome == 'success' && (steps.retry.outputs.retry != 'true')) || (steps.gate.outcome == 'success' && steps.gate.outputs.active == 'false')) }}
+        shell: bash
+        run: exit 1
   attempt_12:
     name: 第 12 台
     needs: attempt_11
@@ -1266,9 +1475,13 @@ jobs:
       GH_TOKEN: ${{ github.token }}
     steps:
       - name: 取得程式碼
+        id: checkout
+        continue-on-error: ${{ github.repository == 'fafagoback/FoodRadar-TW' && inputs.phase == 'crawl' }}
         uses: actions/checkout@v4
       - name: 核對本輪完成、整組停止及替補資格
         id: gate
+        if: ${{ steps.checkout.outcome == 'success' }}
+        continue-on-error: ${{ github.repository == 'fafagoback/FoodRadar-TW' && inputs.phase == 'crawl' }}
         shell: bash
         env:
           PHASE: ${{ inputs.phase }}
@@ -1302,10 +1515,14 @@ jobs:
           fi
           echo "active=true" >> "$GITHUB_OUTPUT"
       - name: 使用固定 FR 核心
+        id: bootstrap
+        continue-on-error: ${{ github.repository == 'fafagoback/FoodRadar-TW' && inputs.phase == 'crawl' }}
         if: ${{ steps.gate.outputs.active == 'true' && github.repository == 'fafagoback/FoodRadar-TW' }}
         run: python3 frt/bootstrap.py
       - name: ${{ github.repository == 'fafagoback/FoodRadar-TW' && '動態工作機（失敗時自動替補）' || '動態工作機（失敗即紅叉）' }}
-        if: ${{ steps.gate.outputs.active == 'true' }}
+        id: worker
+        continue-on-error: ${{ github.repository == 'fafagoback/FoodRadar-TW' && inputs.phase == 'crawl' }}
+        if: ${{ steps.gate.outputs.active == 'true' && (github.repository != 'fafagoback/FoodRadar-TW' || steps.bootstrap.outcome == 'success') }}
         uses: ./.github/actions/fr-pool-worker
         with:
           phase: ${{ inputs.phase }}
@@ -1315,12 +1532,19 @@ jobs:
           raw_run: ${{ inputs.raw_run }}
           has_current_raw: ${{ inputs.has_current_raw }}
           has_legacy_index: ${{ inputs.has_legacy_index }}
+      # Expose the real attempt failure before waiting for the coordinator.
+      # A handled step failure alone is not visible as failure in the Jobs API.
+      - name: FR_INTERNAL_ATTEMPT_FAILED
+        id: attempt_failed
+        if: ${{ !cancelled() && github.repository == 'fafagoback/FoodRadar-TW' && inputs.phase == 'crawl' && (failure() || steps.checkout.outcome == 'failure' || steps.gate.outcome == 'failure' || steps.bootstrap.outcome == 'failure' || steps.worker.outcome == 'failure') }}
+        shell: bash
+        run: echo '::warning::本次工作機異常，保留故障紀錄並依既有規則判斷替補。'
       - name: 失敗後判斷是否仍需替補
         id: retry
         if: ${{ !cancelled() && (failure() || github.repository == 'fafagoback/FoodRadar-TW') }}
         env:
           PHASE: ${{ inputs.phase }}
-          ATTEMPT_FAILED: ${{ job.status == 'failure' }}
+          ATTEMPT_FAILED: ${{ job.status == 'failure' || steps.attempt_failed.outcome == 'success' || steps.checkout.outcome == 'failure' || steps.gate.outcome == 'failure' || steps.bootstrap.outcome == 'failure' || steps.worker.outcome == 'failure' }}
         run: |
           if [[ "$ATTEMPT_FAILED" != true ]]; then echo "retry=false" >> "$GITHUB_OUTPUT"; exit 0; fi
           echo '::warning::工作機執行失敗；等待本輪接手決策。'
@@ -1349,6 +1573,10 @@ jobs:
             if (( SECONDS >= deadline )); then echo "retry=false" >> "$GITHUB_OUTPUT"; exit 0; fi
             sleep 10
           done
+      - name: 本組最終失敗（無後續替補）
+        if: ${{ !cancelled() && github.repository == 'fafagoback/FoodRadar-TW' && inputs.phase == 'crawl' && ((steps.attempt_failed.outcome == 'success' && (steps.retry.outputs.retry != 'true')) || (steps.gate.outcome == 'success' && steps.gate.outputs.active == 'false')) }}
+        shell: bash
+        run: exit 1
   attempt_13:
     name: 第 13 台
     needs: attempt_12
@@ -1376,9 +1604,13 @@ jobs:
       GH_TOKEN: ${{ github.token }}
     steps:
       - name: 取得程式碼
+        id: checkout
+        continue-on-error: ${{ github.repository == 'fafagoback/FoodRadar-TW' && inputs.phase == 'crawl' }}
         uses: actions/checkout@v4
       - name: 核對本輪完成、整組停止及替補資格
         id: gate
+        if: ${{ steps.checkout.outcome == 'success' }}
+        continue-on-error: ${{ github.repository == 'fafagoback/FoodRadar-TW' && inputs.phase == 'crawl' }}
         shell: bash
         env:
           PHASE: ${{ inputs.phase }}
@@ -1412,10 +1644,14 @@ jobs:
           fi
           echo "active=true" >> "$GITHUB_OUTPUT"
       - name: 使用固定 FR 核心
+        id: bootstrap
+        continue-on-error: ${{ github.repository == 'fafagoback/FoodRadar-TW' && inputs.phase == 'crawl' }}
         if: ${{ steps.gate.outputs.active == 'true' && github.repository == 'fafagoback/FoodRadar-TW' }}
         run: python3 frt/bootstrap.py
       - name: ${{ github.repository == 'fafagoback/FoodRadar-TW' && '動態工作機（失敗時自動替補）' || '動態工作機（失敗即紅叉）' }}
-        if: ${{ steps.gate.outputs.active == 'true' }}
+        id: worker
+        continue-on-error: ${{ github.repository == 'fafagoback/FoodRadar-TW' && inputs.phase == 'crawl' }}
+        if: ${{ steps.gate.outputs.active == 'true' && (github.repository != 'fafagoback/FoodRadar-TW' || steps.bootstrap.outcome == 'success') }}
         uses: ./.github/actions/fr-pool-worker
         with:
           phase: ${{ inputs.phase }}
@@ -1425,12 +1661,19 @@ jobs:
           raw_run: ${{ inputs.raw_run }}
           has_current_raw: ${{ inputs.has_current_raw }}
           has_legacy_index: ${{ inputs.has_legacy_index }}
+      # Expose the real attempt failure before waiting for the coordinator.
+      # A handled step failure alone is not visible as failure in the Jobs API.
+      - name: FR_INTERNAL_ATTEMPT_FAILED
+        id: attempt_failed
+        if: ${{ !cancelled() && github.repository == 'fafagoback/FoodRadar-TW' && inputs.phase == 'crawl' && (failure() || steps.checkout.outcome == 'failure' || steps.gate.outcome == 'failure' || steps.bootstrap.outcome == 'failure' || steps.worker.outcome == 'failure') }}
+        shell: bash
+        run: echo '::warning::本次工作機異常，保留故障紀錄並依既有規則判斷替補。'
       - name: 失敗後判斷是否仍需替補
         id: retry
         if: ${{ !cancelled() && (failure() || github.repository == 'fafagoback/FoodRadar-TW') }}
         env:
           PHASE: ${{ inputs.phase }}
-          ATTEMPT_FAILED: ${{ job.status == 'failure' }}
+          ATTEMPT_FAILED: ${{ job.status == 'failure' || steps.attempt_failed.outcome == 'success' || steps.checkout.outcome == 'failure' || steps.gate.outcome == 'failure' || steps.bootstrap.outcome == 'failure' || steps.worker.outcome == 'failure' }}
         run: |
           if [[ "$ATTEMPT_FAILED" != true ]]; then echo "retry=false" >> "$GITHUB_OUTPUT"; exit 0; fi
           echo '::warning::工作機執行失敗；等待本輪接手決策。'
@@ -1459,6 +1702,10 @@ jobs:
             if (( SECONDS >= deadline )); then echo "retry=false" >> "$GITHUB_OUTPUT"; exit 0; fi
             sleep 10
           done
+      - name: 本組最終失敗（無後續替補）
+        if: ${{ !cancelled() && github.repository == 'fafagoback/FoodRadar-TW' && inputs.phase == 'crawl' && ((steps.attempt_failed.outcome == 'success' && (steps.retry.outputs.retry != 'true')) || (steps.gate.outcome == 'success' && steps.gate.outputs.active == 'false')) }}
+        shell: bash
+        run: exit 1
   attempt_14:
     name: 第 14 台
     needs: attempt_13
@@ -1486,9 +1733,13 @@ jobs:
       GH_TOKEN: ${{ github.token }}
     steps:
       - name: 取得程式碼
+        id: checkout
+        continue-on-error: ${{ github.repository == 'fafagoback/FoodRadar-TW' && inputs.phase == 'crawl' }}
         uses: actions/checkout@v4
       - name: 核對本輪完成、整組停止及替補資格
         id: gate
+        if: ${{ steps.checkout.outcome == 'success' }}
+        continue-on-error: ${{ github.repository == 'fafagoback/FoodRadar-TW' && inputs.phase == 'crawl' }}
         shell: bash
         env:
           PHASE: ${{ inputs.phase }}
@@ -1522,10 +1773,14 @@ jobs:
           fi
           echo "active=true" >> "$GITHUB_OUTPUT"
       - name: 使用固定 FR 核心
+        id: bootstrap
+        continue-on-error: ${{ github.repository == 'fafagoback/FoodRadar-TW' && inputs.phase == 'crawl' }}
         if: ${{ steps.gate.outputs.active == 'true' && github.repository == 'fafagoback/FoodRadar-TW' }}
         run: python3 frt/bootstrap.py
       - name: ${{ github.repository == 'fafagoback/FoodRadar-TW' && '動態工作機（失敗時自動替補）' || '動態工作機（失敗即紅叉）' }}
-        if: ${{ steps.gate.outputs.active == 'true' }}
+        id: worker
+        continue-on-error: ${{ github.repository == 'fafagoback/FoodRadar-TW' && inputs.phase == 'crawl' }}
+        if: ${{ steps.gate.outputs.active == 'true' && (github.repository != 'fafagoback/FoodRadar-TW' || steps.bootstrap.outcome == 'success') }}
         uses: ./.github/actions/fr-pool-worker
         with:
           phase: ${{ inputs.phase }}
@@ -1535,12 +1790,19 @@ jobs:
           raw_run: ${{ inputs.raw_run }}
           has_current_raw: ${{ inputs.has_current_raw }}
           has_legacy_index: ${{ inputs.has_legacy_index }}
+      # Expose the real attempt failure before waiting for the coordinator.
+      # A handled step failure alone is not visible as failure in the Jobs API.
+      - name: FR_INTERNAL_ATTEMPT_FAILED
+        id: attempt_failed
+        if: ${{ !cancelled() && github.repository == 'fafagoback/FoodRadar-TW' && inputs.phase == 'crawl' && (failure() || steps.checkout.outcome == 'failure' || steps.gate.outcome == 'failure' || steps.bootstrap.outcome == 'failure' || steps.worker.outcome == 'failure') }}
+        shell: bash
+        run: echo '::warning::本次工作機異常，保留故障紀錄並依既有規則判斷替補。'
       - name: 失敗後判斷是否仍需替補
         id: retry
         if: ${{ !cancelled() && (failure() || github.repository == 'fafagoback/FoodRadar-TW') }}
         env:
           PHASE: ${{ inputs.phase }}
-          ATTEMPT_FAILED: ${{ job.status == 'failure' }}
+          ATTEMPT_FAILED: ${{ job.status == 'failure' || steps.attempt_failed.outcome == 'success' || steps.checkout.outcome == 'failure' || steps.gate.outcome == 'failure' || steps.bootstrap.outcome == 'failure' || steps.worker.outcome == 'failure' }}
         run: |
           if [[ "$ATTEMPT_FAILED" != true ]]; then echo "retry=false" >> "$GITHUB_OUTPUT"; exit 0; fi
           echo '::warning::工作機執行失敗；等待本輪接手決策。'
@@ -1569,6 +1831,10 @@ jobs:
             if (( SECONDS >= deadline )); then echo "retry=false" >> "$GITHUB_OUTPUT"; exit 0; fi
             sleep 10
           done
+      - name: 本組最終失敗（無後續替補）
+        if: ${{ !cancelled() && github.repository == 'fafagoback/FoodRadar-TW' && inputs.phase == 'crawl' && ((steps.attempt_failed.outcome == 'success' && (steps.retry.outputs.retry != 'true')) || (steps.gate.outcome == 'success' && steps.gate.outputs.active == 'false')) }}
+        shell: bash
+        run: exit 1
   attempt_15:
     name: 第 15 台
     needs: attempt_14
@@ -1596,9 +1862,13 @@ jobs:
       GH_TOKEN: ${{ github.token }}
     steps:
       - name: 取得程式碼
+        id: checkout
+        continue-on-error: ${{ github.repository == 'fafagoback/FoodRadar-TW' && inputs.phase == 'crawl' }}
         uses: actions/checkout@v4
       - name: 核對本輪完成、整組停止及替補資格
         id: gate
+        if: ${{ steps.checkout.outcome == 'success' }}
+        continue-on-error: ${{ github.repository == 'fafagoback/FoodRadar-TW' && inputs.phase == 'crawl' }}
         shell: bash
         env:
           PHASE: ${{ inputs.phase }}
@@ -1632,10 +1902,14 @@ jobs:
           fi
           echo "active=true" >> "$GITHUB_OUTPUT"
       - name: 使用固定 FR 核心
+        id: bootstrap
+        continue-on-error: ${{ github.repository == 'fafagoback/FoodRadar-TW' && inputs.phase == 'crawl' }}
         if: ${{ steps.gate.outputs.active == 'true' && github.repository == 'fafagoback/FoodRadar-TW' }}
         run: python3 frt/bootstrap.py
       - name: ${{ github.repository == 'fafagoback/FoodRadar-TW' && '動態工作機（失敗時自動替補）' || '動態工作機（失敗即紅叉）' }}
-        if: ${{ steps.gate.outputs.active == 'true' }}
+        id: worker
+        continue-on-error: ${{ github.repository == 'fafagoback/FoodRadar-TW' && inputs.phase == 'crawl' }}
+        if: ${{ steps.gate.outputs.active == 'true' && (github.repository != 'fafagoback/FoodRadar-TW' || steps.bootstrap.outcome == 'success') }}
         uses: ./.github/actions/fr-pool-worker
         with:
           phase: ${{ inputs.phase }}
@@ -1645,12 +1919,19 @@ jobs:
           raw_run: ${{ inputs.raw_run }}
           has_current_raw: ${{ inputs.has_current_raw }}
           has_legacy_index: ${{ inputs.has_legacy_index }}
+      # Expose the real attempt failure before waiting for the coordinator.
+      # A handled step failure alone is not visible as failure in the Jobs API.
+      - name: FR_INTERNAL_ATTEMPT_FAILED
+        id: attempt_failed
+        if: ${{ !cancelled() && github.repository == 'fafagoback/FoodRadar-TW' && inputs.phase == 'crawl' && (failure() || steps.checkout.outcome == 'failure' || steps.gate.outcome == 'failure' || steps.bootstrap.outcome == 'failure' || steps.worker.outcome == 'failure') }}
+        shell: bash
+        run: echo '::warning::本次工作機異常，保留故障紀錄並依既有規則判斷替補。'
       - name: 失敗後判斷是否仍需替補
         id: retry
         if: ${{ !cancelled() && (failure() || github.repository == 'fafagoback/FoodRadar-TW') }}
         env:
           PHASE: ${{ inputs.phase }}
-          ATTEMPT_FAILED: ${{ job.status == 'failure' }}
+          ATTEMPT_FAILED: ${{ job.status == 'failure' || steps.attempt_failed.outcome == 'success' || steps.checkout.outcome == 'failure' || steps.gate.outcome == 'failure' || steps.bootstrap.outcome == 'failure' || steps.worker.outcome == 'failure' }}
         run: |
           if [[ "$ATTEMPT_FAILED" != true ]]; then echo "retry=false" >> "$GITHUB_OUTPUT"; exit 0; fi
           echo '::warning::工作機執行失敗；等待本輪接手決策。'
@@ -1679,6 +1960,10 @@ jobs:
             if (( SECONDS >= deadline )); then echo "retry=false" >> "$GITHUB_OUTPUT"; exit 0; fi
             sleep 10
           done
+      - name: 本組最終失敗（無後續替補）
+        if: ${{ !cancelled() && github.repository == 'fafagoback/FoodRadar-TW' && inputs.phase == 'crawl' && ((steps.attempt_failed.outcome == 'success' && (steps.retry.outputs.retry != 'true')) || (steps.gate.outcome == 'success' && steps.gate.outputs.active == 'false')) }}
+        shell: bash
+        run: exit 1
   attempt_16:
     name: 第 16 台
     needs: attempt_15
@@ -1706,9 +1991,13 @@ jobs:
       GH_TOKEN: ${{ github.token }}
     steps:
       - name: 取得程式碼
+        id: checkout
+        continue-on-error: ${{ github.repository == 'fafagoback/FoodRadar-TW' && inputs.phase == 'crawl' }}
         uses: actions/checkout@v4
       - name: 核對本輪完成、整組停止及替補資格
         id: gate
+        if: ${{ steps.checkout.outcome == 'success' }}
+        continue-on-error: ${{ github.repository == 'fafagoback/FoodRadar-TW' && inputs.phase == 'crawl' }}
         shell: bash
         env:
           PHASE: ${{ inputs.phase }}
@@ -1742,10 +2031,14 @@ jobs:
           fi
           echo "active=true" >> "$GITHUB_OUTPUT"
       - name: 使用固定 FR 核心
+        id: bootstrap
+        continue-on-error: ${{ github.repository == 'fafagoback/FoodRadar-TW' && inputs.phase == 'crawl' }}
         if: ${{ steps.gate.outputs.active == 'true' && github.repository == 'fafagoback/FoodRadar-TW' }}
         run: python3 frt/bootstrap.py
       - name: ${{ github.repository == 'fafagoback/FoodRadar-TW' && '動態工作機（失敗時自動替補）' || '動態工作機（失敗即紅叉）' }}
-        if: ${{ steps.gate.outputs.active == 'true' }}
+        id: worker
+        continue-on-error: ${{ github.repository == 'fafagoback/FoodRadar-TW' && inputs.phase == 'crawl' }}
+        if: ${{ steps.gate.outputs.active == 'true' && (github.repository != 'fafagoback/FoodRadar-TW' || steps.bootstrap.outcome == 'success') }}
         uses: ./.github/actions/fr-pool-worker
         with:
           phase: ${{ inputs.phase }}
@@ -1755,12 +2048,19 @@ jobs:
           raw_run: ${{ inputs.raw_run }}
           has_current_raw: ${{ inputs.has_current_raw }}
           has_legacy_index: ${{ inputs.has_legacy_index }}
+      # Expose the real attempt failure before waiting for the coordinator.
+      # A handled step failure alone is not visible as failure in the Jobs API.
+      - name: FR_INTERNAL_ATTEMPT_FAILED
+        id: attempt_failed
+        if: ${{ !cancelled() && github.repository == 'fafagoback/FoodRadar-TW' && inputs.phase == 'crawl' && (failure() || steps.checkout.outcome == 'failure' || steps.gate.outcome == 'failure' || steps.bootstrap.outcome == 'failure' || steps.worker.outcome == 'failure') }}
+        shell: bash
+        run: echo '::warning::本次工作機異常，保留故障紀錄並依既有規則判斷替補。'
       - name: 失敗後判斷是否仍需替補
         id: retry
         if: ${{ !cancelled() && (failure() || github.repository == 'fafagoback/FoodRadar-TW') }}
         env:
           PHASE: ${{ inputs.phase }}
-          ATTEMPT_FAILED: ${{ job.status == 'failure' }}
+          ATTEMPT_FAILED: ${{ job.status == 'failure' || steps.attempt_failed.outcome == 'success' || steps.checkout.outcome == 'failure' || steps.gate.outcome == 'failure' || steps.bootstrap.outcome == 'failure' || steps.worker.outcome == 'failure' }}
         run: |
           if [[ "$ATTEMPT_FAILED" != true ]]; then echo "retry=false" >> "$GITHUB_OUTPUT"; exit 0; fi
           echo '::warning::工作機執行失敗；等待本輪接手決策。'
@@ -1789,3 +2089,7 @@ jobs:
             if (( SECONDS >= deadline )); then echo "retry=false" >> "$GITHUB_OUTPUT"; exit 0; fi
             sleep 10
           done
+      - name: 本組最終失敗（無後續替補）
+        if: ${{ !cancelled() && github.repository == 'fafagoback/FoodRadar-TW' && inputs.phase == 'crawl' && ((steps.attempt_failed.outcome == 'success' && (true)) || (steps.gate.outcome == 'success' && steps.gate.outputs.active == 'false')) }}
+        shell: bash
+        run: exit 1

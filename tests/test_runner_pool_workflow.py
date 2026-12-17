@@ -64,6 +64,17 @@ class RunnerPoolWorkflowTests(unittest.TestCase):
             self.assertIn("failure()",retry["if"])
             self.assertIn('echo "retry=false"',retry["run"])
             self.assertIn("ATTEMPT_FAILED",retry["env"])
+            worker=next(step for step in a["steps"] if step.get("id")=="worker")
+            marker=next(step for step in a["steps"] if step.get("id")=="attempt_failed")
+            self.assertIn("inputs.phase == 'crawl'",worker["continue-on-error"])
+            self.assertEqual(marker["name"],"FR_INTERNAL_ATTEMPT_FAILED")
+            self.assertLess(a["steps"].index(marker),a["steps"].index(retry))
+            self.assertIn("steps.worker.outcome == 'failure'",marker["if"])
+            self.assertIn("steps.attempt_failed.outcome == 'success'",retry["env"]["ATTEMPT_FAILED"])
+            final=a["steps"][-1]
+            self.assertEqual(final["run"],"exit 1")
+            self.assertIn("steps.attempt_failed.outcome == 'success'",final["if"])
+            self.assertIn("steps.retry.outputs.retry != 'true'" if i<16 else "&& (true)",final["if"])
             self.assertEqual(a["env"]["FR_RUNNER_POOL_GENERATION"],str(i))
             if i>1:
                 self.assertEqual(a["needs"],f"attempt_{i-1}")
